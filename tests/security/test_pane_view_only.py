@@ -121,7 +121,10 @@ def test_a_frame_split_across_sends_still_closes_and_writes_nothing(view_relay):
     client = _connect(relay)
     frame = encode_data(CANARY)
     client.sendall(frame[:3])
-    client.sendall(frame[3:])
+    try:
+        client.sendall(frame[3:])
+    except (BrokenPipeError, ConnectionResetError):
+        pass  # the relay may already have closed on the header alone; that is the point
     assert _closed_by_relay(client)
     assert CANARY not in _slave_bytes(slave)
 
