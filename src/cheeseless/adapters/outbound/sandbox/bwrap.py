@@ -18,6 +18,8 @@ from pathlib import Path
 from cheeseless.adapters.outbound.sandbox import profiles, seccomp
 from cheeseless.adapters.outbound.sandbox.broker import SOCKET_NAME, BrokerLimits, CandidateBroker
 from cheeseless.adapters.outbound.sandbox.launch import force_remove
+from cheeseless.adapters.outbound.sandbox.toolchain import check_host
+from cheeseless.domain.toolchain import Toolchain, ToolchainError
 from cheeseless.ports.sandbox import (
     AUTHOR_BROKER_ENV,
     AuthorOutcome,
@@ -138,9 +140,18 @@ class BwrapSandbox:
         bwrap: str = DEFAULT_BWRAP,
         build_timeout: float = BUILD_TIMEOUT,
         protected: Sequence[Path] = (),
+        toolchain: Toolchain | None = None,
     ) -> None:
         self._bwrap = bwrap
         self._protected = tuple(protected)
+        # Only the build and candidate profiles get it (ADR 0020); the author runner and the
+        # agent never do. Checked here so a bad mount fails before any sandbox starts.
+        if toolchain is not None:
+            try:
+                check_host(toolchain, self._protected)
+            except ToolchainError as exc:
+                raise SandboxError(str(exc)) from exc
+        self._toolchain = toolchain
         self._build_timeout = build_timeout
 
     def _check(self) -> str:
@@ -173,12 +184,14 @@ class BwrapSandbox:
     ) -> tuple[str, ...]:
         bwrap = self._check()
         profiles.check_env(env)
-        spec = {
+        spec: dict[str, object] = {
             "bwrap": bwrap,
             "workdir": str(workdir.resolve()),
             "scratch": str(scratch.resolve()),
             "env": [[k, v] for k, v in env],
         }
+        if self._toolchain is not None:
+            spec["toolchain"] = self._toolchain.to_json()
         return (sys.executable, "-I", "-m", LAUNCH_MODULE, json.dumps(spec), "--")
 
     def build(
@@ -269,6 +282,7 @@ class BwrapSandbox:
                 env=env,
                 seccomp_fd=fd,
                 command=step,
+                toolchain=self._toolchain,
             )
             done = subprocess.run(  # noqa: S603 - argv built from validated parts
                 argv,

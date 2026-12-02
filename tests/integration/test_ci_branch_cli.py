@@ -292,7 +292,7 @@ def _spy_author(monkeypatch, result=None, exc=None):
             raise exc
         return result or AuthorCheckResult(True, (), 1)
 
-    monkeypatch.setattr("cheeseless.bootstrap_ci.BwrapSandbox", lambda: object())
+    monkeypatch.setattr("cheeseless.bootstrap_ci.BwrapSandbox", lambda **_kw: object())
     monkeypatch.setattr("cheeseless.bootstrap_ci.author_check", fake)
     return seen
 

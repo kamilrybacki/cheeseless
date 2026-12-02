@@ -82,7 +82,7 @@ def test_init_prints_the_root_that_export_pins_and_the_judge_accepts(
     task = json.loads(bundle.read_bytes())["task"]
     ids = [*task["visible"], *task["holdout"]]
     runner = FakeRunner(hidden=SuiteRun(outcomes=dict.fromkeys(ids, TestOutcome.PASSED)))
-    monkeypatch.setattr(bootstrap_ci, "BwrapSandbox", FakeSandbox)
+    monkeypatch.setattr(bootstrap_ci, "BwrapSandbox", lambda **_kw: FakeSandbox())
     monkeypatch.setattr(bootstrap_ci, "PytestRunner", lambda: runner)
     toy = Path.cwd()
     world = CiWorld(toy, frozen, bundle, git(toy, "rev-parse", "HEAD"), ledger, root, monkeypatch)

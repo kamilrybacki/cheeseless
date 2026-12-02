@@ -36,7 +36,7 @@ from cheeseless.app.ci_branch import BranchOutcome, check_branch, check_payload
 from cheeseless.app.ci_gate import build_checks, resolve_author
 from cheeseless.app.ci_judge import CiVerdict, FreezeDrift, JudgeReason, judge
 from cheeseless.app.ci_route import resolve_route
-from cheeseless.bootstrap import _ensure_outside, _state_home
+from cheeseless.bootstrap import _ensure_outside, _state_home, load_toolchain
 from cheeseless.ci_bundle import (
     BudgetLedgerRef,
     Bundle,
@@ -231,7 +231,7 @@ def ci_judge(args: argparse.Namespace) -> int:
         verdict = judge(
             repo,
             PytestRunner(),
-            BwrapSandbox(),
+            BwrapSandbox(protected=[repo.root], toolchain=load_toolchain(repo)),
             bundle.frozen,
             bundle.key,
             counter=counter,
@@ -335,7 +335,7 @@ def ci_branch(args: argparse.Namespace) -> int:
         repo = GitRepository.discover(Path.cwd())
         author = None
         if not args.no_author_check:
-            sandbox = BwrapSandbox()
+            sandbox = BwrapSandbox(protected=[repo.root], toolchain=load_toolchain(repo))
             author = lambda head: author_check(  # noqa: E731
                 repo, sandbox, head, contain_failures=True
             )

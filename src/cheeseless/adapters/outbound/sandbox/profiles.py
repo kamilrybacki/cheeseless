@@ -7,6 +7,8 @@ read-only system directories and the paths a profile names are visible.
 * ``candidate``: the workdir is the lower layer of a disk-backed overlay mounted at a
   random path; writes land in a per-launch upper directory and are thrown away.
 * ``build``: the workdir is bound writable at a random path; no network.
+* ``build`` and ``candidate`` may also carry an operator-configured toolchain (ADR 0020):
+  extra mounts below ``/opt/toolchain`` and env/PATH additions. ``author`` and ``agent`` never do.
 * ``author``: the unapproved acceptance tree and the reference snapshot, both read-only;
   nothing is writable and there is no trusted store (ADR 0009).
 * ``agent``: the projection, the verifier and egress sockets and an ephemeral HOME.
@@ -21,6 +23,7 @@ from pathlib import Path
 
 from cheeseless.domain.contract import check_env_entry
 from cheeseless.domain.session_role import REFERENCE_ALLOWLIST
+from cheeseless.domain.toolchain import MODE_OVERLAY, Toolchain
 from cheeseless.ports.sandbox import SandboxError
 
 SYSTEM_DIRS = ("/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64")
@@ -94,11 +97,30 @@ def check_env(env: Sequence[tuple[str, str]]) -> None:
             raise SandboxError(str(exc)) from exc
 
 
-def _candidate_env(env: Sequence[tuple[str, str]]) -> list[str]:
+def _candidate_env(env: Sequence[tuple[str, str]], toolchain: Toolchain | None = None) -> list[str]:
+    """BASE_ENV, then the contract's env, then the toolchain's (trusted, so it wins).
+
+    PATH is set only by the toolchain: its entries go in front of the base PATH.
+    """
     check_env(env)
+    merged = {**BASE_ENV, **dict(env)}
+    if toolchain is not None:
+        merged.update(toolchain.env)
+        merged["PATH"] = ":".join((*toolchain.path, BASE_ENV["PATH"]))
     args: list[str] = []
-    for key, value in (*BASE_ENV.items(), *env):
+    for key, value in merged.items():
         args += ["--setenv", key, value]
+    return args
+
+
+def _toolchain_mounts(toolchain: Toolchain | None) -> list[str]:
+    """Read-only binds; ``overlay`` mounts are a discarded copy-on-write view of the host dir."""
+    args: list[str] = []
+    for mount in toolchain.mounts if toolchain else ():
+        if mount.mode == MODE_OVERLAY:
+            args += ["--overlay-src", mount.host, "--tmp-overlay", mount.inside]
+        else:
+            args += ["--ro-bind", mount.host, mount.inside]
     return args
 
 
@@ -135,10 +157,12 @@ def candidate(
     env: Sequence[tuple[str, str]],
     seccomp_fd: int,
     command: Sequence[str],
+    toolchain: Toolchain | None = None,
 ) -> list[str]:
     mount = _inside(inside)
     return [
         *_common(bwrap, seccomp_fd),
+        *_toolchain_mounts(toolchain),
         "--overlay-src",
         str(workdir),
         "--overlay",
@@ -147,7 +171,7 @@ def candidate(
         mount,
         "--chdir",
         mount,
-        *_candidate_env(env),
+        *_candidate_env(env, toolchain),
         *_command(command),
     ]
 
@@ -160,16 +184,18 @@ def build(
     env: Sequence[tuple[str, str]],
     seccomp_fd: int,
     command: Sequence[str],
+    toolchain: Toolchain | None = None,
 ) -> list[str]:
     mount = _inside(inside)
     return [
         *_common(bwrap, seccomp_fd),
+        *_toolchain_mounts(toolchain),
         "--bind",
         str(workdir),
         mount,
         "--chdir",
         mount,
-        *_candidate_env(env),
+        *_candidate_env(env, toolchain),
         *_command(command),
     ]
 

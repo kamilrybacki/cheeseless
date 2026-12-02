@@ -8,12 +8,12 @@ change which model cheeseless believes it launched.
 
 import os
 import re
-import stat
 import tomllib
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from cheeseless.adapters.outbound.config.trusted_file import read_trusted
 from cheeseless.domain.launcher import (
     Launcher,
     LauncherError,
@@ -33,34 +33,8 @@ def default_config_path(env: Mapping[str, str] | None = None) -> Path:
     return root / "cheeseless" / "launchers.toml"
 
 
-def _check_owner_and_mode(st: os.stat_result, what: str, path: Path) -> None:
-    if st.st_uid != os.geteuid():
-        raise LauncherError(f"{what} is not owned by the current user: {path}")
-    if stat.S_IMODE(st.st_mode) & 0o022:
-        raise LauncherError(f"{what} is writable by group or others: {path}")
-
-
 def _read_trusted(path: Path) -> bytes:
-    try:
-        parent = path.parent.stat()
-    except OSError as exc:
-        raise LauncherError(f"launcher config directory is unreadable: {path.parent}") from exc
-    _check_owner_and_mode(parent, "launcher config directory", path.parent)
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
-    except FileNotFoundError as exc:
-        raise LauncherError(f"no launcher config at {path}") from exc
-    except OSError as exc:
-        raise LauncherError(f"launcher config cannot be opened (symlink?): {path}") from exc
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise LauncherError(f"launcher config is not a regular file: {path}")
-        _check_owner_and_mode(st, "launcher config", path)
-        with os.fdopen(fd, "rb", closefd=False) as handle:
-            return handle.read()
-    finally:
-        os.close(fd)
+    return read_trusted(path, "launcher config", LauncherError)
 
 
 def _parse(raw: bytes, path: Path) -> dict[str, Launcher]:

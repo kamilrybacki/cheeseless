@@ -23,6 +23,7 @@ from types import FrameType
 from typing import Any
 
 from cheeseless.adapters.outbound.sandbox import profiles, seccomp
+from cheeseless.domain.toolchain import Toolchain, ToolchainError
 from cheeseless.ports.sandbox import SandboxError
 
 LAUNCH_FAILED = 125
@@ -41,6 +42,7 @@ class Spec:
     scratch: Path
     env: tuple[tuple[str, str], ...]
     command: tuple[str, ...]
+    toolchain: Toolchain | None = None
 
 
 def parse(argv: Sequence[str]) -> Spec:
@@ -54,14 +56,23 @@ def parse(argv: Sequence[str]) -> Spec:
             scratch=Path(_str(raw["scratch"])),
             env=tuple((_str(k), _str(v)) for k, v in raw["env"]),
             command=tuple(argv[2:]),
+            toolchain=_toolchain(raw.get("toolchain")),
         )
-    except (ValueError, KeyError, TypeError) as exc:
+    except (ValueError, KeyError, TypeError, ToolchainError) as exc:
         raise SandboxError(f"invalid launch spec: {exc}") from exc
     for path in (spec.workdir, spec.scratch):
         if not path.is_absolute() or not path.is_dir():
             raise SandboxError(f"not an existing absolute directory: {path}")
     profiles.check_env(spec.env)
     return spec
+
+
+def _toolchain(raw: object) -> Toolchain | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise TypeError("toolchain must be an object")
+    return Toolchain.from_json(raw)
 
 
 def _str(value: object) -> str:
@@ -109,6 +120,7 @@ def run(spec: Spec) -> int:
             env=spec.env,
             seccomp_fd=fd,
             command=spec.command,
+            toolchain=spec.toolchain,
         )
         child = subprocess.Popen(argv, pass_fds=(fd,))  # noqa: S603 - validated argv
         os.close(fd)

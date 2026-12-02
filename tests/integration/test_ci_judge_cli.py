@@ -162,7 +162,7 @@ def _branch(world: CiWorld) -> str:
 def _green_pre_hidden(world: CiWorld, hidden: object = None) -> FakeRunner:
     """No-isolation fakes: build ok, smoke green, the hidden run scripted (never candidate code)."""
     runner = FakeRunner(hidden=hidden)
-    world.monkeypatch.setattr(bootstrap_ci, "BwrapSandbox", lambda: FakeSandbox())
+    world.monkeypatch.setattr(bootstrap_ci, "BwrapSandbox", lambda **_kw: FakeSandbox())
     world.monkeypatch.setattr(bootstrap_ci, "PytestRunner", lambda: runner)
     return runner
 
@@ -179,7 +179,7 @@ def test_a_reserved_run_is_charged_on_the_ledger_and_reported(world, capsys):
 
 def test_a_failure_before_hidden_never_charges(world, capsys):
     head = make_head(world, {"src/toy/note.txt": "x"})
-    world.monkeypatch.setattr(bootstrap_ci, "BwrapSandbox", lambda: FakeSandbox(build="fail"))
+    world.monkeypatch.setattr(bootstrap_ci, "BwrapSandbox", lambda **_kw: FakeSandbox(build="fail"))
     world.monkeypatch.setattr(bootstrap_ci, "PytestRunner", lambda: FakeRunner())
     assert judge_cli(world, head) == 1
     assert world.ledger.updates_sent == 0
