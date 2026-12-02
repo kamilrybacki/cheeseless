@@ -59,6 +59,9 @@ string. Select one with `--launcher NAME` on `session`, `dev`, `dev-reference` a
 `strength-review --run`: the host runs the configured command and records the configured model.
 A command after `--` or a `--reviewer-model` that contradicts the launcher is refused.
 
+A launcher table may also carry a launch profile (`egress_policy`, `ro`, `home_seed`, `env`,
+`credential_env`) so any vendor's agent runs unchanged; see `docs/t3-phase-view.md`.
+
 - The file is refused unless it is a regular file owned by you that group and others cannot
   write, in a directory that is likewise yours; it is never read from inside the repository.
 - Without `--launcher` a session still runs, but no model is recorded, so unattended locking

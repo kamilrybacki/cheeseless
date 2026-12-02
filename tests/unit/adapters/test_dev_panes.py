@@ -74,7 +74,7 @@ def test_without_panes_nothing_changes(fake_session, tmp_path, capsys) -> None:
     calls, procs = fake_session
     assert _run(_args(tmp_path), "author") == 0
     assert "agent_pty" not in calls[0] and "pane_lineage" not in calls[0]
-    assert not procs[0].waited
+    assert procs[0].waited  # the host now waits for the agent so a failing exit is reported
     assert capsys.readouterr().err == ""
 
 

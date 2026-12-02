@@ -336,3 +336,52 @@ def test_canary_scan_has_a_positive_control(frozen, tmp_path, capfd):
     assert CANARY in _tree_text(control)
     assert info["home_dir"] is not None
     assert CANARY not in capfd.readouterr().out
+
+
+CRED_PROBE = r"""
+import json, os, sys
+out = {"value": os.environ.get("FAKE_VENDOR_TOKEN", ""), "other": os.environ.get("OTHER_TOKEN", "")}
+out["cmdline"] = open("/proc/self/cmdline", "rb").read().decode("utf-8", "replace")
+with open(os.path.join(sys.argv[1], "cred.json"), "w", encoding="utf-8") as handle:
+    json.dump(out, handle)
+"""
+
+
+@needs_bwrap
+def test_declared_credential_reaches_the_agent_but_not_argv(frozen, tmp_path, monkeypatch):
+    secret = "canary-credential-value-0123"  # noqa: S105
+    monkeypatch.setenv("FAKE_VENDOR_TOKEN", secret)
+    monkeypatch.delenv("OTHER_TOKEN", raising=False)
+    projection = tmp_path / "projection"
+    with host_session(
+        state_dir=frozen.state,
+        cwd=frozen.repo.root,
+        task_id=frozen.task_id,
+        projection_dir=projection,
+        socket_dir=tmp_path / "sockets",
+        agent_command=["/usr/bin/python3", "-c", CRED_PROBE, str(projection)],
+        credential_env=["FAKE_VENDOR_TOKEN"],
+    ) as info:
+        _wait(projection / "cred.json")
+        data = json.loads((projection / "cred.json").read_text())
+        home_text = _tree_text(Path(info["home_dir"]))
+
+    assert data["value"] == secret
+    assert secret not in data["cmdline"]
+    assert secret not in home_text
+
+
+def test_a_reviewer_session_refuses_credential_env(plain, tmp_path, no_launch):
+    with pytest.raises(SessionOptionError):
+        with host_session(
+            state_dir=plain.state,
+            cwd=plain.repo.root,
+            task_id=plain.task_id,
+            projection_dir=tmp_path / "projection",
+            socket_dir=tmp_path / "sockets",
+            agent_command=["/bin/true"],
+            credential_env=["FAKE_VENDOR_TOKEN"],
+            role="reviewer",
+        ):
+            pass
+    assert no_launch == []

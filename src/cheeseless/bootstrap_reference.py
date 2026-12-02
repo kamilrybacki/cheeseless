@@ -36,12 +36,14 @@ from cheeseless.app.reference_run import (
 )
 from cheeseless.bootstrap import (
     PRE_FREEZE_TASK,
+    LaunchOptions,
     _terminate,
     build_context,
     host_session,
-    resolve_cli_launch,
+    resolve_cli_plan,
 )
 from cheeseless.domain import ids
+from cheeseless.domain.egress_policy import PolicyError
 from cheeseless.domain.reference_attempt import (
     AttemptOwner,
     NewReferenceAttempt,
@@ -194,6 +196,7 @@ def run_reference_attempt(
     panes: TmuxPanes | None = None,
     host_env: dict[str, str] | None = None,
     agent_model: str = "",
+    options: LaunchOptions | None = None,
 ) -> ReferenceRun:
     """Run one reference attempt to a terminal state and return its host record."""
     if not agent_command:
@@ -257,6 +260,7 @@ def run_reference_attempt(
             pane_lineage=lineage_id if mode is ReferenceMode.TUI else None,
             log_file=log_file,
             agent_model=agent_model,
+            **(options or LaunchOptions()).host_kwargs(),
         ) as info:
             attempt_record = info["reference_attempt"]
             if not isinstance(attempt_record, ReferenceAttempt):
@@ -323,7 +327,7 @@ def _payload(result: ReferenceRun) -> dict[str, object]:
 
 def run_reference_command(args: argparse.Namespace, agent: list[str] | None) -> int:
     try:
-        agent, agent_model = resolve_cli_launch(getattr(args, "launcher", None), agent)
+        agent, agent_model, options = resolve_cli_plan(args, agent)
         result = run_reference_attempt(
             lineage=args.lineage,
             spec_digest=args.spec_digest,
@@ -337,8 +341,9 @@ def run_reference_command(args: argparse.Namespace, agent: list[str] | None) -> 
             state_dir=getattr(args, "state_dir", None),
             attempt_id=args.attempt,
             agent_model=agent_model,
+            options=options,
         )
-    except (SessionOptionError, ValueError, RuntimeError) as exc:
+    except (SessionOptionError, PolicyError, ValueError, RuntimeError) as exc:
         print(f"dev-reference: {exc}", file=sys.stderr)
         return 2
     if args.json:

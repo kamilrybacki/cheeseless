@@ -37,11 +37,20 @@ from cheeseless.app.dev_flow import (
     start_phase,
 )
 from cheeseless.app.dev_session import open_session
-from cheeseless.bootstrap import _state_home, build_context, host_session, resolve_cli_launch
+from cheeseless.bootstrap import (
+    LaunchOptions,
+    _state_home,
+    build_context,
+    host_session,
+    resolve_cli_plan,
+)
 from cheeseless.domain.dev_session import DevPhase, DevSessionError, DevState
+from cheeseless.domain.egress_policy import PolicyError
+from cheeseless.domain.launcher import LauncherProfileError
 from cheeseless.pane_layout import PaneRole, panes_event_line
 from cheeseless.ports.dev_session import DevSessionStore
 from cheeseless.ports.reference_attempt import ReferenceAttemptStore
+from cheeseless.session_options import SessionOptionError
 
 # Only the author interviews the user, so only it needs the user's own CLI credential.
 _AUTHOR_ROLE = "author"
@@ -78,8 +87,10 @@ def _preflight(
     store = cast(DevSessionStore, ctx.store)
     state, _target = open_session(store, lineage, resume=bool(args.resume))
     start = start_phase(store, lineage)
-    if start.role == _AUTHOR_ROLE:
-        # The author's credential comes from the environment only (ADR 0013).
+    if start.role == _AUTHOR_ROLE and getattr(args, "launcher", None) is None:
+        # A bare `-- cmd` launch keeps the historical credential: the author's token comes
+        # from the environment only (ADR 0013). A named launcher declares its own
+        # `credential_env`, already required (by name, never value) when its plan resolved.
         require_token(os.environ.get(CREDENTIAL_VAR))
     return lineage, state, start, store
 
@@ -87,7 +98,10 @@ def _preflight(
 def run_dev_command(args: argparse.Namespace, agent: Sequence[str] | None) -> int:
     """Drive one dev phase. ``agent`` is the argv after ``--``, as for ``session``."""
     try:
-        agent, agent_model = resolve_cli_launch(getattr(args, "launcher", None), agent)
+        agent, agent_model, options = resolve_cli_plan(args, agent)
+    except (SessionOptionError, PolicyError, LauncherProfileError) as exc:
+        print(f"dev: {exc}", file=sys.stderr)
+        return 2
     except ValueError as exc:
         print(f"dev: {exc}", file=sys.stderr)
         return 1
@@ -114,7 +128,7 @@ def run_dev_command(args: argparse.Namespace, agent: Sequence[str] | None) -> in
     )
     if start.reference:
         return _tests_phase(args, lineage, start, store)
-    return _run_session(args, start, list(agent or ()), lineage, store, agent_model)
+    return _run_session(args, start, list(agent or ()), lineage, store, agent_model, options)
 
 
 def _tests_phase(
@@ -171,8 +185,9 @@ def _run_paned_session(
     agent: Sequence[str],
     lineage: str,
     agent_model: str,
-) -> None:
-    """Run the agent on a pty behind a host relay and wait for it to end.
+    options: LaunchOptions,
+) -> int:
+    """Run the agent on a pty behind a host relay and wait for it to end; returns its status.
 
     The ``panes`` event goes to stderr, never to ``dev-events``: that stream is a closed,
     byte-scanned schema with no paths in it (ADR 0019). The pane is announced before the
@@ -190,11 +205,20 @@ def _run_paned_session(
         agent_model=agent_model,
         agent_pty=(_PANE_ROWS, _PANE_COLS),
         pane_lineage=lineage,
+        **options.host_kwargs(),
     ) as info:
         print(
             panes_event_line(_state_home(state_dir), lineage, (pane,)), file=sys.stderr, flush=True
         )
-        info["agent_proc"].wait()
+        return _wait_agent(info["agent_proc"])
+
+
+def _wait_agent(proc: Any) -> int:
+    """The agent's exit status; an interrupt from the operator is a clean stop."""
+    try:
+        return int(proc.wait())
+    except KeyboardInterrupt:
+        return 0
 
 
 def _run_session(
@@ -204,15 +228,17 @@ def _run_session(
     lineage: str,
     store: DevSessionStore,
     agent_model: str = "",
+    options: LaunchOptions | None = None,
 ) -> int:
     """Launch the one session this phase allows, with the flags that phase grants.
 
     ``dev_lineage`` is set only for an author, and that one flag is what gives the agent
     ``spec_done``; the implementer is started fresh and never inherits a session id.
     """
+    options = options or LaunchOptions()
     try:
         if getattr(args, "panes", False):
-            _run_paned_session(args, start, agent, lineage, agent_model)
+            status = _run_paned_session(args, start, agent, lineage, agent_model, options)
         else:
             with host_session(
                 state_dir=getattr(args, "state_dir", None),
@@ -220,9 +246,13 @@ def _run_session(
                 role=start.role,
                 dev_lineage=start.dev_lineage,
                 agent_model=agent_model,
-            ):
-                # The session runs to completion inside the context; the host tears down.
-                pass
+                **options.host_kwargs(),
+            ) as info:
+                status = _wait_agent(info["agent_proc"])
+        if status != 0:
+            # Only the status: the agent's pty output never reaches the host's stderr.
+            print(f"dev: the agent exited with status {status}", file=sys.stderr)
+            return 1
         if start.role == "implementer":
             _emit(
                 args,
@@ -231,7 +261,9 @@ def _run_session(
             )
     except (ValueError, RuntimeError) as exc:
         print(f"dev: {exc}", file=sys.stderr)
-        return 1
+        # A refused launch option is a usage error, as it is for `session`.
+        refused = options.given and isinstance(exc, SessionOptionError)
+        return 2 if refused else 1
     except DevSessionError as exc:
         print(f"dev: {exc}", file=sys.stderr)
         return 1

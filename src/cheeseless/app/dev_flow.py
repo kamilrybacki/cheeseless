@@ -46,6 +46,19 @@ def require_clean_tree(is_clean: Callable[[], bool] | bool) -> None:
         raise DevFlowError("the working tree is not clean: commit or stash before `cheeseless dev`")
 
 
+def require_credential(name: str, value: str | None) -> str:
+    """A credential a launcher declared in ``credential_env``: the value, or a refusal.
+
+    Only the variable NAME ever appears in a message. The value is returned untouched and
+    is refused if it has an embedded control character, as for the author's token.
+    """
+    if value is None or not value.strip():
+        raise DevFlowError(f"{name} is not set: export it before launching")
+    if any(character < " " or character == "\x7f" for character in value):
+        raise DevFlowError(f"{name} contains a control character: re-export a clean one")
+    return value
+
+
 def require_token(value: str | None) -> str:
     """The author's own credential, from the environment only (ADR 0013).
 
@@ -165,6 +178,7 @@ __all__ = [
     "DevTestsPhaseError",
     "require_clean_tree",
     "next_after_result",
+    "require_credential",
     "require_token",
     "start_phase",
     "reference_ready",

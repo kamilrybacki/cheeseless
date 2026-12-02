@@ -20,7 +20,7 @@ import time as _time
 import types
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -54,6 +54,7 @@ from cheeseless.adapters.outbound.sandbox.launch import force_remove
 from cheeseless.adapters.outbound.store.file_store import FileStore, store_root
 from cheeseless.app.audit import StoreAuditSink
 from cheeseless.app.authoring import read_review_verdict
+from cheeseless.app.dev_flow import DevFlowError, require_credential
 from cheeseless.app.dlp import scanner_for
 from cheeseless.app.egress_supervisor import EgressBlock, EgressSupervisor
 from cheeseless.app.launching import resolve_launch
@@ -62,6 +63,7 @@ from cheeseless.domain import ids
 from cheeseless.domain.budget import Pool
 from cheeseless.domain.dlp import Fingerprints
 from cheeseless.domain.egress_policy import EgressPolicy, PolicyError
+from cheeseless.domain.launcher import Launcher, LauncherProfileError
 from cheeseless.domain.reference_attempt import (
     AttemptOwner,
     NewReferenceAttempt,
@@ -381,6 +383,42 @@ def _merge_env(*groups: tuple[tuple[str, str], ...]) -> tuple[tuple[str, str], .
     if len(keys) != len(set(keys)):
         raise RuntimeError("duplicate environment variable in the agent environment")
     return merged
+
+
+_CREDENTIAL_PRELUDE = 'fd=$1; shift; . "/proc/self/fd/$fd" || exit 126; exec "$@"'
+_CREDENTIAL_LIMIT = 32 * 1024
+
+
+def _credential_pipe(names: Sequence[str], environ: Mapping[str, str]) -> int:
+    """A pipe holding ``export NAME='value'`` lines for the declared host variables.
+
+    The values travel through an inherited descriptor, never argv: bwrap's ``--setenv``
+    would show them in ``/proc/<pid>/cmdline``. The write end is closed before this
+    returns (the payload is far below the pipe buffer), so the reader sees EOF. The error
+    names the variable only.
+    """
+    lines = []
+    for name in names:
+        require_credential(name, environ.get(name))
+        quoted = "'" + str(environ[name]).replace("'", "'\\''") + "'"
+        lines.append(f"export {name}={quoted}\n")
+    payload = "".join(lines).encode()
+    if len(payload) > _CREDENTIAL_LIMIT:
+        raise DevFlowError("the declared credential variables are too large to pass through")
+    read_fd, write_fd = os.pipe()
+    try:
+        os.write(write_fd, payload)
+    except BaseException:
+        os.close(read_fd)
+        raise
+    finally:
+        os.close(write_fd)
+    return read_fd
+
+
+def _with_credentials(command: Sequence[str], fd: int) -> list[str]:
+    """Wrap ``command`` so a ``sh`` inside the sandbox exports the piped variables first."""
+    return ["sh", "-c", _CREDENTIAL_PRELUDE, "sh", str(fd), *command]
 
 
 def _wait_for_socket(path: Path, thread: threading.Thread) -> None:
@@ -790,15 +828,148 @@ def _absolute_projection(path: Path | None) -> Path | None:
     return Path.cwd() / path
 
 
+@dataclass(frozen=True)
+class LaunchOptions:
+    """The validated ``--egress-policy``, ``--ro``, ``--home-seed`` and ``--env`` options.
+
+    One parse shared by ``session``, ``dev`` and ``dev-reference``, so every launch path
+    refuses the same inputs the same way. ``host_session`` still checks the paths against
+    the protected locations before anything starts.
+    """
+
+    egress_policy: EgressPolicy | None = None
+    extra_read_only: tuple[Path, ...] = ()
+    home_seed: Mapping[str, Path] = field(default_factory=dict)
+    extra_env: Mapping[str, str] = field(default_factory=dict)
+    credential_env: tuple[str, ...] = ()
+
+    @property
+    def given(self) -> bool:
+        return bool(
+            self.egress_policy
+            or self.extra_read_only
+            or self.home_seed
+            or self.extra_env
+            or self.credential_env
+        )
+
+    def host_kwargs(self) -> dict[str, Any]:
+        """Keyword arguments for ``host_session``; empty when no option was given."""
+        if not self.given:
+            return {}
+        return {
+            "egress_policy": self.egress_policy,
+            "extra_read_only": self.extra_read_only,
+            "home_seed": self.home_seed,
+            "extra_env": self.extra_env,
+            "credential_env": self.credential_env,
+        }
+
+
+def parse_launch_options(args: Any) -> LaunchOptions:
+    """Validate the launch options on ``args``; raises ``SessionOptionError`` or ``PolicyError``."""
+    env = dict(
+        check_extra_env(
+            dict(parse_key_value(i) for i in getattr(args, "env", None) or ()), _RESERVED_ENV
+        )
+    )
+    seeds = dict(parse_seed_spec(item) for item in getattr(args, "home_seed", None) or ())
+    policy_path = getattr(args, "egress_policy", None)
+    return LaunchOptions(
+        egress_policy=load_egress_policy(policy_path) if policy_path else None,
+        extra_read_only=tuple(getattr(args, "ro", None) or ()),
+        home_seed=seeds,
+        extra_env=env,
+    )
+
+
+def launcher_options(launcher: Launcher, environ: Mapping[str, str] | None = None) -> LaunchOptions:
+    """The validated launch profile of ``launcher``, checked with the CLI flags' helpers.
+
+    Raises ``LauncherProfileError`` naming the launcher and the key, never a value. Each
+    ``credential_env`` variable must be set in ``environ`` (the host environment); only the
+    names are kept, and the values are read again at launch so they are never held here.
+    """
+    profile = launcher.profile
+    source = os.environ if environ is None else environ
+
+    def refuse(key: str) -> LauncherProfileError:
+        return LauncherProfileError(f"launcher {launcher.name!r}: invalid {key}")
+
+    try:
+        env = dict(check_extra_env(dict(profile.env), _RESERVED_ENV))
+    except (SessionOptionError, ValueError):
+        raise refuse("env") from None
+    try:
+        seeds = dict(parse_seed_spec(item) for item in profile.home_seed)
+    except (SessionOptionError, ValueError):
+        raise refuse("home_seed") from None
+    try:
+        policy = load_egress_policy(Path(profile.egress_policy)) if profile.egress_policy else None
+    except (SessionOptionError, PolicyError, ValueError, OSError):
+        raise refuse("egress_policy") from None
+    for name in profile.credential_env:
+        try:
+            check_extra_env({name: "x"}, _RESERVED_ENV)
+            if name in env:
+                raise ValueError(name)
+        except (SessionOptionError, ValueError):
+            raise refuse("credential_env") from None
+        try:
+            require_credential(name, source.get(name))
+        except DevFlowError as exc:
+            raise LauncherProfileError(f"launcher {launcher.name!r}: {exc}") from None
+    return LaunchOptions(
+        egress_policy=policy,
+        extra_read_only=tuple(Path(p) for p in profile.ro),
+        home_seed=seeds,
+        extra_env=env,
+        credential_env=profile.credential_env,
+    )
+
+
+def merge_launch_options(profile: LaunchOptions, cli: LaunchOptions) -> LaunchOptions:
+    """The profile with the CLI flags applied: flags append, except where one value must win.
+
+    ``--ro`` appends (duplicates dropped); ``--home-seed`` and ``--env`` add entries and a
+    flag replaces the profile's entry with the same REL or KEY; ``--egress-policy`` replaces
+    the profile's policy. ``credential_env`` comes from the profile only: there is no flag.
+    """
+    return LaunchOptions(
+        egress_policy=cli.egress_policy or profile.egress_policy,
+        extra_read_only=tuple(dict.fromkeys((*profile.extra_read_only, *cli.extra_read_only))),
+        home_seed={**profile.home_seed, **cli.home_seed},
+        extra_env={**profile.extra_env, **cli.extra_env},
+        credential_env=profile.credential_env,
+    )
+
+
+def resolve_cli_plan(
+    args: Any, agent: Sequence[str] | None, *, cwd: Path | None = None
+) -> tuple[list[str], str, LaunchOptions]:
+    """``(command, model, options)`` for one launch: the launcher's profile plus the flags.
+
+    Raises ``SessionOptionError``/``PolicyError``/``LauncherProfileError`` (usage errors,
+    exit 2) or another ``LauncherError`` (a launcher that cannot be trusted or contradicts
+    the command given).
+    """
+    cli = parse_launch_options(args)
+    name = getattr(args, "launcher", None)
+    launcher = None
+    if name is not None:
+        launcher = _launcher_catalog(GitRepository.discover(cwd or Path.cwd())).get(name)
+    command, model = resolve_launch(launcher, agent or [], None)
+    if launcher is None:
+        return command, model, cli
+    return command, model, merge_launch_options(launcher_options(launcher), cli)
+
+
 def _run_session_command(args: Any, agent: list[str] | None) -> int:
     """Map ``session`` options to a host session; usage and validation errors exit 2."""
     try:
-        agent, agent_model = resolve_cli_launch(getattr(args, "launcher", None), agent)
+        agent, agent_model, options = resolve_cli_plan(args, agent)
         if not agent:
             raise SessionOptionError("an agent command is required after --, or --launcher NAME")
-        env = dict(check_extra_env(dict(parse_key_value(i) for i in args.env), _RESERVED_ENV))
-        seeds = dict(parse_seed_spec(item) for item in args.home_seed)
-        policy = load_egress_policy(args.egress_policy) if args.egress_policy else None
         return launch_host_session(
             state_dir=args.state_dir,
             task_id=args.task,
@@ -806,16 +977,17 @@ def _run_session_command(args: Any, agent: list[str] | None) -> int:
             timeout=args.timeout,
             agent_command=agent,
             agent_stdio=False,
-            egress_policy=policy,
-            extra_read_only=tuple(args.ro),
-            home_seed=seeds,
-            extra_env=env,
+            egress_policy=options.egress_policy,
+            extra_read_only=options.extra_read_only,
+            home_seed=options.home_seed,
+            extra_env=options.extra_env,
+            credential_env=options.credential_env,
             evidence_dir=args.evidence_dir,
             projection_dir=_absolute_projection(args.projection),
             role=args.role,
             agent_model=agent_model,
         )
-    except (SessionOptionError, PolicyError) as exc:
+    except (SessionOptionError, PolicyError, LauncherProfileError) as exc:
         print(f"session: {exc}", file=sys.stderr)
         return 2
     except (ValueError, RuntimeError) as exc:
@@ -1099,6 +1271,7 @@ def host_session(
     extra_read_only: Sequence[Path] | None = None,
     home_seed: Mapping[str, Path] | None = None,
     extra_env: Mapping[str, str] | None = None,
+    credential_env: Sequence[str] = (),
     evidence_dir: Path | None = None,
     role: SessionRole | str = SessionRole.IMPLEMENTER,
     dev_lineage: str | None = None,
@@ -1119,7 +1292,9 @@ def host_session(
 
     ``extra_read_only``, ``home_seed`` and ``extra_env`` are opt-in and validated against
     the protected locations (and their ancestors) before anything starts; ``extra_env``
-    is additive and can never override a variable the session sets.
+    is additive and can never override a variable the session sets. ``credential_env`` names
+    host variables passed into the sandbox through an inherited pipe (values never reach argv,
+    logs or events); a reviewer session refuses it (ADR 0015 filters its environment).
 
     ``role`` is bound by the host at launch and recorded in the trusted store; the agent
     cannot choose or change it. An implementer needs a FROZEN task and keeps the read-only
@@ -1207,6 +1382,13 @@ def host_session(
     if (extra_read_only or home_seed) and frozen is not None:
         hidden_inodes = _hidden_inodes(ctx, frozen, state_dir)
     extras = _validate_extras(protected, hidden_inodes, extra_read_only, home_seed, extra_env)
+    credential_names = tuple(credential_env)
+    if credential_names:
+        if bound is SessionRole.REVIEWER:
+            raise SessionOptionError("a reviewer session takes no credential environment")
+        check_extra_env(dict.fromkeys(credential_names, "x"), _RESERVED_ENV)
+        if set(credential_names) & {key for key, _ in extras.env}:
+            raise SessionOptionError("a credential variable is also set as a plain variable")
 
     projection_owned = projection_dir is None
     dir_owned = socket_dir is None
@@ -1228,6 +1410,7 @@ def host_session(
     ns_fd: int | None = None
     seccomp_fd: int | None = None
     acceptance_fd: int | None = None
+    credential_fd: int | None = None
     contract_pins: list[tuple[int, str]] = []
     ready_path: Path | None = None
     egress_ready: Path | None = None
@@ -1474,6 +1657,9 @@ def host_session(
             if not stat.S_ISREG(os.fstat(log_fd).st_mode):
                 raise SessionOptionError("the reference log must be a regular file")
 
+        if credential_names:
+            credential_fd = _credential_pipe(credential_names, os.environ)
+            launch_command = _with_credentials(launch_command, credential_fd)
         seccomp_fd = seccomp.program_fd()
         mount_mode = acceptance_mount(bound)
         if mount_mode == "ro":
@@ -1510,7 +1696,12 @@ def host_session(
             pty_master, pty_slave = pty_launch.open_pty(*agent_pty)
         proc, ns_fd = _launch_agent(
             build_argv,
-            (*mount_fds, seccomp_fd, *(() if acceptance_fd is None else (acceptance_fd,))),
+            (
+                *mount_fds,
+                seccomp_fd,
+                *(() if acceptance_fd is None else (acceptance_fd,)),
+                *(() if credential_fd is None else (credential_fd,)),
+            ),
             stdio=agent_stdio,
             pty_slave=pty_slave,
             log_fd=log_fd,
@@ -1527,6 +1718,9 @@ def host_session(
         holder["proc"] = proc
         os.close(seccomp_fd)
         seccomp_fd = None
+        if credential_fd is not None:
+            os.close(credential_fd)
+            credential_fd = None
         if acceptance_fd is not None:
             os.close(acceptance_fd)
             acceptance_fd = None
@@ -1598,7 +1792,7 @@ def host_session(
                 _end_session_reported(ctx.store, session.session_id, task_id)
         ns_fd = None
         _close_pins(contract_pins)
-        for leftover in (seccomp_fd, acceptance_fd):
+        for leftover in (seccomp_fd, acceptance_fd, credential_fd):
             if leftover is not None:
                 try:
                     os.close(leftover)
