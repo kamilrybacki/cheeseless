@@ -36,6 +36,13 @@ from cheeseless.adapters.inbound.mcp.server import build_mcp_server, run_stdio
 from cheeseless.adapters.inbound.uds.client import UdsVerifierClient
 from cheeseless.adapters.inbound.uds.server import SessionConfig, UdsVerifierServer
 from cheeseless.adapters.outbound.config.launchers import TomlLauncherCatalog
+from cheeseless.adapters.outbound.config.toolchains import (
+    ENV_VAR as TOOLCHAIN_ENV,
+)
+from cheeseless.adapters.outbound.config.toolchains import (
+    TomlToolchainCatalog,
+    selected_name,
+)
 from cheeseless.adapters.outbound.egress.bridge import (
     BRIDGE_HOST,
     BRIDGE_PORT,
@@ -77,8 +84,10 @@ from cheeseless.domain.session_role import (
     dev_home_entries,
     parse_role,
 )
+from cheeseless.domain.toolchain import Toolchain, ToolchainError
 from cheeseless.ports.dev_session import DevSessionStore
 from cheeseless.ports.reference_attempt import ReferenceAttemptStore
+from cheeseless.ports.sandbox import SandboxError
 from cheeseless.ports.store import Store, StoreError
 from cheeseless.session_files import copy_evidence, seed_home, write_projection_list
 from cheeseless.session_options import (
@@ -116,7 +125,9 @@ def _state_home(state_dir: Path | None) -> Path:
 def build_context(state_dir: Path | None = None, cwd: Path | None = None) -> Context:
     repo = GitRepository.discover(cwd or Path.cwd())
     store = FileStore(store_root(repo.common_dir(), _state_home(state_dir)))
-    sandbox = BwrapSandbox(protected=[store.root, repo.root])
+    sandbox = BwrapSandbox(
+        protected=[store.root, repo.root], toolchain=load_toolchain(repo, (store.root,))
+    )
     return Context(
         repo=repo,
         runner=PytestRunner(),
@@ -127,6 +138,14 @@ def build_context(state_dir: Path | None = None, cwd: Path | None = None) -> Con
         launchers=_launcher_catalog(repo),
         presence=TtyPresence(),
     )
+
+
+def load_toolchain(repo: Any, extra_forbidden: tuple[Path, ...] = ()) -> Toolchain | None:
+    """The operator's toolchain for this process (``--toolchain`` / ``CHEESELESS_TOOLCHAIN`` /
+    the file's ``default``), or ``None``. Raises ``ToolchainError`` on any refusal."""
+    name = selected_name(None)
+    catalog = TomlToolchainCatalog(forbidden=(*_forbidden_roots(repo), *extra_forbidden))
+    return catalog.get(name)
 
 
 def _launcher_catalog(repo: Any) -> TomlLauncherCatalog:
@@ -1110,9 +1129,22 @@ def _attach_pane(path: Path, *, view_only: bool, wait: float | None) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    try:
+        return _main(argv)
+    except ToolchainError as exc:
+        print(f"cheeseless refused: toolchain: {exc}", file=sys.stderr)
+        return 2
+    except SandboxError as exc:
+        print(f"cheeseless refused: sandbox: {exc}", file=sys.stderr)
+        return 2
+
+
+def _main(argv: list[str] | None) -> int:
     parser = build_parser()
     head, agent = split_agent_argv(sys.argv[1:] if argv is None else argv)
     args = parser.parse_args(head)
+    if getattr(args, "toolchain", None):
+        os.environ[TOOLCHAIN_ENV] = args.toolchain
     if args.command == "strength-review":
         # `main` split the argv at `--`, so the reviewer command is in `agent`, not in the
         # args the parser produced. Dropping it made `--run -- <agent>` report the command as

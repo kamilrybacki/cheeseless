@@ -148,6 +148,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action="version", version=f"cheeseless {__version__}")
     parser.add_argument("--state-dir", type=Path, default=None)
+    parser.add_argument(
+        "--toolchain",
+        default=None,
+        metavar="NAME",
+        help="Operator toolchain (toolchains.toml) mounted read-only into the build and "
+        "candidate sandboxes. Overrides CHEESELESS_TOOLCHAIN and the file's `default`.",
+    )
     sub = parser.add_subparsers(dest="command")
 
     freeze = sub.add_parser("freeze", help="Freeze acceptance tests for the current repo.")

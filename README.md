@@ -69,6 +69,12 @@ A launcher table may also carry a launch profile (`egress_policy`, `ro`, `home_s
 - Limit: the file is operator-declared. cheeseless records what you configured and cannot
   verify which model the CLI actually talks to.
 
+## Toolchains: tools outside /usr in the sandbox
+
+Projects whose tools live outside `/usr` (a uv-managed Python, for example) build and run with an
+operator-declared toolchain from `~/.config/cheeseless/toolchains.toml`, selected with
+`--toolchain NAME` or `CHEESELESS_TOOLCHAIN`. See `docs/toolchains.md` and ADR 0020.
+
 ## Real-agent study
 
 A preregistered comparison of naive vs cheeseless runs with real coding agents lives in

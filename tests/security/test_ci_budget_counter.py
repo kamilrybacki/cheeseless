@@ -132,7 +132,7 @@ class HookedRunner(FakeRunner):
 
 
 def _fakes(world: CiWorld, runner: FakeRunner, sandbox: FakeSandbox | None = None) -> FakeRunner:
-    world.monkeypatch.setattr(bootstrap_ci, "BwrapSandbox", lambda: sandbox or FakeSandbox())
+    world.monkeypatch.setattr(bootstrap_ci, "BwrapSandbox", lambda **_kw: sandbox or FakeSandbox())
     world.monkeypatch.setattr(bootstrap_ci, "PytestRunner", lambda: runner)
     return runner
 
