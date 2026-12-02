@@ -1731,3 +1731,38 @@ Deviations from the ADR text, all fail-closed:
   restart, tab close); a real preview capture with a non-T3 positive control, which needs a
   provider-session token; thread-scoped MCP tools beyond their refusal. Until phase 5 runs,
   `docs/t3-phase-view.md` keeps the project scripts as the documented path.
+
+## 2026-12-02 - `dev` launch options
+
+- `dev` and `dev-reference` take `--egress-policy`, `--ro`, `--home-seed` and `--env`. A real
+  agent could not run before: the sandbox PATH has no `claude`, `/home` is not bound, and
+  without a policy `host_session` falls back to deny-all egress. The parse and validation are
+  one helper (`parse_launch_options` in `bootstrap.py`) shared with `session`, so a refusal is
+  the same everywhere. Invalid options exit 2, before the preflight.
+- No change to who holds a capability: `dev_lineage` is still author-only, reserved env names
+  are refused, and the token still comes only from `CLAUDE_CODE_OAUTH_TOKEN`. The sandbox
+  profiles' default PATH and mounts are untouched: the operator supplies binaries with `--ro`.
+- Option values stay out of `dev-events` (ADR 0019 schema is closed) and out of every `dev`
+  output; a test scans both.
+- The host now waits for the agent in the non-paned branch too (it used to tear the sandbox
+  down at once) and reports a non-zero exit as `dev: the agent exited with status N`, status
+  only, exit 1. `_tests_phase` launches no agent (it prints the `dev-reference` command), so it
+  needs no options; `dev-reference` is where they apply. No new ADR: no accepted decision changes.
+- Scope change, vendor-agnostic launch: the same four options plus `credential_env` can be set
+  per launcher in `launchers.toml` (`[launchers.NAME]`), validated by the same helpers; an
+  invalid profile exits 2 naming launcher and key only. Flags append (`--ro`) or override
+  (`--home-seed`, `--env`, `--egress-policy`) the profile; each session uses only its own
+  launcher's profile. `credential_env` values travel through an inherited pipe and an
+  in-sandbox `sh` prelude, never argv; a missing or empty variable exits 2 naming it.
+  Backward compatibility: a bare `-- cmd` still requires `CLAUDE_CODE_OAUTH_TOKEN`; a named
+  launcher requires only its own declared variables.
+- ADR 0015 conflict (reported, not worked around): the reviewer role takes no network, mounts,
+  seeds or credentials, so profiles cannot apply to `strength-review` or `crosscheck`;
+  `host_session` refuses `credential_env` for it. ADR 0013 (author token from the environment
+  only) is kept: there is no flag for credentials.
+
+- Review follow-up (Codex, PR #46): shell-control env names reserved; credential prelude runs
+  with tracing off and stderr dropped; payload in a memfd, fully written, 32 KiB cap is exit 2;
+  `dev` handles SIGTERM/SIGHUP and the DLP `blocked` flag like `session`; credentials are
+  checked only where an agent launches; a bad profile is lazy per launcher (profile errors
+  only, file-level errors stay file-wide).

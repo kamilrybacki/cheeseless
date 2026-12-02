@@ -115,6 +115,105 @@ A view-only relay reads no client frame into the pty, neither input nor resize, 
 connection including reconnects. The host alone sets the pty size. Any client frame closes
 that connection only; the session keeps running, and closing a pane stops nothing.
 
+### Running a real agent: launch options
+
+The sandbox starts the agent with `PATH=/usr/local/bin:/usr/bin:/bin`, no `/home` and a
+deny-all egress policy. A real agent such as `claude` therefore needs the same four options
+as `cheeseless session`, accepted by `dev` and `dev-reference` and validated by the same code:
+
+```sh
+cheeseless dev --lineage demo --panes \
+  [--egress-policy FILE]      # .toml or .json; without it the sandbox has no network
+  [--ro PATH ...]             # extra read-only mount, repeatable (the agent's binaries)
+  [--home-seed REL=SRC ...]   # copy a regular file SRC to $HOME/REL, repeatable
+  [--env KEY=VALUE ...]       # extra environment variable, repeatable
+  -- claude
+```
+
+- A bad seed spec, a reserved variable name (`PATH`, `HOME`, the egress variables, ...) or a
+  missing, unreadable or wrongly named policy file exits 2 before anything starts. A refused
+  `--ro` path or seed source exits 2 too.
+- The options never change who holds a capability: `dev_lineage` is still set only for the
+  author, and the author's token still comes only from `CLAUDE_CODE_OAUTH_TOKEN`.
+- Option values appear in no output. `dev-events` is a closed schema and the `dev` report and
+  `panes` event carry none of them; a test checks that.
+- If the agent exits non-zero, `dev` prints `dev: the agent exited with status N` on stderr
+  and exits 1. It prints the status only, never any pty output.
+
+#### Per-launcher launch profiles (any vendor)
+
+cheeseless is harness- and vendor-agnostic: Claude Code, Codex and any other CLI agent run
+through the same mechanism. What a launcher needs is declared in its table in
+`~/.config/cheeseless/launchers.toml`, next to `command` and `model`. Every key is optional:
+
+| key | type | meaning |
+| --- | --- | --- |
+| `egress_policy` | absolute path | policy file, as `--egress-policy` |
+| `ro` | list of absolute paths | read-only mounts, as `--ro` |
+| `home_seed` | table `REL = "SRC"` | files copied into `$HOME`, as `--home-seed` |
+| `env` | table `KEY = "VALUE"` | plain variables, as `--env` |
+| `credential_env` | list of variable names | host variables passed to the agent as secrets |
+
+```toml
+[launchers.claude-code]
+command = ["claude", "--model", "claude-sonnet-5-5"]
+model = "claude-sonnet-5-5"
+egress_policy = "/home/me/.config/cheeseless/claude-egress.toml"  # allows api.anthropic.com
+ro = ["/opt/claude"]
+credential_env = ["CLAUDE_CODE_OAUTH_TOKEN"]
+
+[launchers.codex]
+command = ["codex", "exec"]
+model = "gpt-5"
+egress_policy = "/home/me/.config/cheeseless/codex-egress.toml"   # allows api.openai.com
+ro = ["/opt/codex"]
+credential_env = ["OPENAI_API_KEY"]
+[launchers.codex.env]
+CODEX_QUIET = "1"
+```
+
+with, for example, `claude-egress.toml`:
+
+```toml
+allowed_hosts = ["api.anthropic.com"]
+model_hosts = ["api.anthropic.com"]
+```
+
+(`codex-egress.toml` lists `api.openai.com` the same way.)
+
+- **Validation.** The profile goes through the same validators as the flags. An invalid
+  profile exits 2 and names the launcher and the key, never a value.
+- **Isolation.** A session uses only its own launcher's profile; a profile never leaks into
+  another launcher's session.
+- **Flags and profile.** `--ro` appends to the profile's list (duplicates dropped).
+  `--home-seed` and `--env` replace a profile entry with the same key and add the rest.
+  `--egress-policy` replaces the profile's policy. A bare `-- cmd` launch has no profile and
+  uses only the flags.
+- **Credentials.** `credential_env` names host environment variables. Each must be set and
+  non-empty, or the command exits 2 naming the variable (never its value). The values reach
+  the agent through an inherited in-memory file (memfd, written in full before launch; over
+  32 KiB is a usage error, exit 2, naming no value) read by a small `sh` prelude inside the
+  sandbox with tracing off and the source step's stderr discarded, so they are in no argv,
+  `dev-event`, log or evidence file. Shell-control names (`SHELLOPTS`, `BASHOPTS`, `BASH_ENV`,
+  `ENV`, `PS1`, `PS2`, `PS4`, `PROMPT_COMMAND`, `BASH_XTRACEFD`, `IFS`, ...) are reserved, so
+  neither a profile nor `--env` can switch the prelude's tracing on. Credentials are checked
+  only on paths that launch an agent, so the tests phase needs none. Declared names are not "reserved"
+  (a vendor token is expected), but `PATH`, `HOME`, the egress variables and other reserved
+  names are still refused, and a name cannot also appear under `env`.
+- **Invalid profiles are per launcher.** A bad profile table is reported (exit 2, naming the
+  launcher and key) only when that launcher is launched; the other launchers keep working.
+  File-level errors (TOML syntax, `command`, `model`, permissions) still fail the whole file.
+- **Signals and DLP.** `dev` installs the same SIGTERM/SIGHUP handling as `session` (the
+  sandbox is cleaned up, exit 128+N) and treats a blocked egress as a failure (exit 1) even
+  when the agent exits 0.
+- **Legacy default.** A bare `dev ... -- cmd` (no `--launcher`) still requires
+  `CLAUDE_CODE_OAUTH_TOKEN` to be set, as before. A named launcher requires only what it
+  declares, so a Codex launcher needs no Claude token. The legacy token is checked, never
+  forwarded, unless a launcher lists it in `credential_env`.
+- **Reviewer role (ADR 0015).** The reviewer has no network, mounts, seeds or extra
+  environment, so a profile cannot apply to `strength-review` or `crosscheck`; `host_session`
+  refuses `credential_env` for that role. The tests phase launches no agent.
+
 ### Starting a pane
 
 `cheeseless dev --panes` runs the phase's agent on a host pty and prints one `panes` event on

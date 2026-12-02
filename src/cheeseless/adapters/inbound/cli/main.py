@@ -101,10 +101,7 @@ def _add_session_parser(sub: Any) -> None:
     ses.add_argument("--launcher", default=None, metavar="NAME", help=LAUNCHER_HELP)
     ses.add_argument("--profile", choices=("local", "ci"), default="local")
     ses.add_argument("--timeout", type=float, default=300.0)
-    ses.add_argument("--egress-policy", type=Path, default=None, metavar="FILE")
-    ses.add_argument("--ro", type=Path, action="append", default=[], metavar="PATH")
-    ses.add_argument("--home-seed", action="append", default=[], metavar="REL=SRC")
-    ses.add_argument("--env", action="append", default=[], metavar="KEY=VALUE")
+    _add_launch_options(ses)
     ses.add_argument(
         "--evidence-dir",
         type=Path,
@@ -135,6 +132,14 @@ def _wait_seconds(text: str) -> float:
             f"--wait must be more than 0 and at most {MAX_RELAY_WAIT_SECONDS:g} seconds"
         )
     return seconds
+
+
+def _add_launch_options(parser: argparse.ArgumentParser) -> None:
+    """Launch options shared by session, dev and dev-reference."""
+    parser.add_argument("--egress-policy", type=Path, default=None, metavar="FILE")
+    parser.add_argument("--ro", type=Path, action="append", default=[], metavar="PATH")
+    parser.add_argument("--home-seed", action="append", default=[], metavar="REL=SRC")
+    parser.add_argument("--env", action="append", default=[], metavar="KEY=VALUE")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -345,6 +350,7 @@ def build_parser() -> argparse.ArgumentParser:
     devref.add_argument("--cols", type=int, default=80)
     devref.add_argument("--attempt", default=None, help="Attempt id (default: generated).")
     devref.add_argument("--launcher", default=None, metavar="NAME", help=LAUNCHER_HELP)
+    _add_launch_options(devref)
     devref.add_argument("--json", action="store_true")
 
     dev = sub.add_parser(
@@ -362,6 +368,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     dev.add_argument("--reference-timeout", type=float, default=1800.0)
     dev.add_argument("--launcher", default=None, metavar="NAME", help=LAUNCHER_HELP)
+    _add_launch_options(dev)
     dev.add_argument(
         "--panes",
         action="store_true",
