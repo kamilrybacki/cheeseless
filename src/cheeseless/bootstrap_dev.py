@@ -39,8 +39,11 @@ from cheeseless.app.dev_flow import (
 from cheeseless.app.dev_session import open_session
 from cheeseless.bootstrap import (
     LaunchOptions,
+    _signals_raise,
     _state_home,
+    _Terminated,
     build_context,
+    check_launch_credentials,
     host_session,
     resolve_cli_plan,
 )
@@ -98,7 +101,7 @@ def _preflight(
 def run_dev_command(args: argparse.Namespace, agent: Sequence[str] | None) -> int:
     """Drive one dev phase. ``agent`` is the argv after ``--``, as for ``session``."""
     try:
-        agent, agent_model, options = resolve_cli_plan(args, agent)
+        agent, agent_model, options = resolve_cli_plan(args, agent, check_credentials=False)
     except (SessionOptionError, PolicyError, LauncherProfileError) as exc:
         print(f"dev: {exc}", file=sys.stderr)
         return 2
@@ -113,6 +116,14 @@ def run_dev_command(args: argparse.Namespace, agent: Sequence[str] | None) -> in
     except DevSessionError as exc:
         print(f"dev: {exc}", file=sys.stderr)
         return 1
+
+    if not start.reference and getattr(args, "launcher", None) is not None:
+        # Credentials are needed only where an agent starts: the tests phase launches none.
+        try:
+            check_launch_credentials(args.launcher, options)
+        except LauncherProfileError as exc:
+            print(f"dev: {exc}", file=sys.stderr)
+            return 2
 
     _emit(
         args,
@@ -186,7 +197,7 @@ def _run_paned_session(
     lineage: str,
     agent_model: str,
     options: LaunchOptions,
-) -> int:
+) -> tuple[int, bool]:
     """Run the agent on a pty behind a host relay and wait for it to end; returns its status.
 
     The ``panes`` event goes to stderr, never to ``dev-events``: that stream is a closed,
@@ -210,15 +221,20 @@ def _run_paned_session(
         print(
             panes_event_line(_state_home(state_dir), lineage, (pane,)), file=sys.stderr, flush=True
         )
-        return _wait_agent(info["agent_proc"])
+        return _wait_agent(info)
 
 
-def _wait_agent(proc: Any) -> int:
-    """The agent's exit status; an interrupt from the operator is a clean stop."""
+def _wait_agent(info: dict[str, Any]) -> tuple[int, bool]:
+    """``(exit status, blocked)``; an interrupt from the operator is a clean stop.
+
+    ``blocked`` is the host's DLP flag: the egress filter refused something the agent sent.
+    """
     try:
-        return int(proc.wait())
+        status = int(info["agent_proc"].wait())
     except KeyboardInterrupt:
-        return 0
+        status = 0
+    blocked = info.get("blocked")
+    return status, bool(blocked is not None and blocked.is_set())
 
 
 def _run_session(
@@ -237,8 +253,25 @@ def _run_session(
     """
     options = options or LaunchOptions()
     try:
+        with _signals_raise():
+            return _run_session_inner(args, start, agent, lineage, store, agent_model, options)
+    except _Terminated as exc:
+        print(f"dev: terminated by signal {exc.signum}; cleaned up", file=sys.stderr)
+        return 128 + exc.signum
+
+
+def _run_session_inner(
+    args: argparse.Namespace,
+    start: PhaseStart,
+    agent: Sequence[str],
+    lineage: str,
+    store: DevSessionStore,
+    agent_model: str,
+    options: LaunchOptions,
+) -> int:
+    try:
         if getattr(args, "panes", False):
-            status = _run_paned_session(args, start, agent, lineage, agent_model, options)
+            status, blocked = _run_paned_session(args, start, agent, lineage, agent_model, options)
         else:
             with host_session(
                 state_dir=getattr(args, "state_dir", None),
@@ -248,7 +281,14 @@ def _run_session(
                 agent_model=agent_model,
                 **options.host_kwargs(),
             ) as info:
-                status = _wait_agent(info["agent_proc"])
+                status, blocked = _wait_agent(info)
+        if blocked:
+            # Mirror `session`: a blocked egress is a failure even when the agent exits 0.
+            print(
+                "dev: the egress filter blocked a request; the session is not clean",
+                file=sys.stderr,
+            )
+            return 1
         if status != 0:
             # Only the status: the agent's pty output never reaches the host's stderr.
             print(f"dev: the agent exited with status {status}", file=sys.stderr)

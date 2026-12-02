@@ -1761,3 +1761,8 @@ Deviations from the ADR text, all fail-closed:
   `host_session` refuses `credential_env` for it. ADR 0013 (author token from the environment
   only) is kept: there is no flag for credentials.
 
+- Review follow-up (Codex, PR #46): shell-control env names reserved; credential prelude runs
+  with tracing off and stderr dropped; payload in a memfd, fully written, 32 KiB cap is exit 2;
+  `dev` handles SIGTERM/SIGHUP and the DLP `blocked` flag like `session`; credentials are
+  checked only where an agent launches; a bad profile is lazy per launcher (profile errors
+  only, file-level errors stay file-wide).

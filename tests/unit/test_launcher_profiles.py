@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -173,7 +174,15 @@ def test_a_missing_credential_is_exit_2_naming_the_variable(
 ) -> None:
     var = "CLAUDE_CODE_OAUTH_TOKEN" if name == "claude-like" else "OPENAI_API_KEY"
     monkeypatch.delenv(var)
-    monkeypatch.setattr(bootstrap_dev, "_preflight", lambda *a: pytest.fail("too late"))
+    state = SimpleNamespace(phase=SimpleNamespace(value="spec"))
+    start = PhaseStart(
+        role="author", dev_lineage="demo", session=None, spec_digest=None, reference=False
+    )
+    store = SimpleNamespace(dev_state=lambda lineage: None)
+    monkeypatch.setattr(
+        bootstrap_dev, "_preflight", lambda args, agent: ("demo", state, start, store)
+    )
+    monkeypatch.setattr(bootstrap_dev, "host_session", lambda **k: pytest.fail("launched"))
     assert bootstrap.main(["dev", "--lineage", "demo", "--launcher", name]) == 2
     err = capsys.readouterr().err
     assert var in err and name in err
@@ -213,9 +222,61 @@ def test_a_bad_profile_is_refused_naming_launcher_and_key(
     body: str, key: str, tmp_path: Path
 ) -> None:
     catalog = _write(tmp_path, f"[launchers.bad]\n{body}\n")
+    launcher = catalog.get("bad")  # lazy: the file still loads
+    assert launcher is not None and launcher.profile_error
     with pytest.raises(LauncherProfileError) as err:
-        catalog.get("bad")
+        bootstrap.launcher_options(launcher, {})
     assert "'bad'" in str(err.value) and key in str(err.value)
+
+
+def test_one_bad_profile_does_not_break_another_launcher(tmp_path: Path) -> None:
+    catalog = _write(
+        tmp_path,
+        '[launchers.bad]\ncommand=["x"]\nmodel="m"\nbogus="1"\n'
+        '[launchers.good]\ncommand=["y"]\nmodel="m"\n',
+    )
+    good = catalog.get("good")
+    assert good is not None and good.profile_error is None
+    bootstrap.launcher_options(good, {})
+    bad = catalog.get("bad")
+    assert bad is not None and "bogus" in (bad.profile_error or "")
+
+
+@pytest.mark.parametrize("name", ["SHELLOPTS", "BASH_ENV", "PS4", "ENV", "BASHOPTS"])
+def test_shell_control_env_is_refused_in_a_profile(name: str, tmp_path: Path) -> None:
+    catalog = _write(
+        tmp_path, f'[launchers.bad]\ncommand=["x"]\nmodel="m"\nenv={{{name}="xtrace"}}\n'
+    )
+    bad = catalog.get("bad")
+    assert bad is not None
+    with pytest.raises(LauncherProfileError, match="invalid env") as err:
+        bootstrap.launcher_options(bad, {})
+    assert "xtrace" not in str(err.value)
+
+
+def test_a_huge_credential_is_a_clean_error_without_the_value() -> None:
+    secret = "S" * 40000
+    with pytest.raises(SessionOptionError) as err:
+        bootstrap._credential_payload(("TOK",), {"TOK": secret})
+    assert "S" * 20 not in str(err.value)
+
+
+def test_a_large_payload_is_written_fully_through_the_memfd() -> None:
+    value = "v" * 30000
+    fd = bootstrap._credential_pipe(("TOK",), {"TOK": value})
+    try:
+        os.lseek(fd, 0, os.SEEK_SET)
+        data = b""
+        while chunk := os.read(fd, 65536):
+            data += chunk
+    finally:
+        os.close(fd)
+    assert value.encode() in data
+
+
+def test_the_prelude_disables_tracing_and_hides_stderr() -> None:
+    assert "set +x" in bootstrap._CREDENTIAL_PRELUDE
+    assert "2>/dev/null" in bootstrap._CREDENTIAL_PRELUDE
 
 
 @pytest.mark.parametrize(
@@ -297,3 +358,80 @@ def test_the_prelude_execs_the_command_with_the_variable_set() -> None:
         os.close(fd)
     assert out.stdout == CODEX_SECRET
     assert CODEX_SECRET not in " ".join(argv)
+
+
+# -- review follow-ups: blocked flag, signals, credential timing -----------------
+
+
+def _stub_preflight(monkeypatch: pytest.MonkeyPatch, *, reference: bool = False) -> None:
+    state = SimpleNamespace(phase=SimpleNamespace(value="spec"))
+    start = PhaseStart(
+        role="author", dev_lineage="demo", session=None, spec_digest=None, reference=reference
+    )
+    store = SimpleNamespace(dev_state=lambda lineage: None)
+    monkeypatch.setattr(
+        bootstrap_dev, "_preflight", lambda args, agent: ("demo", state, start, store)
+    )
+
+
+@pytest.mark.parametrize("panes", [False, True])
+def test_a_blocked_egress_makes_dev_fail_even_at_agent_status_0(
+    panes: bool,
+    catalog: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    blocked = threading.Event()
+    blocked.set()
+
+    @contextlib.contextmanager
+    def host(**kwargs: Any) -> Iterator[dict[str, Any]]:
+        yield {"agent_proc": SimpleNamespace(wait=lambda: 0), "blocked": blocked}
+
+    monkeypatch.setattr(bootstrap_dev, "host_session", host)
+    monkeypatch.setattr(bootstrap_dev, "panes_event_line", lambda *a, **k: "panes")
+    _stub_preflight(monkeypatch)
+    argv = ["dev", "--lineage", "demo", "--launcher", "claude-like"] + (
+        ["--panes"] if panes else []
+    )
+    assert bootstrap.main(argv) == 1
+    assert "blocked" in capsys.readouterr().err
+
+
+def test_a_signal_during_the_wait_is_cleaned_up_and_exits_128_plus(
+    catalog: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cleaned: list[bool] = []
+
+    @contextlib.contextmanager
+    def host(**kwargs: Any) -> Iterator[dict[str, Any]]:
+        try:
+            yield {"agent_proc": SimpleNamespace(wait=lambda: os.kill(os.getpid(), 15) or 0)}
+        finally:
+            cleaned.append(True)
+
+    monkeypatch.setattr(bootstrap_dev, "host_session", host)
+    _stub_preflight(monkeypatch)
+    rc = bootstrap.main(["dev", "--lineage", "demo", "--launcher", "claude-like"])
+    assert rc == 128 + 15 and cleaned == [True]
+    assert "terminated by signal" in capsys.readouterr().err
+
+
+def test_the_tests_phase_does_not_check_credentials(
+    catalog: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN")
+    _stub_preflight(monkeypatch, reference=True)
+    monkeypatch.setattr(bootstrap_dev, "host_session", lambda **k: pytest.fail("launched"))
+    monkeypatch.setattr(bootstrap_dev, "_tests_phase", lambda *a, **k: 0)
+    rc = bootstrap.main(["dev", "--lineage", "demo", "--launcher", "claude-like"])
+    assert rc == 0
+
+
+@pytest.mark.parametrize("name", ["SHELLOPTS", "BASH_ENV", "PS4"])
+def test_cli_shell_control_env_is_exit_2(
+    name: str, catalog: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rc = bootstrap.main(["dev", "--lineage", "demo", "--env", f"{name}=xtrace", "--", "claude"])
+    assert rc == 2
+    assert "xtrace" not in capsys.readouterr().err

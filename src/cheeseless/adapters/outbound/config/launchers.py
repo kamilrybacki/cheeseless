@@ -82,11 +82,19 @@ def _parse(raw: bytes, path: Path) -> dict[str, Launcher]:
         model = entry.get("model")
         if not isinstance(model, str):
             raise LauncherError(f"launcher {name!r}: model must be a string")
-        unknown = sorted(set(entry) - _KEYS)
-        if unknown:
-            raise LauncherProfileError(f"launcher {name!r}: unknown key {unknown[0]!r}")
+        try:
+            unknown = sorted(set(entry) - _KEYS)
+            if unknown:
+                raise LauncherProfileError(f"launcher {name!r}: unknown key {unknown[0]!r}")
+            profile, error = _profile(name, entry), None
+        except LauncherProfileError as exc:
+            profile, error = LaunchProfile(), str(exc)
         found[name] = Launcher(
-            name=name, command=tuple(command), model=model, profile=_profile(name, entry)
+            name=name,
+            command=tuple(command),
+            model=model,
+            profile=profile,
+            profile_error=error,
         )
     return found
 

@@ -191,10 +191,21 @@ model_hosts = ["api.anthropic.com"]
   uses only the flags.
 - **Credentials.** `credential_env` names host environment variables. Each must be set and
   non-empty, or the command exits 2 naming the variable (never its value). The values reach
-  the agent through an inherited pipe read by a small `sh` prelude inside the sandbox, so
-  they are in no argv, `dev-event`, log or evidence file. Declared names are not "reserved"
+  the agent through an inherited in-memory file (memfd, written in full before launch; over
+  32 KiB is a usage error, exit 2, naming no value) read by a small `sh` prelude inside the
+  sandbox with tracing off and the source step's stderr discarded, so they are in no argv,
+  `dev-event`, log or evidence file. Shell-control names (`SHELLOPTS`, `BASHOPTS`, `BASH_ENV`,
+  `ENV`, `PS1`, `PS2`, `PS4`, `PROMPT_COMMAND`, `BASH_XTRACEFD`, `IFS`, ...) are reserved, so
+  neither a profile nor `--env` can switch the prelude's tracing on. Credentials are checked
+  only on paths that launch an agent, so the tests phase needs none. Declared names are not "reserved"
   (a vendor token is expected), but `PATH`, `HOME`, the egress variables and other reserved
   names are still refused, and a name cannot also appear under `env`.
+- **Invalid profiles are per launcher.** A bad profile table is reported (exit 2, naming the
+  launcher and key) only when that launcher is launched; the other launchers keep working.
+  File-level errors (TOML syntax, `command`, `model`, permissions) still fail the whole file.
+- **Signals and DLP.** `dev` installs the same SIGTERM/SIGHUP handling as `session` (the
+  sandbox is cleaned up, exit 128+N) and treats a blocked egress as a failure (exit 1) even
+  when the agent exits 0.
 - **Legacy default.** A bare `dev ... -- cmd` (no `--launcher`) still requires
   `CLAUDE_CODE_OAUTH_TOKEN` to be set, as before. A named launcher requires only what it
   declares, so a Codex launcher needs no Claude token. The legacy token is checked, never

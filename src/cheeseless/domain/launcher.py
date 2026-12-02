@@ -48,6 +48,9 @@ class Launcher:
     command: tuple[str, ...]
     model: str
     profile: LaunchProfile = field(default_factory=LaunchProfile)
+    # An invalid profile is reported only when this launcher is launched, so one bad table
+    # never blocks the others. Names the launcher and key, never a value.
+    profile_error: str | None = None
 
     def __post_init__(self) -> None:
         check_launcher_name(self.name)

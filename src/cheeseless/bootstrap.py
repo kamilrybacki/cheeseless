@@ -283,7 +283,31 @@ def _ensure_outside(path: Path, repo: Any, what: str) -> None:
             raise RuntimeError(f"{what} must live outside the trusted repository")
 
 
-_RESERVED_ENV = (*profiles.BASE_ENV, EGRESS_SOCKET_ENV, EGRESS_PORT_ENV, EGRESS_READY_ENV)
+# Variables that change how a shell behaves. The credential prelude and many agents run
+# through `sh`/`bash`, so `SHELLOPTS=xtrace`, `BASH_ENV` or `PS4` could echo or run code
+# around the secrets. They are refused as plain env and as credential names.
+_SHELL_CONTROL_ENV = (
+    "SHELLOPTS",
+    "BASHOPTS",
+    "BASH_ENV",
+    "ENV",
+    "PS1",
+    "PS2",
+    "PS4",
+    "PROMPT_COMMAND",
+    "BASH_XTRACEFD",
+    "IFS",
+    "CDPATH",
+    "GLOBIGNORE",
+    "POSIXLY_CORRECT",
+)
+_RESERVED_ENV = (
+    *profiles.BASE_ENV,
+    EGRESS_SOCKET_ENV,
+    EGRESS_PORT_ENV,
+    EGRESS_READY_ENV,
+    *_SHELL_CONTROL_ENV,
+)
 
 
 def _protected_roots(
@@ -385,35 +409,52 @@ def _merge_env(*groups: tuple[tuple[str, str], ...]) -> tuple[tuple[str, str], .
     return merged
 
 
-_CREDENTIAL_PRELUDE = 'fd=$1; shift; . "/proc/self/fd/$fd" || exit 126; exec "$@"'
+# Tracing is forced off and the sourcing step's stderr is dropped, so a shell that was told
+# to trace (or that reports a parse error) can never print the sourced `export` lines.
+_CREDENTIAL_PRELUDE = (
+    'set +x; fd=$1; shift; . "/proc/self/fd/$fd" 2>/dev/null || exit 126; exec "$@"'
+)
 _CREDENTIAL_LIMIT = 32 * 1024
 
 
-def _credential_pipe(names: Sequence[str], environ: Mapping[str, str]) -> int:
-    """A pipe holding ``export NAME='value'`` lines for the declared host variables.
+def _credential_payload(names: Sequence[str], environ: Mapping[str, str]) -> bytes:
+    """``export NAME='value'`` lines for the declared host variables.
 
-    The values travel through an inherited descriptor, never argv: bwrap's ``--setenv``
-    would show them in ``/proc/<pid>/cmdline``. The write end is closed before this
-    returns (the payload is far below the pipe buffer), so the reader sees EOF. The error
-    names the variable only.
+    Raises ``SessionOptionError`` naming only the variable (missing, empty or unsafe) or
+    saying the total is too large; never a value.
     """
     lines = []
     for name in names:
-        require_credential(name, environ.get(name))
+        try:
+            require_credential(name, environ.get(name))
+        except DevFlowError as exc:
+            raise SessionOptionError(str(exc)) from None
         quoted = "'" + str(environ[name]).replace("'", "'\\''") + "'"
         lines.append(f"export {name}={quoted}\n")
     payload = "".join(lines).encode()
     if len(payload) > _CREDENTIAL_LIMIT:
-        raise DevFlowError("the declared credential variables are too large to pass through")
-    read_fd, write_fd = os.pipe()
+        raise SessionOptionError("the declared credential variables are too large to pass through")
+    return payload
+
+
+def _credential_pipe(names: Sequence[str], environ: Mapping[str, str]) -> int:
+    """An anonymous in-memory file holding the credential payload; returns its descriptor.
+
+    The values travel through an inherited descriptor, never argv: bwrap's ``--setenv``
+    would show them in ``/proc/<pid>/cmdline``. A memfd has no size limit that could block
+    the write before a reader exists and never touches disk; it is written in full here and
+    the sandbox's ``sh`` re-opens it through ``/proc/self/fd``.
+    """
+    payload = _credential_payload(names, environ)
+    fd = os.memfd_create("cheeseless-credentials", os.MFD_CLOEXEC)
     try:
-        os.write(write_fd, payload)
+        view = memoryview(payload)
+        while view:
+            view = view[os.write(fd, view) :]
     except BaseException:
-        os.close(read_fd)
+        os.close(fd)
         raise
-    finally:
-        os.close(write_fd)
-    return read_fd
+    return fd
 
 
 def _with_credentials(command: Sequence[str], fd: int) -> list[str]:
@@ -883,13 +924,20 @@ def parse_launch_options(args: Any) -> LaunchOptions:
     )
 
 
-def launcher_options(launcher: Launcher, environ: Mapping[str, str] | None = None) -> LaunchOptions:
+def launcher_options(
+    launcher: Launcher,
+    environ: Mapping[str, str] | None = None,
+    *,
+    check_credentials: bool = True,
+) -> LaunchOptions:
     """The validated launch profile of ``launcher``, checked with the CLI flags' helpers.
 
     Raises ``LauncherProfileError`` naming the launcher and the key, never a value. Each
     ``credential_env`` variable must be set in ``environ`` (the host environment); only the
     names are kept, and the values are read again at launch so they are never held here.
     """
+    if launcher.profile_error is not None:
+        raise LauncherProfileError(launcher.profile_error)
     profile = launcher.profile
     source = os.environ if environ is None else environ
 
@@ -915,17 +963,31 @@ def launcher_options(launcher: Launcher, environ: Mapping[str, str] | None = Non
                 raise ValueError(name)
         except (SessionOptionError, ValueError):
             raise refuse("credential_env") from None
-        try:
-            require_credential(name, source.get(name))
-        except DevFlowError as exc:
-            raise LauncherProfileError(f"launcher {launcher.name!r}: {exc}") from None
-    return LaunchOptions(
+    options = LaunchOptions(
         egress_policy=policy,
         extra_read_only=tuple(Path(p) for p in profile.ro),
         home_seed=seeds,
         extra_env=env,
         credential_env=profile.credential_env,
     )
+    if check_credentials:
+        check_launch_credentials(launcher.name, options, source)
+    return options
+
+
+def check_launch_credentials(
+    launcher_name: str, options: LaunchOptions, environ: Mapping[str, str] | None = None
+) -> None:
+    """Every declared credential variable is set and usable, and the payload fits.
+
+    Raises ``LauncherProfileError`` naming the launcher and the variable, never a value.
+    Called only on paths that start an agent.
+    """
+    source = os.environ if environ is None else environ
+    try:
+        _credential_payload(options.credential_env, source)
+    except SessionOptionError as exc:
+        raise LauncherProfileError(f"launcher {launcher_name!r}: {exc}") from None
 
 
 def merge_launch_options(profile: LaunchOptions, cli: LaunchOptions) -> LaunchOptions:
@@ -945,7 +1007,11 @@ def merge_launch_options(profile: LaunchOptions, cli: LaunchOptions) -> LaunchOp
 
 
 def resolve_cli_plan(
-    args: Any, agent: Sequence[str] | None, *, cwd: Path | None = None
+    args: Any,
+    agent: Sequence[str] | None,
+    *,
+    cwd: Path | None = None,
+    check_credentials: bool = True,
 ) -> tuple[list[str], str, LaunchOptions]:
     """``(command, model, options)`` for one launch: the launcher's profile plus the flags.
 
@@ -961,7 +1027,11 @@ def resolve_cli_plan(
     command, model = resolve_launch(launcher, agent or [], None)
     if launcher is None:
         return command, model, cli
-    return command, model, merge_launch_options(launcher_options(launcher), cli)
+    return (
+        command,
+        model,
+        merge_launch_options(launcher_options(launcher, check_credentials=check_credentials), cli),
+    )
 
 
 def _run_session_command(args: Any, agent: list[str] | None) -> int:
