@@ -158,3 +158,78 @@ def test_operator_limits_reach_the_use_case(monkeypatch, gate):
     }
     assert calls[gate]() == "ok"
     assert seen["limits"] is limits
+
+
+class _RealRepo:
+    """The real repository behind the gate, with a snapshot that names the head commit."""
+
+    def __init__(self, inner, *, show_error=None):
+        self._inner = inner
+        self._show_error = show_error
+
+    def snapshot(self, worktree):
+        return self._inner.head_commit()
+
+    def show(self, *args):
+        if self._show_error is not None:
+            raise self._show_error
+        return self._inner.show(*args)
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
+def _real_check(inner, **kwargs):
+    from tests.unit.app.test_authoring import FakeAuthorSandbox, _line
+
+    return author_gate.gate_author_check(
+        _RealRepo(inner, show_error=kwargs.pop("show_error", None)),
+        FakeAuthorSandbox(_line()),
+        object(),
+        "wt",
+        **kwargs,
+    )
+
+
+def test_real_author_check_oversized_description_is_author_refused(toy_repo):
+    from cheeseless.adapters.outbound.git.repository import GitRepository
+
+    inner = GitRepository.discover(toy_repo)
+    out = _real_check(inner, limits=ContractLimits(description_chars=3))
+    assert isinstance(out, GateError) and out.code is ErrorCode.AUTHOR_REFUSED
+    assert out.details.contract_rule == "description_chars"
+    assert out.details.limit == 3 and out.details.actual > 3
+    assert out.details.criterion_id
+
+
+def test_real_author_check_unrelated_value_error_is_infra_error(toy_repo):
+    from cheeseless.adapters.outbound.git.repository import GitRepository
+
+    inner = GitRepository.discover(toy_repo)
+    out = _real_check(inner, show_error=ValueError("secret detail"))
+    assert out.code is ErrorCode.INFRA_ERROR
+    assert "secret" not in repr(out) and out.details.contract_rule == ""
+
+
+def test_real_author_check_unrelated_os_error_is_infra_error(toy_repo):
+    from cheeseless.adapters.outbound.git.repository import GitRepository
+
+    inner = GitRepository.discover(toy_repo)
+    out = _real_check(inner, show_error=OSError("secret detail"))
+    assert out.code is ErrorCode.INFRA_ERROR and "secret" not in repr(out)
+
+
+def test_contained_check_reports_only_the_content_free_diagnostic(toy_repo):
+    from cheeseless.adapters.outbound.git.repository import GitRepository
+    from tests.unit.app.test_authoring import FakeAuthorSandbox, _line
+
+    inner = GitRepository.discover(toy_repo)
+    result = author_gate.author_check(
+        inner,
+        FakeAuthorSandbox(_line()),
+        inner.head_commit(),
+        contain_failures=True,
+        limits=ContractLimits(description_chars=3),
+    )
+    assert not result.ok and len(result.problems) == 1
+    assert "description_chars" in result.problems[0] and "limit 3" in result.problems[0]

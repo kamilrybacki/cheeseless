@@ -49,7 +49,7 @@ from cheeseless.domain.dlp import redact_sentinels, sentinel_problems
 from cheeseless.domain.evaluation import SuiteRun, TestOutcome, freeze_problems
 from cheeseless.domain.freeze import FrozenTask, freeze_digest
 from cheeseless.domain.holdout import split as holdout_split
-from cheeseless.domain.limits import DEFAULT, ContractLimits
+from cheeseless.domain.limits import DEFAULT, ContractLimits, ContractValidationError
 from cheeseless.domain.presence import PresenceOperation, PresenceRefused, PresenceRequest
 from cheeseless.domain.session_role import SessionRole
 from cheeseless.ports.authoring import AuthoringStore
@@ -190,13 +190,19 @@ def author_check(
     runner. A runner that raises propagates, as it always did for local callers, unless
     ``contain_failures`` asks for it to be reported as ``unavailable`` (the CI path), and a
     contract the repository cannot even read then counts as an unreadable contract (``fail``)."""
-    unreadable: tuple[type[Exception], ...] = (FreezeError, ValueError, OSError)
+    unreadable: tuple[type[Exception], ...] = (FreezeError,)
     if contain_failures:
         # CI: a spec PR that deletes or breaks the contract is a finding about the tree, not
         # an infrastructure error; local callers keep seeing the repository error as before.
-        unreadable += (RepositoryError,)
+        unreadable += (RepositoryError, ValueError, OSError)
     try:
         contract = read_contract(repo, source, limits=limits)
+    except ContractValidationError as exc:
+        if not contain_failures:
+            # Interactive: the gate turns it into author_refused with the diagnostic.
+            raise
+        # str(exc) is the content-free diagnostic (rule, id, limit, actual).
+        return AuthorCheckResult(False, (f"contract: {exc}",), 0)
     except unreadable as exc:
         return AuthorCheckResult(False, (redact_sentinels(f"contract: {exc}"),), 0)
     state = _require_open(store, contract) if store is not None else None
