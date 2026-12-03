@@ -222,9 +222,7 @@ def _run_paned_session(
         agent_model=agent_model,
         agent_pty=(_PANE_ROWS, _PANE_COLS),
         pane_lineage=lineage,
-        first_prompt=coder_prompt()
-        if start.role == "implementer" and options.initial_prompt
-        else None,
+        first_prompt=_coder_first_prompt(start.role, options),
         **options.host_kwargs(),
     ) as info:
         print(

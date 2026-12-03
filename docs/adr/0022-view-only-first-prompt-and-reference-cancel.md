@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-12-03
-reviewers: [gpt-6.1-terra]
+reviewers: [gpt-6.1-terra, claude-opus-5-5]
 ---
 # 0022. Start view-only agents with a host-built prompt and let the operator cancel a reference attempt
 
