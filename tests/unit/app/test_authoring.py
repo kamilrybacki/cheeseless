@@ -14,6 +14,7 @@ from cheeseless.domain.authoring import (
     TaskPhase,
 )
 from cheeseless.domain.evaluation import TestOutcome
+from cheeseless.domain.limits import ContractLimits
 from cheeseless.ports.sandbox import AuthorOutcome
 from tests.presence_fakes import Approving
 from tests.toy import TOY_FILES, make_repo
@@ -990,3 +991,28 @@ def test_recovery_refuses_swapped_criterion_assignments_even_when_the_seed_split
     swap = {"normalize": "score", "score": "normalize"}
     _resplit(store, proposal, {n: swap[c] for n, c in real.items()})
     _refused_and_sealed(repo, store, proposal, contract, "split", tmp)
+
+
+def _long_description_repo(tmp_path):
+    files = dict(TOY_FILES)
+    long_text = "The normalize command lowercases lines. " + "x" * 520
+    files["acceptance/contract/criteria.yaml"] = files["acceptance/contract/criteria.yaml"].replace(
+        "The normalize command lowercases lines and collapses whitespace.", long_text
+    )
+    return GitRepository.discover(make_repo(tmp_path / "long", files))
+
+
+def test_crosscheck_and_propose_honour_configured_limits(tmp_path):
+    """A criterion over the default description limit but within the configured one."""
+    repo = _long_description_repo(tmp_path)
+    store = FileStore(store_root(repo.common_dir(), tmp_path / "state"))
+    limits = ContractLimits(description_chars=1000)
+    source = _source(repo)
+    uc.record_reference(repo, store, repo.root, source, limits=limits)
+    passed = {t["node_id"]: "passed" for t in TESTS}
+    rec = uc.author_crosscheck(
+        repo, FakeAuthorSandbox(_line(outcomes=passed)), store, source, limits=limits
+    )
+    assert rec.green
+    proposal = uc.freeze_propose(repo, store, source, limits=limits)
+    assert proposal.proposal_id == uc.proposal_id_for(repo, source, limits=limits)
