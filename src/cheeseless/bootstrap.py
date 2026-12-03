@@ -33,6 +33,7 @@ from cheeseless.adapters.inbound.cli.main import (
     split_agent_argv,
 )
 from cheeseless.adapters.inbound.mcp.server import build_mcp_server, run_stdio
+from cheeseless.adapters.inbound.timeouts import MCP_GATE_TIMEOUT
 from cheeseless.adapters.inbound.uds.client import UdsVerifierClient
 from cheeseless.adapters.inbound.uds.server import SessionConfig, UdsVerifierServer
 from cheeseless.adapters.outbound.config.launchers import TomlLauncherCatalog
@@ -863,7 +864,7 @@ def serve_mcp(
     uds_socket: str | Path | None,
     *,
     task_id: str | None = None,
-    timeout: float = 10.0,
+    timeout: float = MCP_GATE_TIMEOUT,
     disputes: bool = False,
     author: bool = False,
     role: str = "implementer",
@@ -1220,7 +1221,7 @@ def _main(argv: list[str] | None) -> int:
         return serve_mcp(
             uds_socket=getattr(args, "uds_socket", None),
             task_id=getattr(args, "task", None),
-            timeout=getattr(args, "timeout", 10.0),
+            timeout=getattr(args, "timeout", MCP_GATE_TIMEOUT),
             disputes=bool(getattr(args, "disputes", False)),
             author=bool(getattr(args, "author", False)),
             role=getattr(args, "role", "implementer"),
