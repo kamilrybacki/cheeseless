@@ -15,7 +15,10 @@ from cheeseless.domain.evaluation import CollectedTest, SuiteRun, TestOutcome
 from cheeseless.ports.sandbox import AuthorOutcome, AuthorSandbox
 
 RESULT_MARK = "CHEESELESS-AUTHOR "
-CHECK_TIMEOUT = 300.0
+# One hidden-suite run: a real slice (hundreds of candidate calls, each in its own overlay)
+# took ~280 s on a loaded host, so 300 s timed out and the crosscheck came back with no result.
+# The reference build (BUILD_TIMEOUT, 600 s) plus this must stay under MCP_GATE_TIMEOUT.
+CHECK_TIMEOUT = 1200.0
 
 # Runs inside the author-runner sandbox as ``python -I -B -c DRIVER collect|run``.
 # It collects and (in run mode) executes the hidden suite against the host candidate broker and

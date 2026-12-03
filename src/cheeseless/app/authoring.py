@@ -399,7 +399,13 @@ def _crosscheck_problem(
     if not bound or saved is None or saved[0] != proposal.spec_digest:
         return AuthorError("crosscheck_stale", "the crosscheck no longer matches this proposal")
     if not record.green:
-        names = ", ".join(record.red_criteria) or "the run"
+        if not record.red_criteria:
+            return AuthorError(
+                "crosscheck_red",
+                "the crosscheck run gave no usable result (the suite timed out, crashed, "
+                "or failed to collect); run author_crosscheck again",
+            )
+        names = ", ".join(record.red_criteria)
         return AuthorError("crosscheck_red", f"the reference failed the author's tests: {names}")
     return None
 

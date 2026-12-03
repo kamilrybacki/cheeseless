@@ -378,6 +378,29 @@ def test_approve_refuses_without_a_green_bound_crosscheck(world):
     assert caught.value.kind == "crosscheck_red"
 
 
+def test_approve_names_a_missing_run_instead_of_an_empty_red_list(world):
+    """A driver that timed out or crashed leaves no red criteria; say so, not "the run"."""
+    repo, store, tmp = world
+    proposal = uc.freeze_propose(repo, store, _source(repo))
+    _record(repo, store)
+    uc.author_crosscheck(repo, FakeAuthorSandbox("garbage"), store, _source(repo))
+    with pytest.raises(AuthorError) as caught:
+        _approve(repo, store, tmp, proposal)
+    assert caught.value.kind == "crosscheck_red"
+    assert "no usable result" in str(caught.value)
+
+
+def test_author_check_timeout_fits_inside_the_mcp_gate_call():
+    """Reference build plus the hidden-suite run must finish before the MCP client gives up,
+    and leave a real slice (~5 min on a loaded host) room to finish."""
+    from cheeseless.adapters.inbound.timeouts import MCP_GATE_TIMEOUT
+    from cheeseless.adapters.outbound.sandbox.bwrap import BUILD_TIMEOUT
+    from cheeseless.app.author_driver import CHECK_TIMEOUT
+
+    assert CHECK_TIMEOUT >= 900
+    assert BUILD_TIMEOUT + CHECK_TIMEOUT < MCP_GATE_TIMEOUT
+
+
 def test_approve_refuses_a_crosscheck_for_a_replaced_reference(world, tmp_path):
     repo, store, tmp = world
     _record(repo, store)
@@ -871,7 +894,7 @@ def test_recovery_refuses_a_red_reference_crosscheck(hooked, monkeypatch):
     repo, store, tmp = hooked
     proposal, contract = _strand(repo, store, tmp, publish=True)
     record = store.load_crosscheck(proposal.proposal_id)
-    red = replace(record, green=False)
+    red = replace(record, green=False, red_criteria=("c1",))
     monkeypatch.setattr(store, "load_crosscheck", lambda _pid: red)
     _refused_and_sealed(repo, store, proposal, contract, "the reference failed", tmp)
 
