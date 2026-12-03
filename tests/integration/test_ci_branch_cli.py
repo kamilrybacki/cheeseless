@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from cheeseless.bootstrap import main
+from cheeseless.domain.limits import DEFAULT
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -333,7 +334,7 @@ def test_spec_pr_writes_the_typed_author_status_and_no_problem_text(
         toy_repo, monkeypatch, capsys, tmp_path, "spec/L1", base, head
     )
     assert code == 0 and written == line
-    assert seen == {"contain_failures": True}
+    assert seen["contain_failures"] is True and seen["limits"] == DEFAULT
     assert "no test" not in stdout and "no result" not in stdout
 
 

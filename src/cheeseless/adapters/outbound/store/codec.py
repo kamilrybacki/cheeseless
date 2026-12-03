@@ -4,10 +4,16 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
-from cheeseless.domain.contract import canonical_contract_bytes, contract_data, parse_contract
+from cheeseless.domain.contract import (
+    Contract,
+    canonical_contract_bytes,
+    contract_data,
+    parse_contract,
+)
 from cheeseless.domain.dlp import Fingerprints
 from cheeseless.domain.freeze import FrozenTask, HiddenBlob, freeze_digest
 from cheeseless.domain.holdout import SEED_BYTES
+from cheeseless.domain.limits import DEFAULT, ContractLimits
 from cheeseless.domain.result import CriterionResult, Result
 from cheeseless.domain.status import Status
 from cheeseless.domain.task import Task
@@ -64,13 +70,22 @@ def _waiver(value: object) -> str:
     return value
 
 
+def _parse_stored_contract(stored: Any, spec: Any) -> Contract:
+    """A stored contract is read with the limits it was bound to, never the operator's."""
+    if not isinstance(stored, dict):
+        raise ValueError("stored contract must be a mapping")
+    body = {k: v for k, v in stored.items() if k != "limits"}
+    limits = ContractLimits.from_data(stored["limits"]) if "limits" in stored else DEFAULT
+    return parse_contract(body, spec=spec, limits=limits)
+
+
 def _build_task(data: dict[str, Any]) -> tuple[FrozenTask, bytes]:
     if data.get("version") != TASK_VERSION:
         raise ValueError("unsupported task version")
     seed = bytes.fromhex(data["seed"])
     if len(seed) != SEED_BYTES:
         raise ValueError("seed has the wrong length")
-    contract = parse_contract(data["contract"], spec=data.get("spec"))
+    contract = _parse_stored_contract(data["contract"], data.get("spec"))
     frozen = FrozenTask(
         task=Task(data["task_id"], contract.lineage_id, contract.criteria),
         contract=contract,

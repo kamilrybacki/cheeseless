@@ -10,6 +10,7 @@ spec the author committed and moves it to the tests phase.
 from cheeseless.app.authoring import spec_of
 from cheeseless.app.freeze import read_contract
 from cheeseless.domain.dev_session import DevSessionError, DevState, ResumeTarget, resume_target
+from cheeseless.domain.limits import DEFAULT, ContractLimits
 from cheeseless.ports.dev_session import DevSessionStore
 from cheeseless.ports.repository import Repository
 
@@ -33,10 +34,15 @@ def open_session(
 
 
 def record_spec_done(
-    repo: Repository, store: DevSessionStore, source: str, lineage_id: str
+    repo: Repository,
+    store: DevSessionStore,
+    source: str,
+    lineage_id: str,
+    *,
+    limits: ContractLimits = DEFAULT,
 ) -> DevState:
     """Bind the dev session of ``lineage_id`` to the spec at ``source``; refused unless in SPEC."""
-    contract = read_contract(repo, source)
+    contract = read_contract(repo, source, limits=limits)
     if contract.lineage_id != lineage_id:
         raise DevSessionError("the contract belongs to another lineage than this dev session")
     if contract.spec is None or not contract.spec.strip():

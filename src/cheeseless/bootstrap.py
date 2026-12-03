@@ -36,6 +36,7 @@ from cheeseless.adapters.inbound.mcp.server import build_mcp_server, run_stdio
 from cheeseless.adapters.inbound.uds.client import UdsVerifierClient
 from cheeseless.adapters.inbound.uds.server import SessionConfig, UdsVerifierServer
 from cheeseless.adapters.outbound.config.launchers import TomlLauncherCatalog
+from cheeseless.adapters.outbound.config.limits import LimitsConfigError, load_limits
 from cheeseless.adapters.outbound.config.toolchains import (
     ENV_VAR as TOOLCHAIN_ENV,
 )
@@ -137,6 +138,7 @@ def build_context(state_dir: Path | None = None, cwd: Path | None = None) -> Con
         reviewer_launch=_reviewer_launch_for(state_dir),
         launchers=_launcher_catalog(repo),
         presence=TtyPresence(),
+        limits=load_limits(forbidden=(*_forbidden_roots(repo), store.root)),
     )
 
 
@@ -1133,6 +1135,9 @@ def main(argv: list[str] | None = None) -> int:
         return _main(argv)
     except ToolchainError as exc:
         print(f"cheeseless refused: toolchain: {exc}", file=sys.stderr)
+        return 2
+    except LimitsConfigError as exc:
+        print(f"cheeseless refused: limits: {exc}", file=sys.stderr)
         return 2
     except SandboxError as exc:
         print(f"cheeseless refused: sandbox: {exc}", file=sys.stderr)

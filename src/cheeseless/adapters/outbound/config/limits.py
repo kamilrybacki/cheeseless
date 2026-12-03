@@ -47,9 +47,7 @@ def _parse(raw: bytes, path: Path) -> ContractLimits:
     return ContractLimits(**doc)
 
 
-def load_limits(
-    path: Path | None = None, forbidden: tuple[Path, ...] = ()
-) -> ContractLimits:
+def load_limits(path: Path | None = None, forbidden: tuple[Path, ...] = ()) -> ContractLimits:
     """The operator's limits, or the defaults when no file exists.
 
     Raises ``LimitsConfigError`` on a file that is untrusted, malformed or names an

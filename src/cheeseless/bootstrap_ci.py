@@ -27,6 +27,7 @@ from cheeseless.adapters.outbound.ci.github_ledger import (
 )
 from cheeseless.adapters.outbound.ci.ledger_counter import LedgerCounter
 from cheeseless.adapters.outbound.ci.ledger_seed import SeedError, seed_ledger
+from cheeseless.adapters.outbound.config.limits import load_limits
 from cheeseless.adapters.outbound.git.repository import GitRepository
 from cheeseless.adapters.outbound.runner.pytest_runner import PytestRunner
 from cheeseless.adapters.outbound.sandbox.bwrap import BwrapSandbox
@@ -336,8 +337,9 @@ def ci_branch(args: argparse.Namespace) -> int:
         author = None
         if not args.no_author_check:
             sandbox = BwrapSandbox(protected=[repo.root], toolchain=load_toolchain(repo))
+            limits = load_limits(forbidden=(repo.root, repo.common_dir()))
             author = lambda head: author_check(  # noqa: E731
-                repo, sandbox, head, contain_failures=True
+                repo, sandbox, head, contain_failures=True, limits=limits
             )
         outcome = check_branch(repo, args.branch, args.base, args.head, author_check=author)
     except Exception as exc:  # noqa: BLE001 - fail closed, never a trace

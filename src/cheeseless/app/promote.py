@@ -11,6 +11,7 @@ from typing import Any
 from cheeseless.app.authoring import AuthorError, _require_open, read_contract, spec_of
 from cheeseless.app.presence import presence_note, require_presence
 from cheeseless.domain.authoring import AuthoringError
+from cheeseless.domain.limits import DEFAULT, ContractLimits
 from cheeseless.domain.presence import PresenceOperation, PresenceRefused, PresenceRequest
 from cheeseless.domain.promote_policy import decide_author_promote, decide_promote
 from cheeseless.domain.result import Result, verify
@@ -132,7 +133,11 @@ def _confirm_approvals(
 
 
 def promote_author(
-    repo: Repository, store: AuthoringStore, *, worktree: str | Path
+    repo: Repository,
+    store: AuthoringStore,
+    *,
+    worktree: str | Path,
+    limits: ContractLimits = DEFAULT,
 ) -> PromoteOutcome:
     """Publish the author's acceptance/ change onto spec/<lineage> (ledger Q3; ADR 0009, R15, R17).
 
@@ -140,7 +145,7 @@ def promote_author(
     approval has begun, and carries only acceptance/ paths relative to the default branch.
     """
     tree = repo.snapshot(Path(worktree))
-    contract = read_contract(repo, tree)
+    contract = read_contract(repo, tree, limits=limits)
     state = _require_open(store, contract)
     saved = store.load_author_check(contract.lineage_id)
     if saved is None:

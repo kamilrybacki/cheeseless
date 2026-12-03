@@ -49,6 +49,7 @@ from cheeseless.domain.dlp import redact_sentinels, sentinel_problems
 from cheeseless.domain.evaluation import SuiteRun, TestOutcome, freeze_problems
 from cheeseless.domain.freeze import FrozenTask, freeze_digest
 from cheeseless.domain.holdout import split as holdout_split
+from cheeseless.domain.limits import DEFAULT, ContractLimits
 from cheeseless.domain.presence import PresenceOperation, PresenceRefused, PresenceRequest
 from cheeseless.domain.session_role import SessionRole
 from cheeseless.ports.authoring import AuthoringStore
@@ -122,8 +123,14 @@ def _baseline(repo: Repository, baseline_commit: str | None) -> str:
     return baseline_commit or repo.head_commit()
 
 
-def proposal_id_for(repo: Repository, source: str, baseline_commit: str | None = None) -> str:
-    contract = read_contract(repo, source)
+def proposal_id_for(
+    repo: Repository,
+    source: str,
+    baseline_commit: str | None = None,
+    *,
+    limits: ContractLimits = DEFAULT,
+) -> str:
+    contract = read_contract(repo, source, limits=limits)
     return freeze_digest(
         _baseline(repo, baseline_commit),
         repo.tree_of(source, "acceptance"),
@@ -173,6 +180,7 @@ def author_check(
     *,
     store: AuthoringStore | None = None,
     contain_failures: bool = False,
+    limits: ContractLimits = DEFAULT,
 ) -> AuthorCheckResult:
     """Collect the author's tree and check it against the contract (stage d).
 
@@ -188,7 +196,7 @@ def author_check(
         # an infrastructure error; local callers keep seeing the repository error as before.
         unreadable += (RepositoryError,)
     try:
-        contract = read_contract(repo, source)
+        contract = read_contract(repo, source, limits=limits)
     except unreadable as exc:
         return AuthorCheckResult(False, (redact_sentinels(f"contract: {exc}"),), 0)
     state = _require_open(store, contract) if store is not None else None
@@ -224,21 +232,33 @@ def author_check(
     return AuthorCheckResult(not redacted, redacted, len(suite.collected))
 
 
-def record_reference(repo: Repository, store: AuthoringStore, worktree: Path, source: str) -> str:
+def record_reference(
+    repo: Repository,
+    store: AuthoringStore,
+    worktree: Path,
+    source: str,
+    *,
+    limits: ContractLimits = DEFAULT,
+) -> str:
     """Snapshot the reference worktree and bind it to the current spec (host-side)."""
     tree = repo.snapshot(worktree)
-    return record_reference_snapshot(repo, store, tree, source)
+    return record_reference_snapshot(repo, store, tree, source, limits=limits)
 
 
 def record_reference_snapshot(
-    repo: Repository, store: AuthoringStore, tree: str, source: str
+    repo: Repository,
+    store: AuthoringStore,
+    tree: str,
+    source: str,
+    *,
+    limits: ContractLimits = DEFAULT,
 ) -> str:
     """Bind an already-taken snapshot to the contract at ``source`` (host-side).
 
     The dev reference runner has to snapshot before the sandbox projection is removed, so
     it takes the snapshot itself and binds it here without a second walk of the tree.
     """
-    contract = read_contract(repo, source)
+    contract = read_contract(repo, source, limits=limits)
     state = _require_open(store, contract)
     _publish(
         lambda: store.save_reference(
@@ -256,12 +276,13 @@ def author_crosscheck(
     *,
     baseline_commit: str | None = None,
     reference_worktree: Path | None = None,
+    limits: ContractLimits = DEFAULT,
 ) -> CrosscheckRecord:
     """Run the author's tests against the reference snapshot and record the result.
 
     It does not charge the attempt budget: the reference is not the candidate.
     """
-    contract = read_contract(repo, source)
+    contract = read_contract(repo, source, limits=limits)
     spec = spec_of(contract)
     state = _require_open(store, contract)
     saved = store.load_reference(contract.lineage_id)
@@ -322,9 +343,14 @@ def start_reference(store: AuthoringStore, contract: Contract) -> AuthoringState
 
 
 def freeze_propose(
-    repo: Repository, store: AuthoringStore, source: str, *, baseline_commit: str | None = None
+    repo: Repository,
+    store: AuthoringStore,
+    source: str,
+    *,
+    baseline_commit: str | None = None,
+    limits: ContractLimits = DEFAULT,
 ) -> Proposal:
-    contract = read_contract(repo, source)
+    contract = read_contract(repo, source, limits=limits)
     spec = spec_of(contract)
     state = _require_open(store, contract)
     if state.phase is TaskPhase.PROPOSED:
@@ -376,6 +402,7 @@ def approve_freeze(
     no_reference: bool = False,
     reason: str = "",
     unattended: bool = False,
+    limits: ContractLimits = DEFAULT,
 ) -> object:
     """Host-only: freeze a proposed, merged, crosschecked and RED task.
 
@@ -424,6 +451,7 @@ def approve_freeze(
                 no_reference=no_reference,
                 reason=reason,
                 note=note,
+                limits=limits,
             )
     except AuthoringError as exc:
         raise AuthorError("approval_conflict", f"another approval is in progress: {exc}") from exc
@@ -491,6 +519,7 @@ def _approve_owned(
     no_reference: bool,
     reason: str,
     note: str,
+    limits: ContractLimits,
 ) -> object:
     if resuming:
         reserved = state
@@ -513,6 +542,7 @@ def _approve_owned(
             author_sandbox=author_sandbox,
             baseline_commit=proposal.baseline_commit,
             source=_trusted_head(repo),
+            limits=limits,
         )
         if prepared.task_id != proposal.proposal_id:
             raise AuthorError("not_merged", "the default branch no longer reproduces the freeze")
@@ -650,6 +680,7 @@ def _verify_published(
             author_sandbox=author_sandbox,
             baseline_commit=proposal.baseline_commit,
             source=_trusted_head(repo),
+            limits=frozen.contract.limits,
         )
     except (FreezeError, RepositoryError) as exc:
         raise refuse(f"the frozen tree cannot be re-collected ({exc})") from exc
@@ -819,6 +850,8 @@ def auto_approve_freeze(
     author_sandbox: AuthorSandbox,
     store: AuthorStore,
     proposal_id: str,
+    *,
+    limits: ContractLimits = DEFAULT,
 ) -> object:
     """Host-only: freeze a proposal the host reviewed itself, as ``cheeseless-dev``.
 
@@ -838,6 +871,7 @@ def auto_approve_freeze(
         actor=DEV_ACTOR,
         presence=None,
         unattended=True,
+        limits=limits,
     )
 
 
@@ -847,6 +881,7 @@ def configure_auto_freeze(
     *,
     enabled: bool,
     presence: PresenceProof | None,
+    limits: ContractLimits = DEFAULT,
 ) -> str:
     """Host-only: record or withdraw the project's consent to unattended freeze.
 
@@ -855,7 +890,7 @@ def configure_auto_freeze(
     needs a presence confirmation (ADR 0017); withdrawing only takes power away and does
     not. The confirmation is asked before the store's own ownership is taken (that lock is
     not reentrant) and the lineage is re-read after the answer."""
-    lineage = read_contract(repo, repo.head_commit()).lineage_id
+    lineage = read_contract(repo, repo.head_commit(), limits=limits).lineage_id
     note = ""
     if enabled:
         try:
@@ -867,7 +902,7 @@ def configure_auto_freeze(
             )
         except PresenceRefused as exc:
             raise AuthorError("presence_refused", str(exc)) from exc
-        if read_contract(repo, repo.head_commit()).lineage_id != lineage:
+        if read_contract(repo, repo.head_commit(), limits=limits).lineage_id != lineage:
             raise AuthorError(
                 "lineage_changed", "the project's contract changed during confirmation"
             )

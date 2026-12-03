@@ -38,6 +38,7 @@ from cheeseless.domain.authoring import AuthoringError
 from cheeseless.domain.budget import Pool
 from cheeseless.domain.dispute import DEFAULT_CAP, DisputeRecord
 from cheeseless.domain.launcher import Launcher, LauncherError
+from cheeseless.domain.limits import DEFAULT, ContractLimits
 from cheeseless.domain.presence import PresenceRefused
 from cheeseless.domain.result import Result
 from cheeseless.pane_layout import PaneRole
@@ -67,6 +68,8 @@ class Context:
     # Wired by the bootstrap: the controlling-terminal challenge for attended decisions
     # (ADR 0017). Absent means every attended decision is refused, never skipped.
     presence: PresenceProof | None = None
+    # The operator's contract limits (ADR 0021); the working tree is validated with them.
+    limits: ContractLimits = DEFAULT
 
 
 def split_agent_argv(argv: Sequence[str]) -> tuple[list[str], list[str] | None]:
@@ -672,6 +675,7 @@ def _cmd_approve(args: argparse.Namespace, ctx: Context) -> int:
                 ctx.author_sandbox,
                 _author_store(ctx),
                 args.approve,
+                limits=ctx.limits,
             )
         else:
             result = approve_freeze(
@@ -684,6 +688,7 @@ def _cmd_approve(args: argparse.Namespace, ctx: Context) -> int:
                 presence=ctx.presence,
                 no_reference=args.no_reference,
                 reason=args.reason,
+                limits=ctx.limits,
             )
     except (AuthorError, StoreError) as exc:
         # Same reason as `author recover`: both paths load the proposal record, and an
@@ -772,10 +777,10 @@ def _cmd_reference(args: argparse.Namespace, ctx: Context) -> int:
     store = _author_store(ctx)
     try:
         if command == "record":
-            tree = record_reference(ctx.repo, store, args.worktree, source)
+            tree = record_reference(ctx.repo, store, args.worktree, source, limits=ctx.limits)
             _emit(args, {"reference_tree": tree}, f"reference recorded: {tree}")
             return 0
-        contract = read_contract(ctx.repo, source)
+        contract = read_contract(ctx.repo, source, limits=ctx.limits)
         state = (reference_failed if command == "failed" else start_reference)(store, contract)
     except (AuthorError, AuthoringError, FreezeError, StoreError) as exc:
         _emit(args, {"ok": False, "message": str(exc)}, f"refused: {exc}")
@@ -801,7 +806,11 @@ def _cmd_auto_freeze_optin(args: argparse.Namespace, ctx: Context) -> int:
     enabled = not args.no_allow_auto
     try:
         lineage = configure_auto_freeze(
-            ctx.repo, _author_store(ctx), enabled=enabled, presence=ctx.presence
+            ctx.repo,
+            _author_store(ctx),
+            enabled=enabled,
+            presence=ctx.presence,
+            limits=ctx.limits,
         )
     except FreezeError as exc:
         _emit(
@@ -849,7 +858,9 @@ def _cmd_freeze(args: argparse.Namespace, ctx: Context) -> int:
         print("--as and --no-reference need --approve <id>", file=sys.stderr)
         return 2
     try:
-        proposal_id = proposal_id_for(ctx.repo, ctx.repo.head_commit(), args.baseline)
+        proposal_id = proposal_id_for(
+            ctx.repo, ctx.repo.head_commit(), args.baseline, limits=ctx.limits
+        )
     except FreezeError as exc:
         print(f"freeze failed: {'; '.join(exc.problems)}", file=sys.stderr)
         return 1
@@ -931,7 +942,9 @@ def _cmd_promote(args: argparse.Namespace, ctx: Context) -> int:
         return 2
     try:
         if author:
-            outcome = promote_author(ctx.repo, _author_store(ctx), worktree=worktree)
+            outcome = promote_author(
+                ctx.repo, _author_store(ctx), worktree=worktree, limits=ctx.limits
+            )
         else:
             outcome = promote(
                 ctx.repo,
