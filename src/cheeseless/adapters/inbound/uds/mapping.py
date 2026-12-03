@@ -13,6 +13,7 @@ from cheeseless.domain.errors import (
     ErrorDetails,
     GateError,
     docs_anchor,
+    truncate_description,
 )
 from cheeseless.domain.errors import (
     BudgetState as DomainBudgetState,
@@ -77,6 +78,16 @@ def budget_state_from_proto(msg: error_pb2.BudgetState) -> DomainBudgetState | N
     return DomainBudgetState(remaining=remaining, limit=limit)
 
 
+_CONTRACT_RULE_PREFIX = "CONTRACT_RULE_"
+
+
+def _contract_rule_from_proto(value: int) -> str:
+    if value == error_pb2.CONTRACT_RULE_UNSPECIFIED:
+        return ""
+    name = error_pb2.ContractRule.Name(value)
+    return name.removeprefix(_CONTRACT_RULE_PREFIX).lower()
+
+
 def error_details_to_proto(details: ErrorDetails) -> error_pb2.ErrorDetails:
     msg = error_pb2.ErrorDetails()
     msg.criterion_id = details.criterion_id
@@ -84,6 +95,14 @@ def error_details_to_proto(details: ErrorDetails) -> error_pb2.ErrorDetails:
     if details.budget is not None:
         msg.budget.CopyFrom(budget_state_to_proto(details.budget))
     msg.host = details.host
+    if details.contract_rule:
+        msg.contract_rule = error_pb2.ContractRule.Value(
+            _CONTRACT_RULE_PREFIX + details.contract_rule.upper()
+        )
+    if details.limit is not None:
+        msg.limit = details.limit
+    if details.actual is not None:
+        msg.actual = details.actual
     return msg
 
 
@@ -94,6 +113,9 @@ def error_details_from_proto(msg: error_pb2.ErrorDetails) -> ErrorDetails:
         agent_written_path=msg.agent_written_path,
         budget=budget,
         host=msg.host,
+        contract_rule=_contract_rule_from_proto(msg.contract_rule),
+        limit=msg.limit if msg.HasField("limit") else None,
+        actual=msg.actual if msg.HasField("actual") else None,
     )
 
 
@@ -207,7 +229,36 @@ def result_from_proto(msg: result_pb2.Result) -> Result:
     )
 
 
+# The client refuses a response above 1 MiB (uds.client.MAX_RESPONSE_BYTES). The share
+# of it that criterion descriptions may use leaves room for everything else.
+RESPONSE_CAP_BYTES = 1 << 20
+DESCRIPTION_BUDGET_BYTES = RESPONSE_CAP_BYTES - (64 << 10)
+MIN_DESCRIPTION_BYTES = 256
+
+
+def fit_view(view: AgentView, budget: int = DESCRIPTION_BUDGET_BYTES) -> AgentView:
+    """Truncate oversized criterion descriptions so the response fits the wire cap.
+
+    The operator may raise the description limit (ADR 0021), so a verdict with many
+    failures could otherwise exceed what the client accepts. Descriptions that fit are
+    left alone; the rest are cut at a UTF-8 boundary and end with a marker.
+    """
+    errors = list(view.failures)
+    if not isinstance(view.outcome, Result):
+        errors.append(view.outcome)
+    carrying = [e for e in errors if e.code is ErrorCode.CRITERION_FAILED]
+    if not carrying:
+        return view
+    share = max(budget // len(carrying), MIN_DESCRIPTION_BYTES)
+    outcome = view.outcome
+    if not isinstance(outcome, Result):
+        outcome = truncate_description(outcome, share)
+    failures = tuple(truncate_description(f, share) for f in view.failures)
+    return AgentView(outcome, failures)
+
+
 def agent_view_to_run_response(view: AgentView) -> verifier_pb2.RunResponse:
+    view = fit_view(view)
     resp = verifier_pb2.RunResponse()
     outcome = view.outcome
     if isinstance(outcome, Result):
@@ -220,6 +271,7 @@ def agent_view_to_run_response(view: AgentView) -> verifier_pb2.RunResponse:
 
 
 def agent_view_to_status_response(view: AgentView) -> verifier_pb2.StatusResponse:
+    view = fit_view(view)
     resp = verifier_pb2.StatusResponse()
     outcome = view.outcome
     if isinstance(outcome, Result):

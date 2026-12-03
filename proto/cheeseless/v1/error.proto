@@ -41,6 +41,18 @@ message BudgetState {
   optional uint32 limit = 2;
 }
 
+// Contract rule broken by an author-side check (ADR 0021). Closed set.
+enum ContractRule {
+  CONTRACT_RULE_UNSPECIFIED = 0;
+  CONTRACT_RULE_DESCRIPTION_CHARS = 1;
+  CONTRACT_RULE_EXAMPLE_CHARS = 2;
+  CONTRACT_RULE_SPEC_CHARS = 3;
+  CONTRACT_RULE_EXAMPLES_PER_CRITERION = 4;
+  CONTRACT_RULE_CRITERION_ID = 5;
+  CONTRACT_RULE_DESCRIPTION_EMPTY = 6;
+  CONTRACT_RULE_NODE_ID_IN_TEXT = 7;
+}
+
 // Whitelisted detail fields only. Do not add free text, maps, Struct or Any here.
 message ErrorDetails {
   string criterion_id = 1;
@@ -48,6 +60,10 @@ message ErrorDetails {
   string agent_written_path = 2;
   BudgetState budget = 3;
   string host = 4;
+  // ADR 0021: numbers and a closed rule name, never contract text.
+  ContractRule contract_rule = 5;
+  optional uint64 limit = 6;
+  optional uint64 actual = 7;
 }
 
 message Error {

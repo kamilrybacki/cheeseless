@@ -18,6 +18,13 @@ edit. Every agent-facing error carries one of these codes and a `docs` anchor po
 cost no run budget (Q51, Q52).
 """
 
+CONTRACT_DIAGNOSTICS = """## Contract diagnostics
+
+An `author_refused` error caused by a contract limit or shape rule carries structured
+details (ADR 0021): `contract_rule`, `criterion_id` (only when it is a valid id), `limit`
+and `actual`. They are numbers and a closed rule name; they never echo contract text.
+"""
+
 
 def render() -> str:
     parts = [HEADER]
@@ -35,6 +42,12 @@ def render() -> str:
             f"- **Stderr tail (pre-hidden stage):** {stage}\n"
             f"- **Wire:** `{value.name}` = {value.number}\n"
         )
+    rules = "".join(
+        f"- `{v.name.removeprefix('CONTRACT_RULE_').lower()}` = {v.number}\n"
+        for v in error_pb2.ContractRule.DESCRIPTOR.values
+        if v.number != 0
+    )
+    parts.append(f"{CONTRACT_DIAGNOSTICS}\nRules:\n\n{rules}")
     return "\n".join(parts)
 
 
