@@ -65,6 +65,7 @@ def test_absent_keys_default_to_none(tmp_path: Path) -> None:
         ("trust = true", "trust"),
         ('permissions = "vendor-x"', "permissions"),
         ('permissions = ["claude-bypass"]', "permissions"),
+        ('permissions = "claude-bypass"', "initial_prompt"),
     ],
 )
 def test_invalid_values_fail_clearly(tmp_path: Path, line: str, key: str) -> None:
@@ -272,3 +273,34 @@ def test_plan_delivery_refuses_an_unknown_permission_profile() -> None:
 def test_plan_delivery_bypass_reports_a_malformed_settings_seed() -> None:
     with pytest.raises(SessionOptionError):
         _bypass_plan(((".claude/settings.json", b"[]"),))
+
+
+@pytest.mark.parametrize("rel", [".claude", ".claude/settings.json/x"])
+def test_plan_delivery_bypass_refuses_a_seed_that_clashes_with_the_settings_file(
+    rel: str,
+) -> None:
+    with pytest.raises(SessionOptionError) as info:
+        _bypass_plan(((rel, b"secret-ish"),))
+    assert rel in str(info.value)
+    assert "secret-ish" not in str(info.value)
+
+
+def test_plan_delivery_bypass_keeps_sibling_claude_seeds() -> None:
+    seeds = ((".claude/commands/x.md", b"cmd"),)
+    plan = _bypass_plan(seeds)
+    assert dict(plan.seeds)[".claude/commands/x.md"] == b"cmd"
+    assert ".claude/settings.json" in dict(plan.seeds)
+
+
+def test_trust_refuses_a_seed_below_claude_json() -> None:
+    from cheeseless.session_delivery import plan_delivery
+
+    with pytest.raises(SessionOptionError):
+        plan_delivery(
+            ((".claude.json/x", b"{}"),),
+            home="/h",
+            cwd="/w",
+            trust_profile="claude-json",
+            prompt_delivery=None,
+            first_prompt=None,
+        )

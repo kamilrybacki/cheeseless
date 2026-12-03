@@ -76,7 +76,14 @@ def plan_delivery(
 def _replace_seed(
     seeds: tuple[tuple[str, bytes], ...], rel: str, build: Callable[[bytes | None], bytes]
 ) -> tuple[tuple[str, bytes], ...]:
-    """``seeds`` with ``rel`` rebuilt from its current bytes (or from nothing), others kept."""
+    """``seeds`` with ``rel`` rebuilt from its current bytes (or from nothing), others kept.
+
+    A seed that is a parent or a child of ``rel`` could not coexist with it in HOME, so it
+    is refused here with a clear message rather than when the files are written.
+    """
+    for name, _ in seeds:
+        if name.startswith(f"{rel}/") or rel.startswith(f"{name}/"):
+            raise LaunchDeliveryError(f"home seed {name} conflicts with the staged {rel}")
     existing = next((data for name, data in seeds if name == rel), None)
     rest = tuple(item for item in seeds if item[0] != rel)
     return (*rest, (rel, build(existing)))

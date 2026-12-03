@@ -42,3 +42,11 @@ New launcher key `permissions`, unknown values refused at load time. One value f
   bwrap isolation above; never set the key for a launcher used outside cheeseless.
 - ⚠️ If a future Claude version renames the settings key, the session stops at the warning
   again. It stops visibly; it is not silently unsafe.
+- ⚠️ The profile applies to every session of that launcher that gets a host-built first
+  prompt, including a headless reference run. That is intended: nobody answers dialogs there
+  either.
+- `permissions` without `initial_prompt` is refused when launchers load, because it would
+  otherwise do nothing and leave the agent stuck at the permission dialog.
+- An operator home seed at `.claude` or below `.claude/settings.json` cannot coexist with the
+  staged settings file. Planning refuses it and names the paths, before anything is written.
+  The same check guards the trust profile's `.claude.json`.
