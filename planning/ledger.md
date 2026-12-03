@@ -1766,3 +1766,19 @@ Deviations from the ADR text, all fail-closed:
   `dev` handles SIGTERM/SIGHUP and the DLP `blocked` flag like `session`; credentials are
   checked only where an agent launches; a bad profile is lazy per launcher (profile errors
   only, file-level errors stay file-wide).
+
+## 2026-12-03: ADR 0021 operator contract limits (review gpt-6.1-sol)
+- Operator decisions (not reopened in review): host-owned `limits.toml`; no ceiling in code;
+  limits bound with the accepted contract; validation errors are `author_refused`.
+- Finding 1 (recorded limits unreachable on rereads): addressed, limits enter canonical bytes;
+  working trees use the operator file, stored/frozen contracts the bound limits.
+- Finding 2 (identity): addressed, non-default limits are part of spec/proposal/freeze digests.
+- Finding 3 (message disclosure): addressed, content-free `ContractValidationError` diagnostic.
+- Finding 4 (errors.py/UDS 500 bound): addressed, reason check drops the length bound.
+- Finding 5 (no wire field): addressed, structured `ErrorDetails`/proto fields, no free text.
+- Finding 6 (1 MiB UDS response cap): addressed, marked truncation of the description only.
+- Finding 7 (legacy digests): addressed, default limits add nothing to canonical bytes.
+- Finding 8 (spec measured in characters): addressed, key renamed `spec_chars`.
+- Finding 9 (author_check problem list): addressed, plan step 9.
+- Finding 10 (index): addressed.
+- Plan: `planning/contract-limits.md`.
