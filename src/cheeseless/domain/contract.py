@@ -11,7 +11,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from cheeseless.domain import ids
-from cheeseless.domain.task import SPEC_LIMIT, Criterion, Example, check_public_text
+from cheeseless.domain.limits import DEFAULT, ContractLimits, ContractRule, ContractValidationError
+from cheeseless.domain.task import NODE_ID, Criterion, Example
 
 CONTRACT_DIR = "acceptance/contract"
 CONTRACT_PATH = f"{CONTRACT_DIR}/criteria.yaml"
@@ -35,17 +36,20 @@ class Contract:
     build: tuple[tuple[str, ...], ...] = ()
     env: tuple[tuple[str, str], ...] = ()
     spec: str | None = None
+    limits: ContractLimits = DEFAULT
 
     def __post_init__(self) -> None:
         if self.spec is not None and not isinstance(self.spec, str):
             raise ValueError("spec must be text")
         if self.spec is not None:
-            check_public_text(self.spec, SPEC_LIMIT, "spec.md")
+            _check_text(self.spec, self.limits.spec_chars, ContractRule.SPEC_CHARS, None)
         ids.lineage_id(self.lineage_id)
         if not self.criteria:
             raise ValueError("the contract needs at least one criterion")
         if len({c.id for c in self.criteria}) != len(self.criteria):
             raise ValueError("duplicate criterion id")
+        for criterion in self.criteria:
+            _check_criterion(criterion, self.limits)
         _argv(self.run, "run")
         if len(self.build) > BUILD_STEP_LIMIT:
             raise ValueError("too many build steps")
@@ -55,6 +59,36 @@ class Contract:
             raise ValueError("invalid contract env")
         for key, value in self.env:
             check_env_entry(key, value)
+
+
+def _check_text(text: str, limit: int, rule: ContractRule, criterion_id: str | None) -> None:
+    """Bounded public text that never names a test node id (Q44); diagnostics are content-free."""
+    if len(text) > limit:
+        raise ContractValidationError(
+            rule, criterion_id=criterion_id, limit=limit, actual=len(text)
+        )
+    if NODE_ID.search(text):
+        raise ContractValidationError(ContractRule.NODE_ID_IN_TEXT, criterion_id=criterion_id)
+
+
+def _check_criterion(criterion: Criterion, limits: ContractLimits) -> None:
+    cid = criterion.id
+    _check_text(
+        criterion.description, limits.description_chars, ContractRule.DESCRIPTION_CHARS, cid
+    )
+    if "::" in criterion.description:
+        raise ContractValidationError(ContractRule.NODE_ID_IN_TEXT, criterion_id=cid)
+    examples = criterion.examples or ()
+    if len(examples) > limits.examples_per_criterion:
+        raise ContractValidationError(
+            ContractRule.EXAMPLES_PER_CRITERION,
+            criterion_id=cid,
+            limit=limits.examples_per_criterion,
+            actual=len(examples),
+        )
+    for example in examples:
+        for text in (example.input, example.expected_output):
+            _check_text(text, limits.example_chars, ContractRule.EXAMPLE_CHARS, cid)
 
 
 def _arg(value: object, what: str) -> str:
@@ -87,9 +121,13 @@ def _criterion(item: object) -> Criterion:
         or set(item) - (_CRITERION_KEYS | {"examples"})
     ):
         raise ValueError("each criterion needs 'id' and 'description', with optional 'examples'")
+    try:
+        cid = ids.criterion_id(item["id"])
+    except ValueError:
+        raise ContractValidationError(ContractRule.CRITERION_ID) from None
     description = item["description"]
-    if isinstance(description, str) and "::" in description:
-        raise ValueError("criterion descriptions may not name test node ids (Q44)")
+    if isinstance(description, str) and not description.strip():
+        raise ContractValidationError(ContractRule.DESCRIPTION_EMPTY, criterion_id=cid)
     examples = item.get("examples", [])
     if not isinstance(examples, list):
         raise ValueError("examples must be a list of input/expected_output mappings")
@@ -98,12 +136,12 @@ def _criterion(item: object) -> Criterion:
         if not isinstance(example, Mapping) or set(example) != {"input", "expected_output"}:
             raise ValueError("examples need exactly 'input' and 'expected_output'")
         parsed.append(Example(example["input"], example["expected_output"]))
-    return Criterion(
-        ids.criterion_id(item["id"]), description, tuple(parsed) if "examples" in item else None
-    )
+    return Criterion(cid, description, tuple(parsed) if "examples" in item else None)
 
 
-def parse_contract(data: object, *, spec: str | None = None) -> Contract:
+def parse_contract(
+    data: object, *, spec: str | None = None, limits: ContractLimits = DEFAULT
+) -> Contract:
     """Validate the parsed YAML document. Unknown keys are refused (fail closed)."""
     if not isinstance(data, Mapping):
         raise ValueError("criteria.yaml must be a mapping")
@@ -124,6 +162,7 @@ def parse_contract(data: object, *, spec: str | None = None) -> Contract:
         raise ValueError("'env' must be a mapping")
     return Contract(
         spec=spec,
+        limits=limits,
         lineage_id=ids.lineage_id(data["task"]),
         criteria=tuple(_criterion(c) for c in criteria),
         run=_argv(data["run"], "run"),
@@ -134,7 +173,7 @@ def parse_contract(data: object, *, spec: str | None = None) -> Contract:
 
 def contract_data(contract: Contract) -> dict[str, object]:
     """The inverse of ``parse_contract``: criteria.yaml data (spec text is stored separately)."""
-    return {
+    data: dict[str, object] = {
         "task": contract.lineage_id,
         "criteria": [
             {
@@ -157,6 +196,9 @@ def contract_data(contract: Contract) -> dict[str, object]:
         "build": [list(step) for step in contract.build],
         "env": dict(contract.env),
     }
+    if not contract.limits.is_default:
+        data["limits"] = contract.limits.non_default()
+    return data
 
 
 def canonical_contract_bytes(contract: Contract) -> bytes:

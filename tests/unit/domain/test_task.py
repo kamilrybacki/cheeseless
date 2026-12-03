@@ -44,8 +44,12 @@ def test_task_rejects_invalid_values(overrides: dict[str, object]) -> None:
 
 @pytest.mark.parametrize(
     ("cid", "description"),
-    [("", "x"), ("UPPER", "x"), ("a" * 65, "x"), ("ok", ""), ("ok", "x" * 501)],
+    [("", "x"), ("UPPER", "x"), ("a" * 65, "x"), ("ok", ""), ("ok", "  ")],
 )
 def test_criterion_rejects_invalid_values(cid: str, description: str) -> None:
     with pytest.raises(ValueError):
         Criterion(cid, description)
+
+
+def test_criterion_length_is_a_contract_rule_not_a_criterion_rule() -> None:
+    assert len(Criterion("ok", "x" * 5000).description) == 5000
