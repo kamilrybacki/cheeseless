@@ -846,6 +846,7 @@ def serve_uds(
         session_id=session_id,
         generation=None if binding is None else binding.generation,
         author_sandbox=ctx.sandbox if role == "author" else None,  # type: ignore[arg-type]
+        limits=ctx.limits,
     )
     server = UdsVerifierServer(socket_path, session, socket_dir_owned=dir_owned)
     try:
@@ -1643,6 +1644,7 @@ def host_session(
             generation=binding.generation,
             dev_lineage=dev_lineage,
             dev_reference=None if new_reference is None else new_reference.attempt_id,
+            limits=ctx.limits,
             on_reference_stop=None if new_reference is None else on_reference_stop,
         )
         if new_reference is not None:

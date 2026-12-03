@@ -29,6 +29,7 @@ from cheeseless.domain.budget import Pool
 from cheeseless.domain.disclosure import AgentView, Verdict
 from cheeseless.domain.dlp import DlpScanner
 from cheeseless.domain.errors import ErrorCode, gate_error
+from cheeseless.domain.limits import DEFAULT, ContractLimits
 from cheeseless.domain.reference_attempt import AttemptOwner, ReferenceMode, ReferenceState
 from cheeseless.domain.task import Task
 from cheeseless.ports.repository import Repository
@@ -183,6 +184,8 @@ class SessionConfig:
     dev_reference: str | None = None
     # Host seam (a later slice): called once, with the attempt id, after running -> stopping.
     on_reference_stop: Callable[[str], None] | None = None
+    # Operator contract limits (ADR 0021) the author gates read the working tree with.
+    limits: ContractLimits = DEFAULT
 
     def namespace_fds(self) -> tuple[int, ...]:
         return tuple(
@@ -643,16 +646,16 @@ class UdsVerifierServer:
         sandbox = s.author_sandbox
         store: Any = s.store
         if kind == "propose":
-            return gate_freeze_propose(s.repo, store, s.worktree)
+            return gate_freeze_propose(s.repo, store, s.worktree, limits=s.limits)
         if kind == "spec_done":
             if s.dev_lineage is None:  # unreachable: _route refuses first; fail closed anyway
                 return gate_error(ErrorCode.ROLE_NOT_ALLOWED)
-            return gate_spec_done(s.repo, store, s.worktree, s.dev_lineage)
+            return gate_spec_done(s.repo, store, s.worktree, s.dev_lineage, limits=s.limits)
         if sandbox is None:
             return gate_error(ErrorCode.INFRA_ERROR)
         if kind == "check":
-            return gate_author_check(s.repo, sandbox, store, s.worktree)
-        return gate_author_crosscheck(s.repo, sandbox, store, s.worktree)
+            return gate_author_check(s.repo, sandbox, store, s.worktree, limits=s.limits)
+        return gate_author_crosscheck(s.repo, sandbox, store, s.worktree, limits=s.limits)
 
     def _dispute(self, wfile: Any, body: bytes) -> None:
         try:
