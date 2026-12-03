@@ -27,6 +27,13 @@ MAX_HEADER_BYTES = 16 * 1024
 MAX_LINE_BYTES = 8 * 1024
 
 
+# How long an MCP gate call waits for the verifier. A gate call runs a whole suite, so
+# this must outlast every host-side run bound: the session timeout (300 s by default)
+# and the dev reference timeout (1800 s). A short socket timeout here reports a slow but
+# healthy check (for example ``author_crosscheck``) as ``infra_error``.
+MCP_GATE_TIMEOUT = 1860.0
+
+
 class UdsClientError(RuntimeError):
     """The verifier answered with something this client refuses to trust."""
 

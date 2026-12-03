@@ -13,6 +13,7 @@ from typing import Any
 
 from cheeseless import __version__
 from cheeseless.adapters.inbound.mapping import agent_view_to_dict, result_to_dict
+from cheeseless.adapters.inbound.uds.client import MCP_GATE_TIMEOUT
 from cheeseless.app.authoring import (
     AuthorError,
     AuthorStore,
@@ -456,7 +457,7 @@ def build_parser() -> argparse.ArgumentParser:
     mcp = sub.add_parser("serve-mcp", help="Run the cheeseless MCP server over stdio.")
     mcp.add_argument("--uds-socket", type=Path, required=True)
     mcp.add_argument("--task", default=None)
-    mcp.add_argument("--timeout", type=float, default=10.0)
+    mcp.add_argument("--timeout", type=float, default=MCP_GATE_TIMEOUT)
     mcp.add_argument(
         "--disputes",
         action="store_true",
