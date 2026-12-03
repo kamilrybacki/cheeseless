@@ -82,8 +82,8 @@ _CONTRACT_RULE_PREFIX = "CONTRACT_RULE_"
 
 
 def _contract_rule_from_proto(value: int) -> str:
+    if value == error_pb2.CONTRACT_RULE_UNSPECIFIED:
         return ""
-    name = error_pb2.ContractRule.Name(value)
     name: str = error_pb2.ContractRule.Name(value)
     return name.removeprefix(_CONTRACT_RULE_PREFIX).lower()
 
