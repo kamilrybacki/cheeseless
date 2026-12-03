@@ -32,6 +32,17 @@ class ErrorCode(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     ERROR_CODE_REFERENCE_BLOCKED: _ClassVar[ErrorCode]
     ERROR_CODE_AUTHOR_REFUSED: _ClassVar[ErrorCode]
     ERROR_CODE_REFERENCE_REFUSED: _ClassVar[ErrorCode]
+
+class ContractRule(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    CONTRACT_RULE_UNSPECIFIED: _ClassVar[ContractRule]
+    CONTRACT_RULE_DESCRIPTION_CHARS: _ClassVar[ContractRule]
+    CONTRACT_RULE_EXAMPLE_CHARS: _ClassVar[ContractRule]
+    CONTRACT_RULE_SPEC_CHARS: _ClassVar[ContractRule]
+    CONTRACT_RULE_EXAMPLES_PER_CRITERION: _ClassVar[ContractRule]
+    CONTRACT_RULE_CRITERION_ID: _ClassVar[ContractRule]
+    CONTRACT_RULE_DESCRIPTION_EMPTY: _ClassVar[ContractRule]
+    CONTRACT_RULE_NODE_ID_IN_TEXT: _ClassVar[ContractRule]
 ERROR_CODE_UNSPECIFIED: ErrorCode
 ERROR_CODE_RUN_BUDGET_EXHAUSTED: ErrorCode
 ERROR_CODE_CRITERION_FAILED: ErrorCode
@@ -56,6 +67,14 @@ ERROR_CODE_ROLE_NOT_ALLOWED: ErrorCode
 ERROR_CODE_REFERENCE_BLOCKED: ErrorCode
 ERROR_CODE_AUTHOR_REFUSED: ErrorCode
 ERROR_CODE_REFERENCE_REFUSED: ErrorCode
+CONTRACT_RULE_UNSPECIFIED: ContractRule
+CONTRACT_RULE_DESCRIPTION_CHARS: ContractRule
+CONTRACT_RULE_EXAMPLE_CHARS: ContractRule
+CONTRACT_RULE_SPEC_CHARS: ContractRule
+CONTRACT_RULE_EXAMPLES_PER_CRITERION: ContractRule
+CONTRACT_RULE_CRITERION_ID: ContractRule
+CONTRACT_RULE_DESCRIPTION_EMPTY: ContractRule
+CONTRACT_RULE_NODE_ID_IN_TEXT: ContractRule
 
 class BudgetState(_message.Message):
     __slots__ = ("remaining", "limit")
@@ -66,16 +85,22 @@ class BudgetState(_message.Message):
     def __init__(self, remaining: _Optional[int] = ..., limit: _Optional[int] = ...) -> None: ...
 
 class ErrorDetails(_message.Message):
-    __slots__ = ("criterion_id", "agent_written_path", "budget", "host")
+    __slots__ = ("criterion_id", "agent_written_path", "budget", "host", "contract_rule", "limit", "actual")
     CRITERION_ID_FIELD_NUMBER: _ClassVar[int]
     AGENT_WRITTEN_PATH_FIELD_NUMBER: _ClassVar[int]
     BUDGET_FIELD_NUMBER: _ClassVar[int]
     HOST_FIELD_NUMBER: _ClassVar[int]
+    CONTRACT_RULE_FIELD_NUMBER: _ClassVar[int]
+    LIMIT_FIELD_NUMBER: _ClassVar[int]
+    ACTUAL_FIELD_NUMBER: _ClassVar[int]
     criterion_id: str
     agent_written_path: str
     budget: BudgetState
     host: str
-    def __init__(self, criterion_id: _Optional[str] = ..., agent_written_path: _Optional[str] = ..., budget: _Optional[_Union[BudgetState, _Mapping]] = ..., host: _Optional[str] = ...) -> None: ...
+    contract_rule: ContractRule
+    limit: int
+    actual: int
+    def __init__(self, criterion_id: _Optional[str] = ..., agent_written_path: _Optional[str] = ..., budget: _Optional[_Union[BudgetState, _Mapping]] = ..., host: _Optional[str] = ..., contract_rule: _Optional[_Union[ContractRule, str]] = ..., limit: _Optional[int] = ..., actual: _Optional[int] = ...) -> None: ...
 
 class Error(_message.Message):
     __slots__ = ("code", "reason", "hint", "retryable", "details", "docs", "pre_hidden_stderr_tail")

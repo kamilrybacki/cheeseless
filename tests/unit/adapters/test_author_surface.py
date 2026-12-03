@@ -82,17 +82,17 @@ def test_author_routes_call_the_gate(monkeypatch):
     monkeypatch.setattr(
         uds_server,
         "gate_author_check",
-        lambda repo, sandbox, store, wt: AuthorCheckResult(False, ("bad",), 2),
+        lambda repo, sandbox, store, wt, **_k: AuthorCheckResult(False, ("bad",), 2),
     )
     monkeypatch.setattr(
         uds_server,
         "gate_author_crosscheck",
-        lambda repo, sandbox, store, wt: CrosscheckRecord(OID, H, OID, OID, False, ("a",)),
+        lambda repo, sandbox, store, wt, **_k: CrosscheckRecord(OID, H, OID, OID, False, ("a",)),
     )
     monkeypatch.setattr(
         uds_server,
         "gate_freeze_propose",
-        lambda r, s, wt: Proposal(H, "l" * 0 + "lin", OID, OID, H),
+        lambda r, s, wt, **_k: Proposal(H, "l" * 0 + "lin", OID, OID, H),
     )
     srv = _server("author", author_sandbox=SimpleNamespace())
     _, body = _post(srv, "/author-check")
@@ -103,7 +103,9 @@ def test_author_routes_call_the_gate(monkeypatch):
 
 def test_author_gate_errors_pass_through(monkeypatch):
     monkeypatch.setattr(
-        uds_server, "gate_freeze_propose", lambda r, s, wt: gate_error(ErrorCode.AUTHOR_REFUSED)
+        uds_server,
+        "gate_freeze_propose",
+        lambda r, s, wt, **_k: gate_error(ErrorCode.AUTHOR_REFUSED),
     )
     _, body = _post(_server("author"), "/freeze-propose")
     assert b"AUTHOR_REFUSED" in body

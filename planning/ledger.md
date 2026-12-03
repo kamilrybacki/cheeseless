@@ -1766,3 +1766,29 @@ Deviations from the ADR text, all fail-closed:
   `dev` handles SIGTERM/SIGHUP and the DLP `blocked` flag like `session`; credentials are
   checked only where an agent launches; a bad profile is lazy per launcher (profile errors
   only, file-level errors stay file-wide).
+
+## 2026-12-03: ADR 0021 operator contract limits (review gpt-6.1-sol)
+- Operator decisions (not reopened in review): host-owned `limits.toml`; no ceiling in code;
+  limits bound with the accepted contract; validation errors are `author_refused`.
+- Finding 1 (recorded limits unreachable on rereads): addressed, limits enter canonical bytes;
+  working trees use the operator file, stored/frozen contracts the bound limits.
+- Finding 2 (identity): addressed, non-default limits are part of spec/proposal/freeze digests.
+- Finding 3 (message disclosure): addressed, content-free `ContractValidationError` diagnostic.
+- Finding 4 (errors.py/UDS 500 bound): addressed, reason check drops the length bound.
+- Finding 5 (no wire field): addressed, structured `ErrorDetails`/proto fields, no free text.
+- Finding 6 (1 MiB UDS response cap): addressed, marked truncation of the description only.
+- Finding 7 (legacy digests): addressed, default limits add nothing to canonical bytes.
+- Finding 8 (spec measured in characters): addressed, key renamed `spec_chars`.
+- Finding 9 (author_check problem list): addressed, plan step 9.
+- Finding 10 (index): addressed.
+- Plan: `planning/contract-limits.md`.
+
+## 2026-12-03: PR #48 diff review, ADR 0021 accepted (review gpt-6.1-sol)
+- Round 1: `author_check` swallowed `ContractValidationError` and leaked unrelated error text
+  into problems; fixed (gate gets `author_refused`, others suppressed `infra_error`).
+- Round 1: UDS truncation could exceed 1 MiB; fixed by budgeting the full response.
+- Round 2: oversized metadata alone still exceeded the cap; fixed, bounded content-free
+  `infra_error` on every return path.
+- Round 3: cap measured protobuf bytes, the wire is JSON; fixed, measured on serialized bytes.
+- Round 4: HTTP headers push socket bytes past 1 MiB; rejected, the client caps the body at
+  1 MiB with a separate 16 KiB header allowance (`client.py`), so the response is accepted.

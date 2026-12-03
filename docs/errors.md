@@ -211,3 +211,19 @@ The reference attempt is no longer running, so reference_done changed nothing.
 - **Retryable:** no
 - **Stderr tail (pre-hidden stage):** no
 - **Wire:** `ERROR_CODE_REFERENCE_REFUSED` = 23
+
+## Contract diagnostics
+
+An `author_refused` error caused by a contract limit or shape rule carries structured
+details (ADR 0021): `contract_rule`, `criterion_id` (only when it is a valid id), `limit`
+and `actual`. They are numbers and a closed rule name; they never echo contract text.
+
+Rules:
+
+- `description_chars` = 1
+- `example_chars` = 2
+- `spec_chars` = 3
+- `examples_per_criterion` = 4
+- `criterion_id` = 5
+- `description_empty` = 6
+- `node_id_in_text` = 7

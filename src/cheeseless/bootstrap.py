@@ -36,6 +36,7 @@ from cheeseless.adapters.inbound.mcp.server import build_mcp_server, run_stdio
 from cheeseless.adapters.inbound.uds.client import UdsVerifierClient
 from cheeseless.adapters.inbound.uds.server import SessionConfig, UdsVerifierServer
 from cheeseless.adapters.outbound.config.launchers import TomlLauncherCatalog
+from cheeseless.adapters.outbound.config.limits import LimitsConfigError, load_limits
 from cheeseless.adapters.outbound.config.toolchains import (
     ENV_VAR as TOOLCHAIN_ENV,
 )
@@ -137,6 +138,7 @@ def build_context(state_dir: Path | None = None, cwd: Path | None = None) -> Con
         reviewer_launch=_reviewer_launch_for(state_dir),
         launchers=_launcher_catalog(repo),
         presence=TtyPresence(),
+        limits=load_limits(forbidden=(*_forbidden_roots(repo), store.root)),
     )
 
 
@@ -844,6 +846,7 @@ def serve_uds(
         session_id=session_id,
         generation=None if binding is None else binding.generation,
         author_sandbox=ctx.sandbox if role == "author" else None,  # type: ignore[arg-type]
+        limits=ctx.limits,
     )
     server = UdsVerifierServer(socket_path, session, socket_dir_owned=dir_owned)
     try:
@@ -1133,6 +1136,9 @@ def main(argv: list[str] | None = None) -> int:
         return _main(argv)
     except ToolchainError as exc:
         print(f"cheeseless refused: toolchain: {exc}", file=sys.stderr)
+        return 2
+    except LimitsConfigError as exc:
+        print(f"cheeseless refused: limits: {exc}", file=sys.stderr)
         return 2
     except SandboxError as exc:
         print(f"cheeseless refused: sandbox: {exc}", file=sys.stderr)
@@ -1638,6 +1644,7 @@ def host_session(
             generation=binding.generation,
             dev_lineage=dev_lineage,
             dev_reference=None if new_reference is None else new_reference.attempt_id,
+            limits=ctx.limits,
             on_reference_stop=None if new_reference is None else on_reference_stop,
         )
         if new_reference is not None:

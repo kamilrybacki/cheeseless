@@ -24,6 +24,7 @@ from cheeseless.domain.dlp import (
 from cheeseless.domain.evaluation import SuiteRun, criterion_by_test, freeze_problems
 from cheeseless.domain.freeze import FrozenTask, HiddenBlob, freeze_digest
 from cheeseless.domain.holdout import split as holdout_split
+from cheeseless.domain.limits import DEFAULT, ContractLimits
 from cheeseless.domain.task import Task
 from cheeseless.ports.repository import Repository
 from cheeseless.ports.runner import SuiteRunner
@@ -63,7 +64,7 @@ class FreezeError(Exception):
         self.problems = redacted
 
 
-def read_contract(repo: Repository, commit: str) -> Contract:
+def read_contract(repo: Repository, commit: str, *, limits: ContractLimits = DEFAULT) -> Contract:
     raw = repo.show(commit, CONTRACT_PATH)
     data = yaml.safe_load(raw.decode("utf-8"))
     paths = {b.path for b in repo.blobs_under(repo.tree_of(commit), "acceptance/contract")}
@@ -73,7 +74,7 @@ def read_contract(repo: Repository, commit: str) -> Contract:
             spec = repo.show(commit, SPEC_PATH).decode("utf-8")
         except UnicodeDecodeError as exc:
             raise FreezeError([f"{SPEC_PATH} must be UTF-8 text"]) from exc
-    return parse_contract(data, spec=spec)
+    return parse_contract(data, spec=spec, limits=limits)
 
 
 def _observations(run: SuiteRun) -> tuple[object, ...]:
@@ -168,6 +169,7 @@ def prepare(
     source: str | None = None,
     timeout: float = 300.0,
     tool_version: str = "0.1.0",
+    limits: ContractLimits = DEFAULT,
 ) -> PreparedFreeze:
     """Validate a freeze. ``source`` (a commit or tree oid) is where the files are read
     from; it defaults to the baseline commit. The digest always uses ``baseline_commit``.
@@ -179,7 +181,7 @@ def prepare(
         baseline_commit = repo.head_commit()
     if source is None:
         source = baseline_commit
-    contract = read_contract(repo, source)
+    contract = read_contract(repo, source, limits=limits)
     acceptance_tree = repo.tree_of(source, "acceptance")
     # The candidate is the baseline code, never ``source``: the digest names the baseline.
     # Only the public contract (spec.md and public tests) is taken from ``source``.

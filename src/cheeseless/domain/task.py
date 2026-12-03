@@ -4,20 +4,14 @@ import re
 from dataclasses import dataclass
 
 from cheeseless.domain import ids
+from cheeseless.domain.limits import DEFAULT
 
-DESCRIPTION_LIMIT = 500
-SPEC_LIMIT = 64 * 1024
-EXAMPLE_TEXT_LIMIT = 2000
-EXAMPLES_PER_CRITERION = 20
-_NODE_ID = re.compile(r"\.py::")
-
-
-def check_public_text(text: str, limit: int, what: str) -> None:
-    """Public spec/example text: bounded and never naming a test node id (Q44)."""
-    if len(text) > limit:
-        raise ValueError(f"{what} exceeds {limit} characters")
-    if _NODE_ID.search(text):
-        raise ValueError(f"{what} may not name test node ids (Q44)")
+# Aliases of the default limits; the operator's effective limits live in ContractLimits.
+DESCRIPTION_LIMIT = DEFAULT.description_chars
+SPEC_LIMIT = DEFAULT.spec_chars
+EXAMPLE_TEXT_LIMIT = DEFAULT.example_chars
+EXAMPLES_PER_CRITERION = DEFAULT.examples_per_criterion
+NODE_ID = re.compile(r"\.py::")
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,8 +24,6 @@ class Example:
     def __post_init__(self) -> None:
         if not isinstance(self.input, str) or not isinstance(self.expected_output, str):
             raise ValueError("examples input and expected_output must be strings")
-        check_public_text(self.input, EXAMPLE_TEXT_LIMIT, "example input")
-        check_public_text(self.expected_output, EXAMPLE_TEXT_LIMIT, "example expected_output")
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,12 +40,10 @@ class Criterion:
             or not all(isinstance(e, Example) for e in self.examples)
         ):
             raise ValueError("examples must be a tuple of Example values")
-        if self.examples is not None and len(self.examples) > EXAMPLES_PER_CRITERION:
-            raise ValueError(f"at most {EXAMPLES_PER_CRITERION} examples per criterion")
         ids.criterion_id(self.id)
         d = self.description
-        if not isinstance(d, str) or not d.strip() or len(d) > DESCRIPTION_LIMIT:
-            raise ValueError("criterion description must be 1-500 characters")
+        if not isinstance(d, str) or not d.strip():
+            raise ValueError("criterion description must not be empty")
 
 
 @dataclass(frozen=True, slots=True)

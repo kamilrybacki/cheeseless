@@ -19,7 +19,15 @@ REQUIRED_CODES = {
     "INFRA_ERROR",
     "RATE_LIMITED",
 }
-DETAILS_WHITELIST = {"criterion_id", "agent_written_path", "budget", "host"}
+DETAILS_WHITELIST = {
+    "criterion_id",
+    "agent_written_path",
+    "budget",
+    "host",
+    "contract_rule",
+    "limit",
+    "actual",
+}
 BANNED_RESULT_FIELD_PARTS = ("stdout", "stderr", "duration", "time", "holdout")
 
 

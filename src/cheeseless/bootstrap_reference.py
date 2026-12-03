@@ -44,6 +44,7 @@ from cheeseless.bootstrap import (
 )
 from cheeseless.domain import ids
 from cheeseless.domain.egress_policy import PolicyError
+from cheeseless.domain.limits import DEFAULT, ContractLimits
 from cheeseless.domain.reference_attempt import (
     AttemptOwner,
     NewReferenceAttempt,
@@ -106,6 +107,7 @@ def _finish(
     source: str,
     attempt: ReferenceAttempt,
     projection: Path,
+    limits: ContractLimits = DEFAULT,
 ) -> tuple[ReferenceAttempt, str | None, str | None]:
     """Snapshot the stopped sandbox, move stopping -> done, then publish the snapshot."""
     try:
@@ -118,7 +120,7 @@ def _finish(
         return _current(store, attempt), None, "the attempt moved before its snapshot was stored"
     problem: str | None = None
     try:
-        record_reference_snapshot(repo, store, tree, source)  # type: ignore[arg-type]
+        record_reference_snapshot(repo, store, tree, source, limits=limits)  # type: ignore[arg-type]
     except Exception as exc:  # noqa: BLE001 - the snapshot is kept on the attempt either way
         problem = f"snapshot stored on the attempt but not published: {type(exc).__name__}"
     return done, tree, problem
@@ -133,6 +135,7 @@ def _supervise_tui(
     projection: Path,
     stop: threading.Event,
     deadline: float,
+    limits: ContractLimits = DEFAULT,
 ) -> tuple[ReferenceAttempt, str | None, int | None, str | None]:
     while True:
         code = proc.poll()  # type: ignore[attr-defined]
@@ -141,7 +144,7 @@ def _supervise_tui(
             exit_code = proc.wait()  # type: ignore[attr-defined]
             current = _current(store, attempt)
             if current.state is S.STOPPING:
-                done, tree, problem = _finish(store, repo, source, current, projection)
+                done, tree, problem = _finish(store, repo, source, current, projection, limits)
                 return done, tree, exit_code, problem
             failed = fail_attempt(store, current)  # type: ignore[arg-type]
             problem = "the sandbox exited without reference_done"
@@ -161,6 +164,7 @@ def _supervise_headless(
     proc: object,
     projection: Path,
     deadline: float,
+    limits: ContractLimits = DEFAULT,
 ) -> tuple[ReferenceAttempt, str | None, int | None, str | None]:
     remaining = max(0.0, deadline - time.monotonic())
     try:
@@ -175,7 +179,7 @@ def _supervise_headless(
     stopped = stop_attempt(store, _current(store, attempt))  # type: ignore[arg-type]
     if stopped is None:
         return _current(store, attempt), None, code, "the attempt moved before its exit"
-    done, tree, problem = _finish(store, repo, source, stopped, projection)
+    done, tree, problem = _finish(store, repo, source, stopped, projection, limits)
     return done, tree, code, problem
 
 
@@ -223,7 +227,7 @@ def run_reference_attempt(
     if dev.spec_digest != digest:
         raise SessionOptionError("the spec digest does not match the open dev session")
     source = source or ctx.repo.head_commit()
-    contract = read_contract(ctx.repo, source)
+    contract = read_contract(ctx.repo, source, limits=ctx.limits)
     if contract.lineage_id != lineage_id or spec_of(contract) != digest:
         raise SessionOptionError("the contract at the source does not match the attempt's spec")
 
@@ -279,11 +283,19 @@ def run_reference_attempt(
             proc = info["agent_proc"]
             if mode is ReferenceMode.TUI:
                 final, tree, exit_code, problem = _supervise_tui(
-                    store, ctx.repo, source, attempt_record, proc, projection, stop, deadline
+                    store,
+                    ctx.repo,
+                    source,
+                    attempt_record,
+                    proc,
+                    projection,
+                    stop,
+                    deadline,
+                    ctx.limits,
                 )
             else:
                 final, tree, exit_code, problem = _supervise_headless(
-                    store, ctx.repo, source, attempt_record, proc, projection, deadline
+                    store, ctx.repo, source, attempt_record, proc, projection, deadline, ctx.limits
                 )
     except BaseException:
         current = store.reference_attempt(attempt)  # type: ignore[attr-defined]

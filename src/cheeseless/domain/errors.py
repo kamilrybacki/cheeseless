@@ -7,10 +7,10 @@ stderr tail, which the caller must DLP-scan first.
 
 import enum
 import posixpath
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from cheeseless.domain import ids
-from cheeseless.domain.task import DESCRIPTION_LIMIT
+from cheeseless.domain.limits import ContractRule
 
 
 class ErrorCode(enum.Enum):
@@ -225,10 +225,20 @@ class ErrorDetails:
     agent_written_path: str = ""
     budget: BudgetState | None = None
     host: str = ""
+    # ADR 0021: which contract rule was broken, the limit and the measured size.
+    # Numbers and a closed rule name only; never contract text.
+    contract_rule: str = ""
+    limit: int | None = None
+    actual: int | None = None
 
     def __post_init__(self) -> None:
         if self.criterion_id:
             ids.criterion_id(self.criterion_id)
+        if self.contract_rule and self.contract_rule not in {r.value for r in ContractRule}:
+            raise ValueError("contract_rule must be a known rule")
+        for number in (self.limit, self.actual):
+            if number is not None and (type(number) is not int or number < 0):
+                raise ValueError("limit and actual must be non-negative integers")
         _agent_path(self.agent_written_path)
         if self.budget is not None and not isinstance(self.budget, BudgetState):
             raise ValueError("budget must be a BudgetState")
@@ -273,9 +283,33 @@ def _check_reason(code: ErrorCode, reason: str, template: str) -> None:
         return
     if code is ErrorCode.CRITERION_FAILED and reason.startswith(template + _CRITERION_MARK):
         description = reason[len(template) + len(_CRITERION_MARK) :]
-        if 0 < len(description) <= DESCRIPTION_LIMIT and description.strip():
+        # No length bound: the operator may raise the description limit (ADR 0021);
+        # the UDS layer truncates oversized text to fit the response cap.
+        if description and description.strip():
             return
     raise ValueError("reason must be the catalogue template")
+
+
+TRUNCATION_MARKER = "\u2026 [truncated, see spec]"
+
+
+def truncate_description(error: GateError, max_bytes: int) -> GateError:
+    """Shorten a ``CRITERION_FAILED`` description to ``max_bytes`` of UTF-8.
+
+    Cuts at a character boundary and ends with ``TRUNCATION_MARKER``. Any other
+    error, or a description that already fits, is returned unchanged.
+    """
+    if error.code is not ErrorCode.CRITERION_FAILED:
+        return error
+    prefix = CATALOGUE[error.code].reason + _CRITERION_MARK
+    if not error.reason.startswith(prefix):
+        return error
+    raw = error.reason[len(prefix) :].encode()
+    if len(raw) <= max_bytes:
+        return error
+    room = max(max_bytes - len(TRUNCATION_MARKER.encode()), 0)
+    kept = raw[:room].decode("utf-8", errors="ignore")
+    return replace(error, reason=prefix + kept + TRUNCATION_MARKER)
 
 
 def docs_anchor(code: ErrorCode) -> str:

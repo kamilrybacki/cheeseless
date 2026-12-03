@@ -40,6 +40,9 @@ def gate_error_to_dict(error: GateError) -> dict[str, object]:
                 else {"remaining": details.budget.remaining, "limit": details.budget.limit}
             ),
             "host": details.host,
+            "contract_rule": details.contract_rule,
+            "limit": details.limit,
+            "actual": details.actual,
         },
         "docs": error.docs,
     }
