@@ -363,6 +363,18 @@ def build_parser() -> argparse.ArgumentParser:
     _add_launch_options(devref)
     devref.add_argument("--json", action="store_true")
 
+    devcancel = sub.add_parser(
+        "dev-reference-cancel",
+        help="Host only: cancel a running dev reference attempt "
+        "(dev-reference-cancel --lineage L [--attempt ID]).",
+    )
+    devcancel.add_argument("--state-dir", type=Path, default=argparse.SUPPRESS)
+    devcancel.add_argument("--lineage", required=True, help="The dev lineage of the attempt.")
+    devcancel.add_argument(
+        "--attempt", default=None, help="Attempt id (default: the lineage's running attempt)."
+    )
+    devcancel.add_argument("--json", action="store_true")
+
     dev = sub.add_parser(
         "dev",
         help="Host only: drive spec, tests and code in one session "

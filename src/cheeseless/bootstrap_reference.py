@@ -26,8 +26,11 @@ from pathlib import Path
 
 from cheeseless.adapters.outbound.pane.tmux import PaneError, TmuxPanes
 from cheeseless.app.authoring import record_reference_snapshot, spec_of
+from cheeseless.app.first_prompt import reference_prompt
 from cheeseless.app.freeze import read_contract
 from cheeseless.app.reference_run import (
+    CancelRefused,
+    cancel_reference,
     choose_mode,
     complete_attempt,
     fail_attempt,
@@ -43,6 +46,7 @@ from cheeseless.bootstrap import (
     resolve_cli_plan,
 )
 from cheeseless.domain import ids
+from cheeseless.domain.contract import Contract
 from cheeseless.domain.egress_policy import PolicyError
 from cheeseless.domain.limits import DEFAULT, ContractLimits
 from cheeseless.domain.reference_attempt import (
@@ -73,6 +77,15 @@ class ReferenceRun:
     @property
     def done(self) -> bool:
         return self.state is S.DONE
+
+
+def _first_prompt(
+    options: LaunchOptions | None, contract: Contract, *, headless: bool = False
+) -> str | None:
+    """A first prompt only for a launcher that asked for one; otherwise nothing changes."""
+    if options is None or not options.initial_prompt:
+        return None
+    return reference_prompt(contract, headless=headless)
 
 
 def _close_pane(panes: TmuxPanes, pane_id: str) -> None:
@@ -126,6 +139,23 @@ def _finish(
     return done, tree, problem
 
 
+_CANCEL_POLL = 0.5  # seconds between looks at the record; a cancel is an operator action
+
+
+def _cancelled(store: object, attempt: ReferenceAttempt) -> ReferenceAttempt | None:
+    """The record when another process (``dev-reference-cancel``) has cancelled it."""
+    current = _current(store, attempt)
+    return current if current.state is S.CANCELLED else None
+
+
+def _stop_cancelled(
+    proc: object, cancelled: ReferenceAttempt
+) -> tuple[ReferenceAttempt, None, int | None, str]:
+    """The host's own sandbox ends (TERM, then KILL after a bounded wait) and nothing is kept."""
+    _terminate(proc)  # type: ignore[arg-type]
+    return cancelled, None, proc.poll(), "the attempt was cancelled"  # type: ignore[attr-defined]
+
+
 def _supervise_tui(
     store: object,
     repo: object,
@@ -137,6 +167,7 @@ def _supervise_tui(
     deadline: float,
     limits: ContractLimits = DEFAULT,
 ) -> tuple[ReferenceAttempt, str | None, int | None, str | None]:
+    next_look = 0.0
     while True:
         code = proc.poll()  # type: ignore[attr-defined]
         if stop.is_set() or code is not None:
@@ -146,6 +177,8 @@ def _supervise_tui(
             if current.state is S.STOPPING:
                 done, tree, problem = _finish(store, repo, source, current, projection, limits)
                 return done, tree, exit_code, problem
+            if current.state is S.CANCELLED:
+                return current, None, exit_code, "the attempt was cancelled"
             failed = fail_attempt(store, current)  # type: ignore[arg-type]
             problem = "the sandbox exited without reference_done"
             return (failed or current), None, exit_code, problem
@@ -153,6 +186,11 @@ def _supervise_tui(
             failed = fail_attempt(store, _current(store, attempt))  # type: ignore[arg-type]
             _terminate(proc)  # type: ignore[arg-type]
             return (failed or _current(store, attempt)), None, None, "the attempt timed out"
+        if time.monotonic() >= next_look:
+            next_look = time.monotonic() + _CANCEL_POLL
+            cancelled = _cancelled(store, attempt)
+            if cancelled is not None:
+                return _stop_cancelled(proc, cancelled)
         stop.wait(0.05)
 
 
@@ -166,13 +204,19 @@ def _supervise_headless(
     deadline: float,
     limits: ContractLimits = DEFAULT,
 ) -> tuple[ReferenceAttempt, str | None, int | None, str | None]:
-    remaining = max(0.0, deadline - time.monotonic())
-    try:
-        code = proc.wait(timeout=remaining)  # type: ignore[attr-defined]
-    except Exception:  # noqa: BLE001 - subprocess.TimeoutExpired without importing it here
-        failed = fail_attempt(store, _current(store, attempt))  # type: ignore[arg-type]
-        _terminate(proc)  # type: ignore[arg-type]
-        return (failed or _current(store, attempt)), None, None, "the attempt timed out"
+    code: int | None = None
+    while code is None:
+        remaining = max(0.0, deadline - time.monotonic())
+        try:
+            code = proc.wait(timeout=min(_CANCEL_POLL, remaining))  # type: ignore[attr-defined]
+        except Exception:  # noqa: BLE001 - subprocess.TimeoutExpired without importing it here
+            if remaining <= _CANCEL_POLL:
+                failed = fail_attempt(store, _current(store, attempt))  # type: ignore[arg-type]
+                _terminate(proc)  # type: ignore[arg-type]
+                return (failed or _current(store, attempt)), None, None, "the attempt timed out"
+            cancelled = _cancelled(store, attempt)
+            if cancelled is not None:
+                return _stop_cancelled(proc, cancelled)
     if code != 0:
         failed = fail_attempt(store, _current(store, attempt))  # type: ignore[arg-type]
         return (failed or _current(store, attempt)), None, code, "the sandbox exited non-zero"
@@ -264,6 +308,7 @@ def run_reference_attempt(
             pane_lineage=lineage_id if mode is ReferenceMode.TUI else None,
             log_file=log_file,
             agent_model=agent_model,
+            first_prompt=_first_prompt(options, contract, headless=mode is ReferenceMode.HEADLESS),
             **(options or LaunchOptions()).host_kwargs(),
         ) as info:
             attempt_record = info["reference_attempt"]
@@ -372,4 +417,31 @@ def run_reference_command(args: argparse.Namespace, agent: list[str] | None) -> 
     return 0 if result.done else 1
 
 
-__all__ = ["ReferenceRun", "run_reference_attempt", "run_reference_command"]
+def run_reference_cancel_command(args: argparse.Namespace) -> int:
+    """Exit 0: cancelled. 1: nothing to cancel (terminal, none live, unknown). 2: usage."""
+    try:
+        lineage = ids.lineage_id(args.lineage)
+        if args.attempt is not None:
+            ids.attempt_id(args.attempt)
+        store = build_context(getattr(args, "state_dir", None)).store
+        cancelled = cancel_reference(store, lineage, args.attempt)  # type: ignore[arg-type]
+    except CancelRefused as exc:
+        print(f"dev-reference-cancel: {exc}", file=sys.stderr)
+        return 1
+    except (SessionOptionError, ValueError, RuntimeError) as exc:
+        print(f"dev-reference-cancel: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        payload = {"attempt_id": cancelled.attempt_id, "state": cancelled.state.value}
+        print(json.dumps(payload, indent=2, sort_keys=True))
+    else:
+        print(f"{cancelled.attempt_id}: {cancelled.state.value}")
+    return 0
+
+
+__all__ = [
+    "ReferenceRun",
+    "run_reference_attempt",
+    "run_reference_cancel_command",
+    "run_reference_command",
+]

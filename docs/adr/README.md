@@ -24,3 +24,4 @@ Only critical, long-lived decisions live here. Everything else goes to
 | [0019](0019-view-only-role-relay.md) | Relay every role to a GUI pane; only the test writer pane takes input | accepted |
 | [0020](0020-sandbox-toolchain-mounts.md) | Give build and candidate runs an operator-declared toolchain | accepted |
 | [0021](0021-operator-contract-limits.md) | Let the operator set contract text limits and bind them into the contract identity | accepted |
+| [0022](0022-view-only-first-prompt-and-reference-cancel.md) | Start view-only agents with a host-built prompt and let the operator cancel a reference attempt | accepted |

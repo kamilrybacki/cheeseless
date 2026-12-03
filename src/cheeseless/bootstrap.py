@@ -90,6 +90,7 @@ from cheeseless.ports.dev_session import DevSessionStore
 from cheeseless.ports.reference_attempt import ReferenceAttemptStore
 from cheeseless.ports.sandbox import SandboxError
 from cheeseless.ports.store import Store, StoreError
+from cheeseless.session_delivery import plan_delivery
 from cheeseless.session_files import copy_evidence, seed_home, write_projection_list
 from cheeseless.session_options import (
     SessionExtras,
@@ -905,6 +906,10 @@ class LaunchOptions:
     home_seed: Mapping[str, Path] = field(default_factory=dict)
     extra_env: Mapping[str, str] = field(default_factory=dict)
     credential_env: tuple[str, ...] = ()
+    # Launcher-only (no CLI flag): how a view-only agent gets its first prompt, and which
+    # vendor profile pre-trusts the sandbox cwd. See ``domain.launch_delivery``.
+    initial_prompt: str | None = None
+    trust: str | None = None
 
     @property
     def given(self) -> bool:
@@ -914,19 +919,26 @@ class LaunchOptions:
             or self.home_seed
             or self.extra_env
             or self.credential_env
+            or self.initial_prompt
+            or self.trust
         )
 
     def host_kwargs(self) -> dict[str, Any]:
         """Keyword arguments for ``host_session``; empty when no option was given."""
         if not self.given:
             return {}
-        return {
+        kwargs: dict[str, Any] = {
             "egress_policy": self.egress_policy,
             "extra_read_only": self.extra_read_only,
             "home_seed": self.home_seed,
             "extra_env": self.extra_env,
             "credential_env": self.credential_env,
         }
+        if self.initial_prompt:
+            kwargs["prompt_delivery"] = self.initial_prompt
+        if self.trust:
+            kwargs["trust_profile"] = self.trust
+        return kwargs
 
 
 def parse_launch_options(args: Any) -> LaunchOptions:
@@ -991,6 +1003,8 @@ def launcher_options(
         home_seed=seeds,
         extra_env=env,
         credential_env=profile.credential_env,
+        initial_prompt=profile.initial_prompt,
+        trust=profile.trust,
     )
     if check_credentials:
         check_launch_credentials(launcher.name, options, source)
@@ -1025,6 +1039,8 @@ def merge_launch_options(profile: LaunchOptions, cli: LaunchOptions) -> LaunchOp
         home_seed={**profile.home_seed, **cli.home_seed},
         extra_env={**profile.extra_env, **cli.extra_env},
         credential_env=profile.credential_env,
+        initial_prompt=profile.initial_prompt,
+        trust=profile.trust,
     )
 
 
@@ -1165,6 +1181,10 @@ def _main(argv: list[str] | None) -> int:
         from cheeseless.bootstrap_reference import run_reference_command  # noqa: PLC0415
 
         return run_reference_command(args, agent)
+    if args.command == "dev-reference-cancel":
+        from cheeseless.bootstrap_reference import run_reference_cancel_command  # noqa: PLC0415
+
+        return run_reference_cancel_command(args)
     if args.command == "dev":
         from cheeseless.bootstrap_dev import run_dev_command  # noqa: PLC0415
 
@@ -1389,6 +1409,9 @@ def host_session(
     pane_lineage: str | None = None,
     log_file: Path | None = None,
     agent_model: str = "",
+    first_prompt: str | None = None,
+    prompt_delivery: str | None = None,
+    trust_profile: str | None = None,
 ) -> Iterator[dict[str, Any]]:
     """Run one isolated agent session with authenticated verifier and DLP egress.
 
@@ -1587,8 +1610,18 @@ def host_session(
             # whether HOME is an ancestor of the projection, so the caller that picks both
             # paths is the place to refuse the overlap rather than a comment in the builder.
             _refuse_overlap(home_dir, projection_dir)
+        if first_prompt and bound is SessionRole.REVIEWER:
+            raise SessionOptionError("a reviewer session takes no first prompt")
+        delivery = plan_delivery(
+            extras.seeds,
+            home=str(home_dir),
+            cwd=str(projection_dir),
+            trust_profile=trust_profile,
+            prompt_delivery=prompt_delivery,
+            first_prompt=first_prompt,
+        )
         seed_home(home_dir, dev_home_entries(bound, dev=dev))
-        seed_home(home_dir, extras.seeds)  # an operator seed can never replace a dev entry
+        seed_home(home_dir, delivery.seeds)  # an operator seed can never replace a dev entry
         if socket_dir is None:
             socket_dir_path = _private_dir("cheeseless-uds-")
         else:
@@ -1742,6 +1775,7 @@ def host_session(
         if any(_within(python_root, root) for root in _forbidden_roots(ctx.repo)):
             raise RuntimeError("the client interpreter must live outside the repository")
         agent_args = list(agent_command) if agent_command is not None else list(_DEFAULT_AGENT)
+        agent_args = [*agent_args, *delivery.extra_argv]
         if bound is SessionRole.REVIEWER:
             # ADR 0015: no egress bridge, so no wrapper and no readiness handshake. The
             # reviewer is launched exactly as given; waiting for a bridge that was never

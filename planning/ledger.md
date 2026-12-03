@@ -1792,3 +1792,16 @@ Deviations from the ADR text, all fail-closed:
 - Round 3: cap measured protobuf bytes, the wire is JSON; fixed, measured on serialized bytes.
 - Round 4: HTTP headers push socket bytes past 1 MiB; rejected, the client caps the body at
   1 MiB with a separate 16 KiB header allowance (`client.py`), so the response is accepted.
+
+## ADR 0022: view-only first prompt, cwd trust and reference cancel
+
+- Bug: a view-only Claude Code agent waited on a trust dialog nobody could answer. Fixed with
+  per-launcher `initial_prompt` and `trust` keys; unset keys change nothing.
+- `dev-reference-cancel` is a compare-and-set on the attempt record only, from `running` only.
+  No pid is stored, so a live host polls its record (0.5 s), stops its own sandbox and closes its
+  own pane; the CLI never closes a pane (ids can be reused after a tmux restart). A `stopping`
+  record is refused: its host owns the snapshot, so a cancel cannot win after the host read it.
+  A dead host's stale record is reaped by the next start (review gpt-6.1-terra, BLOCK, fixed).
+- The reference prompt is mode-specific: a TUI reference calls `reference_done`, a headless one
+  (no such tool) exits when finished.
+- `reference_ready` now prefers a `done` attempt, so a cancelled attempt cannot shadow a later one.

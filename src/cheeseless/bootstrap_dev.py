@@ -37,6 +37,7 @@ from cheeseless.app.dev_flow import (
     start_phase,
 )
 from cheeseless.app.dev_session import open_session
+from cheeseless.app.first_prompt import coder_prompt
 from cheeseless.bootstrap import (
     LaunchOptions,
     _signals_raise,
@@ -190,6 +191,11 @@ _PANE_ROWS, _PANE_COLS = 24, 80
 _PANE_OF_ROLE = {"author": PaneRole.TEST_WRITER, "implementer": PaneRole.CODER}
 
 
+def _coder_first_prompt(role: str, options: LaunchOptions) -> str | None:
+    """The implementer's first prompt, only for a launcher that asked for one."""
+    return coder_prompt() if role == "implementer" and options.initial_prompt else None
+
+
 def _run_paned_session(
     args: argparse.Namespace,
     start: PhaseStart,
@@ -216,6 +222,7 @@ def _run_paned_session(
         agent_model=agent_model,
         agent_pty=(_PANE_ROWS, _PANE_COLS),
         pane_lineage=lineage,
+        first_prompt=_coder_first_prompt(start.role, options),
         **options.host_kwargs(),
     ) as info:
         print(
