@@ -155,6 +155,7 @@ through the same mechanism. What a launcher needs is declared in its table in
 | `credential_env` | list of variable names | host variables passed to the agent as secrets |
 | `initial_prompt` | `"argv"` | the host builds a first prompt for a view-only agent and passes it on the command line (ADR 0022) |
 | `trust` | `"claude-json"` | the host marks the sandbox cwd trusted in the staged `.claude.json` copy (ADR 0022) |
+| `permissions` | `"claude-bypass"` | a view-only agent started with a host prompt runs without permission dialogs (ADR 0023) |
 
 ```toml
 [launchers.claude-code]
@@ -341,6 +342,10 @@ without them behaves as before, and any other value fails validation.
   prompt holds the spec, the criteria and an instruction to call `reference_done`; the coder
   prompt is the implementer handoff. A prompt over 2000 characters is staged as a file in the
   sandbox `$HOME` and the argument points at it. Hidden tests and transcripts never appear.
+- `permissions = "claude-bypass"` (ADR 0023) applies only when the host delivers a first
+  prompt. It adds `--permission-mode bypassPermissions` before the prompt and sets
+  `skipDangerousModePermissionPrompt` in the staged `.claude/settings.json`, so the agent
+  never stops at a permission dialog. Author and reviewer sessions are unchanged.
 
 `cheeseless dev-reference-cancel --lineage L [--attempt ID]` moves a `running`
 reference attempt to `cancelled` (exit 0). A `stopping`, terminal or missing attempt exits 1;

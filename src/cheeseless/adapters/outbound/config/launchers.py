@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from cheeseless.adapters.outbound.config.trusted_file import read_trusted
-from cheeseless.domain.launch_delivery import PROMPT_MODES, TRUST_PROFILES
+from cheeseless.domain.launch_delivery import PERMISSION_PROFILES, PROMPT_MODES, TRUST_PROFILES
 from cheeseless.domain.launcher import (
     Launcher,
     LauncherError,
@@ -34,6 +34,7 @@ _KEYS = frozenset(
         "credential_env",
         "initial_prompt",
         "trust",
+        "permissions",
     }
 )
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -124,9 +125,16 @@ def _profile(name: str, entry: dict[str, Any]) -> LaunchProfile:
         raise LauncherProfileError(f"launcher {name!r}: credential_env must hold variable names")
     if len(set(credentials)) != len(credentials):
         raise LauncherProfileError(f"launcher {name!r}: credential_env repeats a name")
+    initial_prompt = _choice(name, entry, "initial_prompt", PROMPT_MODES)
+    permissions = _choice(name, entry, "permissions", PERMISSION_PROFILES)
+    if permissions is not None and initial_prompt is None:
+        # Applied only with a host-built first prompt; alone it would silently do nothing
+        # and leave a view-only agent stuck at a permission dialog (ADR 0023).
+        raise LauncherProfileError(f"launcher {name!r}: permissions needs initial_prompt")
     return LaunchProfile(
-        initial_prompt=_choice(name, entry, "initial_prompt", PROMPT_MODES),
+        initial_prompt=initial_prompt,
         trust=_choice(name, entry, "trust", TRUST_PROFILES),
+        permissions=permissions,
         egress_policy=_path(name, "egress_policy", policy) if policy else None,
         ro=tuple(_path(name, "ro", p) for p in _strings(name, entry, "ro")),
         home_seed=_strings(name, entry, "home_seed"),
