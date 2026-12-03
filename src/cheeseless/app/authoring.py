@@ -300,6 +300,14 @@ def author_crosscheck(
     with tempfile.TemporaryDirectory(prefix="cheeseless-ref-") as tmp:
         ref_root = Path(tmp) / "reference"
         repo.export(reference_tree, ref_root)
+        # The contract's run argv (e.g. ``.venv/bin/python``) exists only once the build
+        # steps have run, exactly as for a candidate at freeze and gate time.
+        build = sandbox.build(ref_root, contract.build, tuple(contract.env))
+        if not build.ok:
+            raise AuthorError(
+                "reference_build_failed",
+                f"the reference snapshot failed the contract build (exit {build.exit_code})",
+            )
         suite = _run_driver(
             repo, sandbox, source, "run", ref_root, contract.run, tuple(contract.env)
         )

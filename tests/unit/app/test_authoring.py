@@ -15,7 +15,7 @@ from cheeseless.domain.authoring import (
 )
 from cheeseless.domain.evaluation import TestOutcome
 from cheeseless.domain.limits import ContractLimits
-from cheeseless.ports.sandbox import AuthorOutcome
+from cheeseless.ports.sandbox import AuthorOutcome, StepOutcome
 from tests.presence_fakes import Approving
 from tests.toy import TOY_FILES, make_repo
 from tests.unit.app.test_freeze import _FakeRunner, _FakeSandbox, _suite
@@ -43,6 +43,12 @@ class FakeAuthorSandbox:
         self.stdout = stdout
         self.kw = kw
         self.calls = []
+        self.builds = []
+
+    def build(self, workdir, steps, env):
+        self.builds.append((workdir, tuple(tuple(s) for s in steps), tuple(env), workdir.exists()))
+        ok = self.kw.get("build_ok", True)
+        return StepOutcome(ok, 0 if ok else 1, "" if ok else "uv: lock mismatch")
 
     def author_run(self, acceptance, reference, command, *, env, timeout=300.0, candidate=()):
         self.calls.append((acceptance, reference, tuple(command), tuple(env)))
@@ -221,6 +227,30 @@ def test_crosscheck_runs_the_reference_with_the_contract_env(world):
     contract = uc.read_contract(repo, _source(repo))
     assert contract.env
     assert sandbox.calls[0][3] == tuple(contract.env)
+
+
+def test_crosscheck_builds_the_exported_reference_before_running_it(world):
+    """The run argv (e.g. ``.venv/bin/python``) only exists after the contract's build steps."""
+    repo, store, _ = world
+    _record(repo, store)
+    sandbox = FakeAuthorSandbox(_line(outcomes={t["node_id"]: "passed" for t in TESTS}))
+    uc.author_crosscheck(repo, sandbox, store, _source(repo))
+    contract = uc.read_contract(repo, _source(repo))
+    assert len(sandbox.builds) == 1
+    workdir, steps, env, existed = sandbox.builds[0]
+    assert existed and workdir == sandbox.calls[0][1]
+    assert steps == tuple(tuple(s) for s in contract.build)
+    assert env == tuple(contract.env)
+
+
+def test_crosscheck_with_a_failed_reference_build_does_not_run_the_suite(world):
+    repo, store, _ = world
+    _record(repo, store)
+    sandbox = FakeAuthorSandbox(_line(), build_ok=False)
+    with pytest.raises(AuthorError) as caught:
+        uc.author_crosscheck(repo, sandbox, store, _source(repo))
+    assert caught.value.kind == "reference_build_failed"
+    assert sandbox.calls == []
 
 
 def test_crosscheck_needs_a_reference_for_the_current_spec(world):
