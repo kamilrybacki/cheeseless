@@ -321,7 +321,7 @@ def author_crosscheck(
         green=green,
         red_criteria=tuple(red) if not green else (),
     )
-    pid = proposal_id_for(repo, source, baseline)
+    pid = proposal_id_for(repo, source, baseline, limits=limits)
     _publish(
         lambda: store.save_crosscheck(
             pid, contract.lineage_id, record, expected_version=state.version
@@ -363,7 +363,7 @@ def freeze_propose(
         state = state.stale()
     baseline = _baseline(repo, baseline_commit)
     proposal = Proposal(
-        proposal_id=proposal_id_for(repo, source, baseline),
+        proposal_id=proposal_id_for(repo, source, baseline, limits=limits),
         lineage_id=contract.lineage_id,
         baseline_commit=ids.git_oid(baseline),
         acceptance_tree=repo.tree_of(source, "acceptance"),

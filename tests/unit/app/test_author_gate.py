@@ -56,6 +56,19 @@ def test_unexpected_failures_are_infra_errors(monkeypatch):
     assert "secret" not in repr(out)
 
 
+def test_infra_errors_log_the_cause_without_the_message(monkeypatch, caplog):
+    def raiser(*a, **k):
+        raise RuntimeError("secret detail")
+
+    monkeypatch.setattr(author_gate, "author_crosscheck", raiser)
+    with caplog.at_level("ERROR", logger=author_gate.__name__):
+        out = author_gate.gate_author_crosscheck(_Repo(), object(), object(), "wt")
+    assert out.code is ErrorCode.INFRA_ERROR
+    assert "author_crosscheck" in caplog.text and "RuntimeError" in caplog.text
+    assert "test_author_gate.py" in caplog.text
+    assert "secret" not in caplog.text
+
+
 def test_spec_done_returns_the_saved_state(monkeypatch):
     saved = object()
     seen = {}
