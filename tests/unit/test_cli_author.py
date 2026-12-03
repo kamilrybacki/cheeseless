@@ -9,6 +9,7 @@ from cheeseless.adapters.inbound.cli import main as cli
 from cheeseless.app.authoring import AuthorError
 from cheeseless.app.freeze import FreezeError
 from cheeseless.domain.authoring import AuthoringState, TaskPhase
+from cheeseless.domain.limits import DEFAULT
 from tests.presence_fakes import Approving
 
 PRESENCE = Approving()
@@ -62,6 +63,7 @@ def test_approve_success_json(monkeypatch, capsys) -> None:
     assert code == 0 and out["approved"] is True and out["task_id"] == "t" * 64
     assert "seed" not in out
     assert seen.pop("presence") is PRESENCE  # the CLI hands the use case its presence port
+    assert seen.pop("limits") == DEFAULT
     assert seen == {"pid": "p1", "actor": "alice", "no_reference": True, "reason": "why"}
 
 
@@ -89,7 +91,7 @@ def _state(phase=TaskPhase.REFERENCE_BLOCKED):
 
 
 def test_reference_failed_and_retry(monkeypatch, capsys) -> None:
-    monkeypatch.setattr(cli, "read_contract", lambda repo, src: object())
+    monkeypatch.setattr(cli, "read_contract", lambda repo, src, **_k: object())
     monkeypatch.setattr(cli, "reference_failed", lambda store, c: _state())
     assert cli.main(["reference", "failed", "--json"], context=_ctx()) == 0
     out = json.loads(capsys.readouterr().out)
@@ -106,7 +108,7 @@ def test_reference_failed_and_retry(monkeypatch, capsys) -> None:
 
 
 def test_reference_record(monkeypatch, capsys, tmp_path) -> None:
-    monkeypatch.setattr(cli, "record_reference", lambda repo, store, wt, src: "f" * 40)
+    monkeypatch.setattr(cli, "record_reference", lambda repo, store, wt, src, **_k: "f" * 40)
     code = cli.main(["reference", "record", "--worktree", str(tmp_path), "--json"], context=_ctx())
     assert code == 0 and json.loads(capsys.readouterr().out) == {"reference_tree": "f" * 40}
 
@@ -127,10 +129,10 @@ def test_reference_without_subcommand(capsys) -> None:
 def test_reference_error_paths_report_refusal_not_a_traceback(
     monkeypatch, capsys, command, error
 ) -> None:
-    def boom(*_args):
+    def boom(*_args, **_kw):
         raise error
 
-    monkeypatch.setattr(cli, "read_contract", lambda repo, src: object())
+    monkeypatch.setattr(cli, "read_contract", lambda repo, src, **_k: object())
     monkeypatch.setattr(cli, "reference_failed", boom)
     monkeypatch.setattr(cli, "start_reference", boom)
     if isinstance(error, FreezeError):
@@ -145,7 +147,7 @@ def test_reference_error_paths_report_refusal_not_a_traceback(
 def test_author_recover_success_and_refusal(monkeypatch, capsys) -> None:
     seen = {}
 
-    def fake(repo, sandbox, author_sandbox, store, pid, *, actor, presence):
+    def fake(repo, sandbox, author_sandbox, store, pid, *, actor, presence, **_k):
         seen.update(pid=pid, actor=actor, presence=presence)
         return "rolled_back"
 
@@ -196,7 +198,7 @@ def test_promote_role_author_routes_to_spec_and_never_to_gate(monkeypatch, capsy
     monkeypatch.setattr(
         cli,
         "promote_author",
-        lambda repo, store, *, worktree: (
+        lambda repo, store, *, worktree, **_k: (
             calls.append(worktree) or SimpleNamespace(ref="refs/heads/spec/l", commit="c")
         ),
     )
@@ -285,7 +287,7 @@ def test_parser_accepts_auto() -> None:
 def test_auto_routes_to_the_host_use_case(monkeypatch, capsys) -> None:
     seen = {}
 
-    def fake(repo, sandbox, author_sandbox, store, pid):
+    def fake(repo, sandbox, author_sandbox, store, pid, **_k):
         seen["pid"] = pid
         return SimpleNamespace(task_id="t" * 64, seed=b"s")
 

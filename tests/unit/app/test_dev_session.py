@@ -92,7 +92,7 @@ class _Repo:
 
 
 def _with(monkeypatch, c) -> _Repo:
-    monkeypatch.setattr(dev_app, "read_contract", lambda repo, commit: repo.c)
+    monkeypatch.setattr(dev_app, "read_contract", lambda repo, commit, **_k: repo.c)
     return _Repo(c)
 
 
