@@ -62,7 +62,8 @@ A command after `--` or a `--reviewer-model` that contradicts the launcher is re
 A launcher table may also carry a launch profile (`egress_policy`, `ro`, `home_seed`, `env`,
 `credential_env`) so any vendor's agent runs unchanged; see `docs/t3-phase-view.md`. The
 optional `initial_prompt = "argv"` and `trust = "claude-json"` keys let a view-only agent start
-without a prompt or trust dialog (ADR 0022). `cheeseless dev-reference-cancel --lineage L`
+without a prompt or trust dialog (ADR 0022), and `permissions = "claude-bypass"` lets it run
+without permission dialogs (ADR 0023). `cheeseless dev-reference-cancel --lineage L`
 cancels a stuck reference attempt.
 
 - The file is refused unless it is a regular file owned by you that group and others cannot

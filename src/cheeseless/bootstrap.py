@@ -906,10 +906,12 @@ class LaunchOptions:
     home_seed: Mapping[str, Path] = field(default_factory=dict)
     extra_env: Mapping[str, str] = field(default_factory=dict)
     credential_env: tuple[str, ...] = ()
-    # Launcher-only (no CLI flag): how a view-only agent gets its first prompt, and which
-    # vendor profile pre-trusts the sandbox cwd. See ``domain.launch_delivery``.
+    # Launcher-only (no CLI flag): how a view-only agent gets its first prompt, which
+    # vendor profile pre-trusts the sandbox cwd, and which one lets it run without
+    # permission dialogs. See ``domain.launch_delivery``.
     initial_prompt: str | None = None
     trust: str | None = None
+    permissions: str | None = None
 
     @property
     def given(self) -> bool:
@@ -921,6 +923,7 @@ class LaunchOptions:
             or self.credential_env
             or self.initial_prompt
             or self.trust
+            or self.permissions
         )
 
     def host_kwargs(self) -> dict[str, Any]:
@@ -938,6 +941,8 @@ class LaunchOptions:
             kwargs["prompt_delivery"] = self.initial_prompt
         if self.trust:
             kwargs["trust_profile"] = self.trust
+        if self.permissions:
+            kwargs["permission_profile"] = self.permissions
         return kwargs
 
 
@@ -1005,6 +1010,7 @@ def launcher_options(
         credential_env=profile.credential_env,
         initial_prompt=profile.initial_prompt,
         trust=profile.trust,
+        permissions=profile.permissions,
     )
     if check_credentials:
         check_launch_credentials(launcher.name, options, source)
@@ -1041,6 +1047,7 @@ def merge_launch_options(profile: LaunchOptions, cli: LaunchOptions) -> LaunchOp
         credential_env=profile.credential_env,
         initial_prompt=profile.initial_prompt,
         trust=profile.trust,
+        permissions=profile.permissions,
     )
 
 
@@ -1412,6 +1419,7 @@ def host_session(
     first_prompt: str | None = None,
     prompt_delivery: str | None = None,
     trust_profile: str | None = None,
+    permission_profile: str | None = None,
 ) -> Iterator[dict[str, Any]]:
     """Run one isolated agent session with authenticated verifier and DLP egress.
 
@@ -1619,6 +1627,7 @@ def host_session(
             trust_profile=trust_profile,
             prompt_delivery=prompt_delivery,
             first_prompt=first_prompt,
+            permission_profile=permission_profile,
         )
         seed_home(home_dir, dev_home_entries(bound, dev=dev))
         seed_home(home_dir, delivery.seeds)  # an operator seed can never replace a dev entry

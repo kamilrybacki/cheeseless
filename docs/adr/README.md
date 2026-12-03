@@ -25,3 +25,4 @@ Only critical, long-lived decisions live here. Everything else goes to
 | [0020](0020-sandbox-toolchain-mounts.md) | Give build and candidate runs an operator-declared toolchain | accepted |
 | [0021](0021-operator-contract-limits.md) | Let the operator set contract text limits and bind them into the contract identity | accepted |
 | [0022](0022-view-only-first-prompt-and-reference-cancel.md) | Start view-only agents with a host-built prompt and let the operator cancel a reference attempt | accepted |
+| [0023](0023-view-only-permission-profile.md) | Let a view-only agent run without permission dialogs, chosen per launcher | accepted |

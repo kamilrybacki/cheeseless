@@ -435,3 +435,16 @@ def test_cli_shell_control_env_is_exit_2(
     rc = bootstrap.main(["dev", "--lineage", "demo", "--env", f"{name}=xtrace", "--", "claude"])
     assert rc == 2
     assert "xtrace" not in capsys.readouterr().err
+
+
+def test_merge_keeps_the_launcher_only_delivery_keys() -> None:
+    profile = bootstrap.LaunchOptions(
+        initial_prompt="argv", trust="claude-json", permissions="claude-bypass"
+    )
+    merged = bootstrap.merge_launch_options(profile, bootstrap.LaunchOptions())
+    assert (merged.initial_prompt, merged.trust, merged.permissions) == (
+        "argv",
+        "claude-json",
+        "claude-bypass",
+    )
+    assert merged.host_kwargs()["permission_profile"] == "claude-bypass"

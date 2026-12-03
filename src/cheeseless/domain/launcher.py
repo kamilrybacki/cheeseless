@@ -39,6 +39,7 @@ class LaunchProfile:
     # pre-trusts the sandbox cwd. Names from ``domain.launch_delivery``; None means off.
     initial_prompt: str | None = None
     trust: str | None = None
+    permissions: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

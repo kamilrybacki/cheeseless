@@ -18,6 +18,7 @@ class LaunchDeliveryError(ValueError):
 
 PROMPT_MODES = frozenset({"argv"})
 TRUST_PROFILES = frozenset({"claude-json"})
+PERMISSION_PROFILES = frozenset({"claude-bypass"})
 
 PROMPT_ARGV_LIMIT = 2000
 STAGED_PROMPT_REL = ".cheeseless/first-prompt.md"
@@ -44,9 +45,9 @@ def first_prompt_delivery(
     )
 
 
-def _object(value: Any, what: str) -> dict[str, Any]:
+def _object(value: Any, what: str, profile: str = "trust profile") -> dict[str, Any]:
     if not isinstance(value, dict):
-        raise LaunchDeliveryError(f"trust profile: {what} must be a JSON object")
+        raise LaunchDeliveryError(f"{profile}: {what} must be a JSON object")
     return value
 
 
@@ -66,4 +67,23 @@ def trusted_claude_json(existing: bytes | None, cwd: str) -> bytes:
         "hasCompletedOnboarding": True,
         "projects": {**projects, cwd: {**entry, "hasTrustDialogAccepted": True}},
     }
+    return json.dumps(merged, indent=2, sort_keys=True).encode()
+
+
+def bypass_claude_settings(existing: bytes | None) -> bytes:
+    """A new ``.claude/settings.json`` that skips the bypass-mode consent dialog.
+
+    Claude Code shows a blocking "Bypass Permissions mode" warning unless the user
+    settings carry ``skipDangerousModePermissionPrompt``; a view-only pane cannot answer
+    it. The input and its other keys are kept.
+    """
+    profile = "permission profile"
+    if existing is None:
+        doc: dict[str, Any] = {}
+    else:
+        try:
+            doc = _object(json.loads(existing), "the home seed settings.json", profile)
+        except (ValueError, UnicodeDecodeError):
+            raise LaunchDeliveryError(f"{profile}: settings.json is not valid JSON") from None
+    merged = {**doc, "skipDangerousModePermissionPrompt": True}
     return json.dumps(merged, indent=2, sort_keys=True).encode()

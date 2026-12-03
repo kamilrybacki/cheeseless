@@ -300,7 +300,7 @@ def test_the_paned_implementer_receives_prompt_and_delivery_kwargs(
     host: FakeHost,
 ) -> None:
     start = _start("implementer")
-    options = _options(initial_prompt="argv", trust="claude-json")
+    options = _options(initial_prompt="argv", trust="claude-json", permissions="claude-bypass")
     args, _ = parse("dev", "--lineage", "demo", "--panes", "--", "x")
     status, _ = bootstrap_dev._run_paned_session(args, start, ["x"], "demo", "m", options)
     assert status == 0
@@ -308,6 +308,7 @@ def test_the_paned_implementer_receives_prompt_and_delivery_kwargs(
     assert "gate_run" in call["first_prompt"]
     assert call["prompt_delivery"] == "argv"
     assert call["trust_profile"] == "claude-json"
+    assert call["permission_profile"] == "claude-bypass"
 
 
 def test_a_launcher_without_the_keys_passes_none_of_them(host: FakeHost) -> None:
@@ -317,6 +318,7 @@ def test_a_launcher_without_the_keys_passes_none_of_them(host: FakeHost) -> None
     assert call["first_prompt"] is None
     assert "prompt_delivery" not in call
     assert "trust_profile" not in call
+    assert "permission_profile" not in call
 
 
 def test_reference_first_prompt_follows_the_launcher_key() -> None:
