@@ -13,7 +13,7 @@ from typing import Any
 
 from cheeseless import __version__
 from cheeseless.adapters.inbound.mapping import agent_view_to_dict, result_to_dict
-from cheeseless.adapters.inbound.uds.client import MCP_GATE_TIMEOUT
+from cheeseless.adapters.inbound.timeouts import MCP_GATE_TIMEOUT
 from cheeseless.app.authoring import (
     AuthorError,
     AuthorStore,

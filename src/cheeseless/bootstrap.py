@@ -33,7 +33,8 @@ from cheeseless.adapters.inbound.cli.main import (
     split_agent_argv,
 )
 from cheeseless.adapters.inbound.mcp.server import build_mcp_server, run_stdio
-from cheeseless.adapters.inbound.uds.client import MCP_GATE_TIMEOUT, UdsVerifierClient
+from cheeseless.adapters.inbound.timeouts import MCP_GATE_TIMEOUT
+from cheeseless.adapters.inbound.uds.client import UdsVerifierClient
 from cheeseless.adapters.inbound.uds.server import SessionConfig, UdsVerifierServer
 from cheeseless.adapters.outbound.config.launchers import TomlLauncherCatalog
 from cheeseless.adapters.outbound.config.limits import LimitsConfigError, load_limits
