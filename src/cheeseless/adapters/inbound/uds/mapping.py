@@ -10,7 +10,6 @@ from cheeseless.domain.disclosure import AgentView
 from cheeseless.domain.dispute import ACK_TEXT, DisputeCode
 from cheeseless.domain.errors import (
     CATALOGUE,
-    TRUNCATION_MARKER,
     ErrorCode,
     ErrorDetails,
     GateError,
@@ -266,32 +265,50 @@ def fit_view(view: AgentView, budget: int = DESCRIPTION_BUDGET_BYTES) -> AgentVi
 
 
 def _fit_response[R: (verifier_pb2.RunResponse, verifier_pb2.StatusResponse)](
-    view: AgentView, build: Callable[[AgentView], R]
+    view: AgentView,
+    build: Callable[[AgentView], R],
+    wire: Callable[[R], bytes],
 ) -> R:
-    """Build a response whose serialized size is within the wire cap.
+    """Build a response whose wire bytes are within the cap.
 
-    The operator may raise the description limit (ADR 0021), so many failures could
-    exceed what the client accepts. The budget is taken from the real serialized size,
-    protobuf overhead included. If even empty, marked descriptions do not fit, that
-    bounded content-free infra_error is returned instead (no new proto field).
+    Responses go out as JSON, where escaping and structure inflate the protobuf size,
+    so every candidate is measured with the real serializer (`wire`). The operator may
+    raise the description limit (ADR 0021); the per-error description share is found by
+    bisection. If even empty, marked descriptions do not fit (or a failure-free result
+    is oversized), a bounded content-free infra_error is returned (no new proto field).
     """
+
+    def fits(resp: R) -> bool:
+        return len(wire(resp)) <= RESPONSE_CAP_BYTES
+
     resp = build(view)
-    if resp.ByteSize() <= RESPONSE_CAP_BYTES:
+    if fits(resp):
         return resp
-    count = _carrying_count(view)
-    if count:
+    if _carrying_count(view):
         floor = build(_truncate_view(view, 0))
-        headroom = RESPONSE_CAP_BYTES - floor.ByteSize()
-        marker = len(TRUNCATION_MARKER.encode())
-        while headroom > 0:
-            candidate = build(_truncate_view(view, marker + headroom // count))
-            if candidate.ByteSize() <= RESPONSE_CAP_BYTES:
-                return candidate
-            headroom //= 2
-        if floor.ByteSize() <= RESPONSE_CAP_BYTES:
-            return floor
-    # Even the minimal response is too big: answer with a bounded, content-free error.
+        if fits(floor):
+            lo, hi = 0, max(_description_bytes(e) for e in _all_errors(view))
+            best = floor
+            while lo < hi:
+                mid = (lo + hi + 1) // 2
+                candidate = build(_truncate_view(view, mid))
+                if fits(candidate):
+                    best, lo = candidate, mid
+                else:
+                    hi = mid - 1
+            return best
     return build(AgentView(gate_error(ErrorCode.INFRA_ERROR), ()))
+
+
+def _all_errors(view: AgentView) -> list[GateError]:
+    errors = list(view.failures)
+    if not isinstance(view.outcome, Result):
+        errors.append(view.outcome)
+    return errors
+
+
+def _description_bytes(error: GateError) -> int:
+    return len(error.reason.encode("utf-8"))
 
 
 def _build_run_response(view: AgentView) -> verifier_pb2.RunResponse:
@@ -319,11 +336,11 @@ def _build_status_response(view: AgentView) -> verifier_pb2.StatusResponse:
 
 
 def agent_view_to_run_response(view: AgentView) -> verifier_pb2.RunResponse:
-    return _fit_response(view, _build_run_response)
+    return _fit_response(view, _build_run_response, serialize_run_response)
 
 
 def agent_view_to_status_response(view: AgentView) -> verifier_pb2.StatusResponse:
-    return _fit_response(view, _build_status_response)
+    return _fit_response(view, _build_status_response, serialize_status_response)
 
 
 def _validate_criterion_failures(view_outcome: object, failures: tuple[GateError, ...]) -> None:

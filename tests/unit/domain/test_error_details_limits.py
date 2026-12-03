@@ -107,6 +107,13 @@ def test_fit_view_shares_the_budget_across_failures() -> None:
     assert all(e.reason.endswith(TRUNCATION_MARKER) for e in fitted.failures)
 
 
+def _wire(builder: str, resp: object) -> int:
+    from cheeseless.adapters.inbound.uds import mapping
+
+    ser = mapping.serialize_run_response if builder == "run" else mapping.serialize_status_response
+    return len(ser(resp))  # type: ignore[arg-type]
+
+
 def _many_failures(n: int, chars: int) -> tuple[AgentView, int]:
     from cheeseless.domain.result import CriterionResult, Result
     from cheeseless.domain.status import Status
@@ -144,7 +151,7 @@ def test_response_fits_the_wire_cap_with_many_multibyte_failures(builder: str) -
         else mapping.agent_view_to_status_response
     )
     resp = fn(view)
-    assert resp.ByteSize() <= mapping.RESPONSE_CAP_BYTES
+    assert _wire(builder, resp) <= mapping.RESPONSE_CAP_BYTES
     assert all(f.reason.endswith(TRUNCATION_MARKER) for f in resp.criterion_failures)
     assert len(resp.criterion_failures) == 500
 
@@ -162,7 +169,7 @@ def test_metadata_alone_over_the_cap_falls_back_to_empty_marked_descriptions(
         else mapping.agent_view_to_status_response
     )
     resp = fn(view)
-    assert resp.ByteSize() <= mapping.RESPONSE_CAP_BYTES
+    assert _wire(builder, resp) <= mapping.RESPONSE_CAP_BYTES
     assert len(resp.criterion_failures) == 2000
     assert all(len(f.reason.encode()) < 1000 for f in resp.criterion_failures)
 
@@ -186,7 +193,7 @@ def test_metadata_that_cannot_fit_yields_a_bounded_infra_error(builder: str) -> 
         else mapping.agent_view_to_status_response
     )
     resp = fn(view)
-    assert resp.ByteSize() <= mapping.RESPONSE_CAP_BYTES
+    assert _wire(builder, resp) <= mapping.RESPONSE_CAP_BYTES
     assert resp.WhichOneof("outcome") == "error"
     assert resp.error.code == error_pb2.ERROR_CODE_INFRA_ERROR
     assert len(resp.criterion_failures) == 0
@@ -204,5 +211,23 @@ def test_oversized_result_without_failures_is_bounded(builder: str) -> None:
         else mapping.agent_view_to_status_response
     )
     resp = fn(view)
-    assert resp.ByteSize() <= mapping.RESPONSE_CAP_BYTES
+    assert _wire(builder, resp) <= mapping.RESPONSE_CAP_BYTES
     assert resp.WhichOneof("outcome") == "error"
+
+
+@pytest.mark.parametrize("builder", ["run", "status"])
+def test_escaped_text_is_budgeted_against_json_wire_bytes(builder: str) -> None:
+    from cheeseless.adapters.inbound.uds import mapping
+
+    view, _ = _many_failures(500, 5000)
+    fn = (
+        mapping.agent_view_to_run_response
+        if builder == "run"
+        else mapping.agent_view_to_status_response
+    )
+    resp = fn(view)
+    wire = _wire(builder, resp)
+    # protobuf size alone would have understated this by roughly 3x
+    assert wire <= mapping.RESPONSE_CAP_BYTES
+    assert wire > mapping.RESPONSE_CAP_BYTES // 2
+    assert all(f.reason.endswith(TRUNCATION_MARKER) for f in resp.criterion_failures)
