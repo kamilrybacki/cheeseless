@@ -15,6 +15,7 @@ from cheeseless.domain.errors import (
     ErrorDetails,
     GateError,
     docs_anchor,
+    gate_error,
     truncate_description,
 )
 from cheeseless.domain.errors import (
@@ -272,23 +273,25 @@ def _fit_response[R: (verifier_pb2.RunResponse, verifier_pb2.StatusResponse)](
     The operator may raise the description limit (ADR 0021), so many failures could
     exceed what the client accepts. The budget is taken from the real serialized size,
     protobuf overhead included. If even empty, marked descriptions do not fit, that
-    bounded form is returned (metadata alone is capped by other contract limits).
+    bounded content-free infra_error is returned instead (no new proto field).
     """
     resp = build(view)
-    count = _carrying_count(view)
-    if resp.ByteSize() <= RESPONSE_CAP_BYTES or not count:
+    if resp.ByteSize() <= RESPONSE_CAP_BYTES:
         return resp
-    floor = build(_truncate_view(view, 0))
-    headroom = RESPONSE_CAP_BYTES - floor.ByteSize()
-    if headroom <= 0:
-        return floor
-    marker = len(TRUNCATION_MARKER.encode())
-    while headroom > 0:
-        candidate = build(_truncate_view(view, marker + headroom // count))
-        if candidate.ByteSize() <= RESPONSE_CAP_BYTES:
-            return candidate
-        headroom //= 2
-    return floor
+    count = _carrying_count(view)
+    if count:
+        floor = build(_truncate_view(view, 0))
+        headroom = RESPONSE_CAP_BYTES - floor.ByteSize()
+        marker = len(TRUNCATION_MARKER.encode())
+        while headroom > 0:
+            candidate = build(_truncate_view(view, marker + headroom // count))
+            if candidate.ByteSize() <= RESPONSE_CAP_BYTES:
+                return candidate
+            headroom //= 2
+        if floor.ByteSize() <= RESPONSE_CAP_BYTES:
+            return floor
+    # Even the minimal response is too big: answer with a bounded, content-free error.
+    return build(AgentView(gate_error(ErrorCode.INFRA_ERROR), ()))
 
 
 def _build_run_response(view: AgentView) -> verifier_pb2.RunResponse:

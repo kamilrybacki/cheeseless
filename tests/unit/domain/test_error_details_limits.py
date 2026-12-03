@@ -3,6 +3,7 @@
 import pytest
 
 from cheeseless.adapters.inbound.mapping import gate_error_to_dict
+from cheeseless.adapters.inbound.proto import error_pb2
 from cheeseless.adapters.inbound.uds.mapping import (
     error_details_from_proto,
     error_details_to_proto,
@@ -161,6 +162,7 @@ def test_metadata_alone_over_the_cap_falls_back_to_empty_marked_descriptions(
         else mapping.agent_view_to_status_response
     )
     resp = fn(view)
+    assert resp.ByteSize() <= mapping.RESPONSE_CAP_BYTES
     assert len(resp.criterion_failures) == 2000
     assert all(len(f.reason.encode()) < 1000 for f in resp.criterion_failures)
 
@@ -171,3 +173,36 @@ def test_small_responses_are_unchanged() -> None:
     view, _ = _many_failures(3, 10)
     resp = mapping.agent_view_to_run_response(view)
     assert not any(f.reason.endswith(TRUNCATION_MARKER) for f in resp.criterion_failures)
+
+
+@pytest.mark.parametrize("builder", ["run", "status"])
+def test_metadata_that_cannot_fit_yields_a_bounded_infra_error(builder: str) -> None:
+    from cheeseless.adapters.inbound.uds import mapping
+
+    view, _ = _many_failures(6000, 100)
+    fn = (
+        mapping.agent_view_to_run_response
+        if builder == "run"
+        else mapping.agent_view_to_status_response
+    )
+    resp = fn(view)
+    assert resp.ByteSize() <= mapping.RESPONSE_CAP_BYTES
+    assert resp.WhichOneof("outcome") == "error"
+    assert resp.error.code == error_pb2.ERROR_CODE_INFRA_ERROR
+    assert len(resp.criterion_failures) == 0
+
+
+@pytest.mark.parametrize("builder", ["run", "status"])
+def test_oversized_result_without_failures_is_bounded(builder: str) -> None:
+    from cheeseless.adapters.inbound.uds import mapping
+
+    view, _ = _many_failures(120000, 1)
+    view = AgentView(view.outcome, ())
+    fn = (
+        mapping.agent_view_to_run_response
+        if builder == "run"
+        else mapping.agent_view_to_status_response
+    )
+    resp = fn(view)
+    assert resp.ByteSize() <= mapping.RESPONSE_CAP_BYTES
+    assert resp.WhichOneof("outcome") == "error"
