@@ -54,6 +54,12 @@ AUTHOR_BROKER_ENV = "CHEESELESS_AUTHOR_BROKER"
 
 
 class AuthorSandbox(Protocol):
+    def build(
+        self, workdir: Path, steps: Sequence[Sequence[str]], env: Sequence[tuple[str, str]]
+    ) -> StepOutcome:
+        """Run the contract build steps on an exported reference before a crosscheck."""
+        ...
+
     def author_run(
         self,
         acceptance: Path,
