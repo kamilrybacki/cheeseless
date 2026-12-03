@@ -268,3 +268,70 @@ def test_no_option_value_reaches_dev_or_dev_events_output(
     seen = capsys.readouterr()
     for value in (SECRET_ENV, SECRET_SEED, str(seed), str(tmp_path)):
         assert value not in seen.out + seen.err
+
+
+# -- first prompt wiring (view-only agents) --------------------------------------
+
+
+def _options(**kw: Any) -> Any:
+    from cheeseless.bootstrap import LaunchOptions  # noqa: PLC0415
+
+    return LaunchOptions(**kw)
+
+
+@pytest.mark.parametrize(
+    ("role", "asked", "expected"),
+    [
+        ("implementer", "argv", True),
+        ("implementer", None, False),
+        ("author", "argv", False),
+    ],
+)
+def test_only_a_paned_implementer_with_a_launcher_key_gets_a_first_prompt(
+    role: str, asked: str | None, expected: bool
+) -> None:
+    got = bootstrap_dev._coder_first_prompt(role, _options(initial_prompt=asked))
+    assert (got is not None) is expected
+    if expected:
+        assert "gate_run" in got
+
+
+def test_the_paned_implementer_receives_prompt_and_delivery_kwargs(
+    host: FakeHost,
+) -> None:
+    start = _start("implementer")
+    options = _options(initial_prompt="argv", trust="claude-json")
+    args, _ = parse("dev", "--lineage", "demo", "--panes", "--", "x")
+    status, _ = bootstrap_dev._run_paned_session(args, start, ["x"], "demo", "m", options)
+    assert status == 0
+    (call,) = host.calls
+    assert "gate_run" in call["first_prompt"]
+    assert call["prompt_delivery"] == "argv"
+    assert call["trust_profile"] == "claude-json"
+
+
+def test_a_launcher_without_the_keys_passes_none_of_them(host: FakeHost) -> None:
+    args, _ = parse("dev", "--lineage", "demo", "--panes", "--", "x")
+    bootstrap_dev._run_paned_session(args, _start("implementer"), ["x"], "demo", "m", _options())
+    (call,) = host.calls
+    assert call["first_prompt"] is None
+    assert "prompt_delivery" not in call
+    assert "trust_profile" not in call
+
+
+def test_reference_first_prompt_follows_the_launcher_key() -> None:
+    from cheeseless import bootstrap_reference as ref  # noqa: PLC0415
+    from cheeseless.domain.contract import Contract  # noqa: PLC0415
+    from cheeseless.domain.task import Criterion  # noqa: PLC0415
+
+    contract = Contract(
+        lineage_id="l",
+        criteria=(Criterion(id="c1", description="d"),),
+        run=("r",),
+        env=(),
+        spec="SPEC-BODY",
+    )
+    assert ref._first_prompt(None, contract) is None
+    assert ref._first_prompt(_options(), contract) is None
+    text = ref._first_prompt(_options(initial_prompt="argv"), contract)
+    assert text is not None and "SPEC-BODY" in text and "reference_done" in text

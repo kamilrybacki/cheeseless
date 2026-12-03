@@ -141,7 +141,10 @@ def reference_ready(store: ReferenceAttemptStore, lineage_id: str, spec_digest: 
                 "the reference is stale: it ran for another spec, run it again"
             )
         raise DevTestsPhaseError("no reference has run for this spec yet")
-    attempt = attempts[-1]
+    # Attempt ids are random, so list order says nothing: a done snapshot beats a cancelled
+    # or failed attempt that happens to sort after it (ADR 0022).
+    done = [a for a in attempts if a.state is ReferenceState.DONE and a.result_tree is not None]
+    attempt = done[-1] if done else attempts[-1]
     if attempt.state is not ReferenceState.DONE:
         raise DevTestsPhaseError(
             f"the reference is {attempt.state.value}: it must be done before the tests close"

@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from cheeseless.adapters.outbound.config.trusted_file import read_trusted
+from cheeseless.domain.launch_delivery import PROMPT_MODES, TRUST_PROFILES
 from cheeseless.domain.launcher import (
     Launcher,
     LauncherError,
@@ -22,7 +23,19 @@ from cheeseless.domain.launcher import (
     check_launcher_name,
 )
 
-_KEYS = frozenset({"command", "model", "egress_policy", "ro", "home_seed", "env", "credential_env"})
+_KEYS = frozenset(
+    {
+        "command",
+        "model",
+        "egress_policy",
+        "ro",
+        "home_seed",
+        "env",
+        "credential_env",
+        "initial_prompt",
+        "trust",
+    }
+)
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
@@ -87,6 +100,15 @@ def _path(name: str, key: str, raw: str) -> str:
     return str(path)
 
 
+def _choice(name: str, entry: dict[str, Any], key: str, allowed: frozenset[str]) -> str | None:
+    value = entry.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, str) or value not in allowed:
+        raise LauncherProfileError(f"launcher {name!r}: {key} must be one of {sorted(allowed)}")
+    return value
+
+
 def _profile(name: str, entry: dict[str, Any]) -> LaunchProfile:
     """The optional launch profile of one entry; errors name the launcher and the key only."""
     policy = entry.get("egress_policy")
@@ -103,6 +125,8 @@ def _profile(name: str, entry: dict[str, Any]) -> LaunchProfile:
     if len(set(credentials)) != len(credentials):
         raise LauncherProfileError(f"launcher {name!r}: credential_env repeats a name")
     return LaunchProfile(
+        initial_prompt=_choice(name, entry, "initial_prompt", PROMPT_MODES),
+        trust=_choice(name, entry, "trust", TRUST_PROFILES),
         egress_policy=_path(name, "egress_policy", policy) if policy else None,
         ro=tuple(_path(name, "ro", p) for p in _strings(name, entry, "ro")),
         home_seed=_strings(name, entry, "home_seed"),

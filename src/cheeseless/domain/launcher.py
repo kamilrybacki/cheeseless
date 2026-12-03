@@ -35,6 +35,10 @@ class LaunchProfile:
     home_seed: tuple[str, ...] = ()
     env: tuple[tuple[str, str], ...] = ()
     credential_env: tuple[str, ...] = ()
+    # How the host hands a view-only agent its first prompt, and which vendor profile
+    # pre-trusts the sandbox cwd. Names from ``domain.launch_delivery``; None means off.
+    initial_prompt: str | None = None
+    trust: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

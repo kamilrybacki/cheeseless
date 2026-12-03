@@ -153,6 +153,8 @@ through the same mechanism. What a launcher needs is declared in its table in
 | `home_seed` | table `REL = "SRC"` | files copied into `$HOME`, as `--home-seed` |
 | `env` | table `KEY = "VALUE"` | plain variables, as `--env` |
 | `credential_env` | list of variable names | host variables passed to the agent as secrets |
+| `initial_prompt` | `"argv"` | the host builds a first prompt for a view-only agent and passes it on the command line (ADR 0022) |
+| `trust` | `"claude-json"` | the host marks the sandbox cwd trusted in the staged `.claude.json` copy (ADR 0022) |
 
 ```toml
 [launchers.claude-code]
@@ -326,3 +328,22 @@ a mutation runner). Its evidence and limits are in the fork's
 preview capture against the mounted tab with a non-T3 positive control, and the thread-scoped
 MCP tools are checked only for their refusal. A run of a real `cheeseless dev --panes` lineage
 through the tab has not been done, so the scripts above stay the documented path until it has.
+
+### View-only first prompt and cwd trust (ADR 0022)
+
+A view-only agent (the `dev-reference` TUI and the coder pane) has nobody to answer a trust
+dialog or type a first message. Two optional launcher keys fix that per vendor; a launcher
+without them behaves as before, and any other value fails validation.
+
+- `trust = "claude-json"` sets `projects[<sandbox cwd>].hasTrustDialogAccepted` and the
+  onboarding keys in the staged `.claude.json`. The operator seed file is never edited.
+- `initial_prompt = "argv"` appends a host-built prompt as the last argument. The reference
+  prompt holds the spec, the criteria and an instruction to call `reference_done`; the coder
+  prompt is the implementer handoff. A prompt over 2000 characters is staged as a file in the
+  sandbox `$HOME` and the argument points at it. Hidden tests and transcripts never appear.
+
+`cheeseless dev-reference-cancel --lineage L [--attempt ID]` moves a `running` or `stopping`
+reference attempt to `cancelled` (exit 0). A terminal or missing attempt exits 1; usage errors
+exit 2. A live `dev-reference` host sees the change within about half a second and stops its
+sandbox; a dead host needs nothing more. A new `dev-reference` for the same spec digest is then
+allowed.

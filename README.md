@@ -60,7 +60,10 @@ string. Select one with `--launcher NAME` on `session`, `dev`, `dev-reference` a
 A command after `--` or a `--reviewer-model` that contradicts the launcher is refused.
 
 A launcher table may also carry a launch profile (`egress_policy`, `ro`, `home_seed`, `env`,
-`credential_env`) so any vendor's agent runs unchanged; see `docs/t3-phase-view.md`.
+`credential_env`) so any vendor's agent runs unchanged; see `docs/t3-phase-view.md`. The
+optional `initial_prompt = "argv"` and `trust = "claude-json"` keys let a view-only agent start
+without a prompt or trust dialog (ADR 0022). `cheeseless dev-reference-cancel --lineage L`
+cancels a stuck reference attempt.
 
 - The file is refused unless it is a regular file owned by you that group and others cannot
   write, in a directory that is likewise yours; it is never read from inside the repository.
