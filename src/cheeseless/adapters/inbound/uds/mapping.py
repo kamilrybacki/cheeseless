@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from cheeseless.adapters.inbound.proto import error_pb2, result_pb2, verifier_pb2
@@ -9,6 +10,7 @@ from cheeseless.domain.disclosure import AgentView
 from cheeseless.domain.dispute import ACK_TEXT, DisputeCode
 from cheeseless.domain.errors import (
     CATALOGUE,
+    TRUNCATION_MARKER,
     ErrorCode,
     ErrorDetails,
     GateError,
@@ -229,27 +231,12 @@ def result_from_proto(msg: result_pb2.Result) -> Result:
     )
 
 
-# The client refuses a response above 1 MiB (uds.client.MAX_RESPONSE_BYTES). The share
-# of it that criterion descriptions may use leaves room for everything else.
+# The client refuses a response above 1 MiB (uds.client.MAX_RESPONSE_BYTES).
 RESPONSE_CAP_BYTES = 1 << 20
 DESCRIPTION_BUDGET_BYTES = RESPONSE_CAP_BYTES - (64 << 10)
-MIN_DESCRIPTION_BYTES = 256
 
 
-def fit_view(view: AgentView, budget: int = DESCRIPTION_BUDGET_BYTES) -> AgentView:
-    """Truncate oversized criterion descriptions so the response fits the wire cap.
-
-    The operator may raise the description limit (ADR 0021), so a verdict with many
-    failures could otherwise exceed what the client accepts. Descriptions that fit are
-    left alone; the rest are cut at a UTF-8 boundary and end with a marker.
-    """
-    errors = list(view.failures)
-    if not isinstance(view.outcome, Result):
-        errors.append(view.outcome)
-    carrying = [e for e in errors if e.code is ErrorCode.CRITERION_FAILED]
-    if not carrying:
-        return view
-    share = max(budget // len(carrying), MIN_DESCRIPTION_BYTES)
+def _truncate_view(view: AgentView, share: int) -> AgentView:
     outcome = view.outcome
     if not isinstance(outcome, Result):
         outcome = truncate_description(outcome, share)
@@ -257,8 +244,54 @@ def fit_view(view: AgentView, budget: int = DESCRIPTION_BUDGET_BYTES) -> AgentVi
     return AgentView(outcome, failures)
 
 
-def agent_view_to_run_response(view: AgentView) -> verifier_pb2.RunResponse:
-    view = fit_view(view)
+def _carrying_count(view: AgentView) -> int:
+    errors = list(view.failures)
+    if not isinstance(view.outcome, Result):
+        errors.append(view.outcome)
+    return sum(1 for e in errors if e.code is ErrorCode.CRITERION_FAILED)
+
+
+def fit_view(view: AgentView, budget: int = DESCRIPTION_BUDGET_BYTES) -> AgentView:
+    """Split a description byte budget evenly across the failures that carry one.
+
+    Descriptions that fit their share are left alone; the rest are cut at a UTF-8
+    boundary and end with a marker. This ignores wire overhead, so the response
+    builders use `_fit_response`, which measures the serialized size.
+    """
+    count = _carrying_count(view)
+    if not count:
+        return view
+    return _truncate_view(view, budget // count)
+
+
+def _fit_response[R: (verifier_pb2.RunResponse, verifier_pb2.StatusResponse)](
+    view: AgentView, build: Callable[[AgentView], R]
+) -> R:
+    """Build a response whose serialized size is within the wire cap.
+
+    The operator may raise the description limit (ADR 0021), so many failures could
+    exceed what the client accepts. The budget is taken from the real serialized size,
+    protobuf overhead included. If even empty, marked descriptions do not fit, that
+    bounded form is returned (metadata alone is capped by other contract limits).
+    """
+    resp = build(view)
+    count = _carrying_count(view)
+    if resp.ByteSize() <= RESPONSE_CAP_BYTES or not count:
+        return resp
+    floor = build(_truncate_view(view, 0))
+    headroom = RESPONSE_CAP_BYTES - floor.ByteSize()
+    if headroom <= 0:
+        return floor
+    marker = len(TRUNCATION_MARKER.encode())
+    while headroom > 0:
+        candidate = build(_truncate_view(view, marker + headroom // count))
+        if candidate.ByteSize() <= RESPONSE_CAP_BYTES:
+            return candidate
+        headroom //= 2
+    return floor
+
+
+def _build_run_response(view: AgentView) -> verifier_pb2.RunResponse:
     resp = verifier_pb2.RunResponse()
     outcome = view.outcome
     if isinstance(outcome, Result):
@@ -270,8 +303,7 @@ def agent_view_to_run_response(view: AgentView) -> verifier_pb2.RunResponse:
     return resp
 
 
-def agent_view_to_status_response(view: AgentView) -> verifier_pb2.StatusResponse:
-    view = fit_view(view)
+def _build_status_response(view: AgentView) -> verifier_pb2.StatusResponse:
     resp = verifier_pb2.StatusResponse()
     outcome = view.outcome
     if isinstance(outcome, Result):
@@ -281,6 +313,14 @@ def agent_view_to_status_response(view: AgentView) -> verifier_pb2.StatusRespons
     for failure in view.failures:
         resp.criterion_failures.append(gate_error_to_proto(failure))
     return resp
+
+
+def agent_view_to_run_response(view: AgentView) -> verifier_pb2.RunResponse:
+    return _fit_response(view, _build_run_response)
+
+
+def agent_view_to_status_response(view: AgentView) -> verifier_pb2.StatusResponse:
+    return _fit_response(view, _build_status_response)
 
 
 def _validate_criterion_failures(view_outcome: object, failures: tuple[GateError, ...]) -> None:

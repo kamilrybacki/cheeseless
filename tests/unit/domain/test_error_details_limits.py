@@ -104,3 +104,70 @@ def test_fit_view_shares_the_budget_across_failures() -> None:
     total = sum(len(e.reason.encode()) for e in (fitted.outcome, *fitted.failures))  # type: ignore[arg-type]
     assert total < (1 << 20)
     assert all(e.reason.endswith(TRUNCATION_MARKER) for e in fitted.failures)
+
+
+def _many_failures(n: int, chars: int) -> tuple[AgentView, int]:
+    from cheeseless.domain.result import CriterionResult, Result
+    from cheeseless.domain.status import Status
+
+    ids = [f"c{i}" for i in range(n)]
+    result = Result(
+        task_id="a" * 64,
+        tree_hash="b" * 40,
+        baseline_digest="c" * 64,
+        profile="p",
+        tool_version="1",
+        status=Status.FAIL,
+        criteria=tuple(CriterionResult(i, Status.FAIL) for i in ids),
+        hmac_tag=b"x" * 32,
+    )
+    failures = tuple(
+        gate_error(
+            ErrorCode.CRITERION_FAILED,
+            details=ErrorDetails(criterion_id=i),
+            public_description="é" * chars,
+        )
+        for i in ids
+    )
+    return AgentView(result, failures), n
+
+
+@pytest.mark.parametrize("builder", ["run", "status"])
+def test_response_fits_the_wire_cap_with_many_multibyte_failures(builder: str) -> None:
+    from cheeseless.adapters.inbound.uds import mapping
+
+    view, _ = _many_failures(500, 5000)
+    fn = (
+        mapping.agent_view_to_run_response
+        if builder == "run"
+        else mapping.agent_view_to_status_response
+    )
+    resp = fn(view)
+    assert resp.ByteSize() <= mapping.RESPONSE_CAP_BYTES
+    assert all(f.reason.endswith(TRUNCATION_MARKER) for f in resp.criterion_failures)
+    assert len(resp.criterion_failures) == 500
+
+
+@pytest.mark.parametrize("builder", ["run", "status"])
+def test_metadata_alone_over_the_cap_falls_back_to_empty_marked_descriptions(
+    builder: str,
+) -> None:
+    from cheeseless.adapters.inbound.uds import mapping
+
+    view, _ = _many_failures(2000, 4000)
+    fn = (
+        mapping.agent_view_to_run_response
+        if builder == "run"
+        else mapping.agent_view_to_status_response
+    )
+    resp = fn(view)
+    assert len(resp.criterion_failures) == 2000
+    assert all(len(f.reason.encode()) < 1000 for f in resp.criterion_failures)
+
+
+def test_small_responses_are_unchanged() -> None:
+    from cheeseless.adapters.inbound.uds import mapping
+
+    view, _ = _many_failures(3, 10)
+    resp = mapping.agent_view_to_run_response(view)
+    assert not any(f.reason.endswith(TRUNCATION_MARKER) for f in resp.criterion_failures)
