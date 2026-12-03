@@ -72,3 +72,29 @@ def test_a_malformed_lineage_is_a_usage_error(
     monkeypatch.chdir(toy_repo)
     argv = ["dev-reference-cancel", "--state-dir", str(tmp_path), "--lineage", "../x"]
     assert run_reference_cancel_command(build_parser().parse_args(argv)) == 2
+
+
+def test_a_stopping_attempt_exits_one_and_is_left_alone(
+    toy_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    monkeypatch.chdir(toy_repo)
+    store = build_context(tmp_path).store
+    store.save_reference_attempt(_attempt(S.STOPPING))
+    assert _run(tmp_path) == 1
+    assert "stopping" in capsys.readouterr().err
+    assert store.reference_attempt("att-1").state is S.STOPPING  # type: ignore[union-attr]
+
+
+def test_the_cli_never_touches_tmux(
+    toy_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A recorded pane id may name an unrelated pane after a tmux restart (ADR 0022)."""
+    import cheeseless.bootstrap_reference as ref  # noqa: PLC0415
+
+    monkeypatch.chdir(toy_repo)
+    monkeypatch.setattr(
+        ref.TmuxPanes, "__init__", lambda *a, **k: (_ for _ in ()).throw(AssertionError("tmux"))
+    )
+    store = build_context(tmp_path).store
+    store.save_reference_attempt(_attempt(S.RUNNING))
+    assert _run(tmp_path) == 0

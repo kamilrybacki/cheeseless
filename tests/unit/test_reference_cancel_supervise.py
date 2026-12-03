@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import threading
-from dataclasses import replace
 from pathlib import Path
 
 from cheeseless import bootstrap_reference as ref
@@ -45,9 +44,7 @@ class Proc:
 
 
 def _cancel_soon(store: FileStore) -> threading.Timer:
-    timer = threading.Timer(
-        0.2, lambda: cancel_reference(store, "toy", "att-1", close_pane=lambda pane: None)
-    )
+    timer = threading.Timer(0.2, lambda: cancel_reference(store, "toy", "att-1"))
     timer.start()
     return timer
 
@@ -97,19 +94,19 @@ def test_a_headless_host_stops_its_sandbox_when_the_record_is_cancelled(
     assert problem == "the attempt was cancelled"
 
 
-def test_a_cancel_landing_in_stopping_beats_the_host_completion(
+def test_a_cancel_before_the_sandbox_exit_keeps_the_cancelled_record(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """reference_done moved the record to stopping, then the operator cancelled it.
+    """The operator cancels a running record, then the sandbox exits on its own.
 
-    The host's sandbox exits; it must keep the cancelled record, publish no snapshot, and
-    not raise (the repo is None, so any snapshot attempt would fail the test).
+    The host keeps the cancelled record, publishes no snapshot and does not raise (the repo
+    is None, so any snapshot attempt would fail the test). A stopping record cannot be
+    cancelled at all, so a cancel never lands between the host's read and its snapshot.
     """
     _terminate_marks(monkeypatch)
     store = FileStore(tmp_path / "state")
-    stopping = replace(_attempt(ReferenceMode.TUI), state=S.STOPPING)
-    attempt = store.save_reference_attempt(stopping)
-    cancel_reference(store, "toy", "att-1", close_pane=lambda pane: None)
+    attempt = store.save_reference_attempt(_attempt(ReferenceMode.TUI))
+    cancel_reference(store, "toy", "att-1")
     proc = Proc()
     proc.terminated = True
     final, tree, _, problem = ref._supervise_tui(

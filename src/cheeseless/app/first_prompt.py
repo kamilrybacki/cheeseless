@@ -13,9 +13,11 @@ from cheeseless.domain.task import Criterion
 
 _REFERENCE_TASK = (
     "You are the reference implementer for a cheeseless dev session. Implement the spec "
-    "below in the working tree (the current directory). When the implementation is "
-    "finished, call the `reference_done` MCP tool. Do not ask questions: nobody can answer."
+    "below in the working tree (the current directory). {finish} "
+    "Do not ask questions: nobody can answer."
 )
+_FINISH_TUI = "When the implementation is finished, call the `reference_done` MCP tool."
+_FINISH_HEADLESS = "When the implementation is finished, exit; this run has no MCP tools."
 _CODER_TASK = (
     "You are the implementer for a cheeseless dev session. Read the public spec and "
     "criteria in acceptance/contract/spec.md and acceptance/contract/criteria.yaml, then "
@@ -32,9 +34,14 @@ def _criterion(criterion: Criterion) -> str:
     return "\n".join(lines)
 
 
-def reference_prompt(contract: Contract) -> str:
-    """The reference's task: the spec snapshot plus the public criteria."""
-    parts = [_REFERENCE_TASK]
+def reference_prompt(contract: Contract, *, headless: bool = False) -> str:
+    """The reference's task: the spec snapshot plus the public criteria.
+
+    A TUI reference ends by calling ``reference_done``; a headless one has no such tool and
+    ends by exiting (exit 0), so the closing instruction depends on the mode.
+    """
+    finish = _FINISH_HEADLESS if headless else _FINISH_TUI
+    parts = [_REFERENCE_TASK.format(finish=finish)]
     if contract.spec:
         parts.append(f"## Spec\n\n{contract.spec.strip()}")
     parts.append("## Criteria\n\n" + "\n".join(_criterion(c) for c in contract.criteria))

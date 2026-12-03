@@ -20,7 +20,11 @@ def _contract() -> Contract:
 
 
 def test_neither_prompt_contains_hidden_material() -> None:
-    for text in (reference_prompt(_contract()), coder_prompt()):
+    for text in (
+        reference_prompt(_contract()),
+        reference_prompt(_contract(), headless=True),
+        coder_prompt(),
+    ):
         for canary in HIDDEN:
             assert canary not in text
         assert "hidden" not in text.lower() or "never" in text.lower()

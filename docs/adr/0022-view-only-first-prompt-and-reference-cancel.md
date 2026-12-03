@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-12-03
-reviewers: []
+reviewers: [gpt-6.1-terra]
 ---
 # 0022. Start view-only agents with a host-built prompt and let the operator cancel a reference attempt
 
@@ -20,14 +20,15 @@ Per-launcher keys in `launchers.toml`, unknown values refused at load time.
 - **`trust = "claude-json"`.** The staged home copy of `.claude.json` gets
   `hasTrustDialogAccepted` for the sandbox cwd plus onboarding keys. The operator seed is
   only read, never written.
-- **`initial_prompt = "argv"`.** The host builds the prompt (reference: spec, criteria, call
-  `reference_done`; coder: implementer handoff) and appends it as the last argument. Over 2000
+- **`initial_prompt = "argv"`.** The host builds the prompt (reference: spec, criteria, then
+  call `reference_done` in a TUI or exit when headless; coder: implementer handoff) and appends it as the last argument. Over 2000
   characters it is staged in `$HOME` and the argument points at it. No hidden tests or transcript.
-- **`dev-reference-cancel --lineage L [--attempt ID]`.** Compare-and-set `running|stopping` to
-  `cancelled` (ADR 0014); terminal or missing records are refused. A stale record with a dead
-  host is cancelled the same way. No pid is stored, so a live host polls its record every 0.5 s
-  and stops its sandbox with its own TERM then KILL; a dead host leaves none, since bwrap runs
-  with `--die-with-parent`.
+- **`dev-reference-cancel --lineage L [--attempt ID]`.** Compare-and-set `running` to
+  `cancelled` (ADR 0014); `stopping`, terminal or missing records are refused, so a cancel
+  cannot beat a host's snapshot. No pid is stored: a live host polls its record every 0.5 s,
+  stops its sandbox (TERM then KILL) and closes its own pane. The CLI never closes a pane, as
+  an id may be reused after a tmux restart. A dead host leaves no sandbox (`--die-with-parent`);
+  its stale record is reaped at the next host start.
 - **`reference_ready`** prefers a `done` attempt, so a cancelled one cannot shadow a later one.
 
 ## Consequences

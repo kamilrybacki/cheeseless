@@ -335,3 +335,6 @@ def test_reference_first_prompt_follows_the_launcher_key() -> None:
     assert ref._first_prompt(_options(), contract) is None
     text = ref._first_prompt(_options(initial_prompt="argv"), contract)
     assert text is not None and "SPEC-BODY" in text and "reference_done" in text
+    headless = ref._first_prompt(_options(initial_prompt="argv"), contract, headless=True)
+    assert headless is not None and "SPEC-BODY" in headless and "reference_done" not in headless
+    assert ref._first_prompt(_options(), contract, headless=True) is None

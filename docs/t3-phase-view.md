@@ -342,8 +342,9 @@ without them behaves as before, and any other value fails validation.
   prompt is the implementer handoff. A prompt over 2000 characters is staged as a file in the
   sandbox `$HOME` and the argument points at it. Hidden tests and transcripts never appear.
 
-`cheeseless dev-reference-cancel --lineage L [--attempt ID]` moves a `running` or `stopping`
-reference attempt to `cancelled` (exit 0). A terminal or missing attempt exits 1; usage errors
-exit 2. A live `dev-reference` host sees the change within about half a second and stops its
-sandbox; a dead host needs nothing more. A new `dev-reference` for the same spec digest is then
+`cheeseless dev-reference-cancel --lineage L [--attempt ID]` moves a `running`
+reference attempt to `cancelled` (exit 0). A `stopping`, terminal or missing attempt exits 1;
+usage errors exit 2. A live `dev-reference` host sees the change within about half a second,
+stops its sandbox and closes its own pane. The command never closes a pane; a dead host's
+record needs nothing more, and a stale `stopping` record is reaped by the next start. A new `dev-reference` for the same spec digest is then
 allowed.

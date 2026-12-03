@@ -48,8 +48,8 @@ def fail_attempt(
 def cancel_attempt(
     store: ReferenceAttemptStore, attempt: ReferenceAttempt
 ) -> ReferenceAttempt | None:
-    """Move ``running`` or ``stopping`` to ``cancelled``; a lost race returns ``None``."""
-    if attempt.state not in (S.RUNNING, S.STOPPING):
+    """Move ``running`` to ``cancelled``; a lost race returns ``None``."""
+    if attempt.state is not S.RUNNING:
         return None
     return _moved(store, attempt.attempt_id, attempt.state, S.CANCELLED, owner=_owner(attempt))
 
@@ -106,9 +106,6 @@ class CancelRefused(ValueError):
     """The operator's cancel names nothing that can be cancelled (ADR 0022)."""
 
 
-_LIVE = (S.RUNNING, S.STOPPING)
-
-
 def _cancel_target(
     store: ReferenceAttemptStore, lineage_id: str, attempt_id: str | None
 ) -> ReferenceAttempt:
@@ -117,7 +114,7 @@ def _cancel_target(
         if found is None or found.lineage_id != lineage_id:
             raise CancelRefused(f"no reference attempt {attempt_id} for lineage {lineage_id}")
         return found
-    live = [a for a in store.reference_attempts(lineage_id) if a.state in _LIVE]
+    live = [a for a in store.reference_attempts(lineage_id) if a.state in (S.RUNNING, S.STOPPING)]
     if not live:
         raise CancelRefused(f"no running reference attempt for lineage {lineage_id}")
     if len(live) > 1:
@@ -129,22 +126,27 @@ def cancel_reference(
     store: ReferenceAttemptStore,
     lineage_id: str,
     attempt_id: str | None,
-    close_pane: Callable[[str], None],
 ) -> ReferenceAttempt:
-    """Move one live attempt of ``lineage_id`` to ``cancelled`` by compare-and-set.
+    """Move one ``running`` attempt of ``lineage_id`` to ``cancelled`` by compare-and-set.
 
-    Only the record changes here: a live host sees ``cancelled`` on its next poll and stops
-    its own sandbox, while a record whose host is dead needs nothing more. A terminal
-    attempt is refused and never rewritten. The recorded pane is closed after the move.
+    Only the record changes: a live host sees ``cancelled`` on its next poll, stops its own
+    sandbox and closes its own pane, while a record whose host is dead needs nothing more.
+    The CLI never closes a pane (a recorded id may name an unrelated pane after a tmux
+    restart). A ``stopping`` attempt is refused: its host owns the snapshot (ADR 0014), and
+    a dead host's ``stopping`` record is reaped by the next ``dev-reference`` start. A terminal
+    attempt is refused and never rewritten.
     """
     attempt = _cancel_target(store, lineage_id, attempt_id)
     for _ in range(3):  # a live host may move running -> stopping between read and write
-        if attempt.state not in _LIVE:
+        if attempt.state is S.STOPPING:
+            raise CancelRefused(
+                f"attempt {attempt.attempt_id} is stopping: its host is saving the result; "
+                "wait, or start a new dev-reference, which reaps a dead host's record"
+            )
+        if attempt.state is not S.RUNNING:
             raise CancelRefused(f"attempt {attempt.attempt_id} is already {attempt.state.value}")
         cancelled = cancel_attempt(store, attempt)
         if cancelled is not None:
-            if cancelled.pane_id is not None:
-                close_pane(cancelled.pane_id)
             return cancelled
         reread = store.reference_attempt(attempt.attempt_id)
         if reread is None:

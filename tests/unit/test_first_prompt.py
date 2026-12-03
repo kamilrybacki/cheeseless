@@ -37,6 +37,14 @@ def test_reference_prompt_has_spec_criteria_and_done_instruction() -> None:
     assert "working tree" in text
 
 
+def test_headless_reference_prompt_says_exit_and_never_names_the_missing_tool() -> None:
+    text = reference_prompt(_contract(), headless=True)
+    assert SPEC in text and "add-two" in text
+    assert "reference_done" not in text
+    assert "exit" in text
+    assert reference_prompt(_contract(), headless=False) == reference_prompt(_contract())
+
+
 def test_reference_prompt_never_carries_run_env_or_tests() -> None:
     text = reference_prompt(_contract())
     for forbidden in (RUN_CANARY, "SECRET-ENV-CANARY", "acceptance/tests", "pytest", "transcript"):

@@ -79,9 +79,13 @@ class ReferenceRun:
         return self.state is S.DONE
 
 
-def _first_prompt(options: LaunchOptions | None, contract: Contract) -> str | None:
+def _first_prompt(
+    options: LaunchOptions | None, contract: Contract, *, headless: bool = False
+) -> str | None:
     """A first prompt only for a launcher that asked for one; otherwise nothing changes."""
-    return reference_prompt(contract) if options is not None and options.initial_prompt else None
+    if options is None or not options.initial_prompt:
+        return None
+    return reference_prompt(contract, headless=headless)
 
 
 def _close_pane(panes: TmuxPanes, pane_id: str) -> None:
@@ -304,7 +308,7 @@ def run_reference_attempt(
             pane_lineage=lineage_id if mode is ReferenceMode.TUI else None,
             log_file=log_file,
             agent_model=agent_model,
-            first_prompt=_first_prompt(options, contract),
+            first_prompt=_first_prompt(options, contract, headless=mode is ReferenceMode.HEADLESS),
             **(options or LaunchOptions()).host_kwargs(),
         ) as info:
             attempt_record = info["reference_attempt"]
@@ -420,13 +424,7 @@ def run_reference_cancel_command(args: argparse.Namespace) -> int:
         if args.attempt is not None:
             ids.attempt_id(args.attempt)
         store = build_context(getattr(args, "state_dir", None)).store
-        panes = TmuxPanes()
-        cancelled = cancel_reference(
-            store,  # type: ignore[arg-type]
-            lineage,
-            args.attempt,
-            lambda pane: _close_pane(panes, pane),
-        )
+        cancelled = cancel_reference(store, lineage, args.attempt)  # type: ignore[arg-type]
     except CancelRefused as exc:
         print(f"dev-reference-cancel: {exc}", file=sys.stderr)
         return 1
