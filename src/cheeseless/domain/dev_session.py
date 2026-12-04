@@ -50,11 +50,13 @@ class DevState:
     implementer_session: str | None = None
     holdout_failures: int = 0
     version: int = 0
+    retired_proposal: str | None = None  # a freeze sent back to the author; never re-adopted
 
     def __post_init__(self) -> None:
         ids.lineage_id(self.lineage_id)
         _optional(lambda v: ids.sha256_hex(v, "spec digest"), self.spec_digest)
         _optional(lambda v: ids.sha256_hex(v, "proposal id"), self.proposal_id)
+        _optional(lambda v: ids.sha256_hex(v, "retired proposal id"), self.retired_proposal)
         _optional(ids.session_id, self.author_session)
         _optional(ids.session_id, self.implementer_session)
         if not 0 <= self.holdout_failures <= MAX_HOLDOUT_FAILURES:
@@ -172,6 +174,7 @@ class DevState:
             self,
             phase=DevPhase.TESTS,
             proposal_id=None,
+            retired_proposal=self.proposal_id,
             implementer_session=None,
             holdout_failures=0,
         )

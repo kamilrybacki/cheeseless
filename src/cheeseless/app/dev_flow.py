@@ -13,13 +13,16 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Protocol
 
+from cheeseless.domain.authoring import AuthoringState, Proposal
 from cheeseless.domain.dev_session import DevPhase, DevSessionError, DevState, resume_target
 from cheeseless.domain.reference_attempt import ReferenceState
 from cheeseless.domain.result import Result
 from cheeseless.domain.status import Status
 from cheeseless.ports.dev_session import DevSessionStore
 from cheeseless.ports.reference_attempt import ReferenceAttemptStore
+from cheeseless.ports.store import StoreError
 
 CREDENTIAL_VAR = "CLAUDE_CODE_OAUTH_TOKEN"
 CREDENTIAL_HINT = "claude setup-token"
@@ -116,6 +119,62 @@ def start_phase(store: DevSessionStore, lineage_id: str) -> PhaseStart:
         # digest yet, and the implement phase must not see the reference at all.
         reference=state.phase is DevPhase.TESTS,
     )
+
+
+class FreezeRecords(DevSessionStore, Protocol):
+    """The trusted records ``adopt_freeze`` reads: dev, authoring and the active task."""
+
+    def active_task_id(self) -> str | None: ...
+
+    def has_task(self, task_id: str) -> bool: ...
+
+    def load_proposal(self, proposal_id: str) -> Proposal | None: ...
+
+    def authoring_state(self, lineage_id: str, spec_digest: str) -> AuthoringState: ...
+
+
+def adopt_freeze(store: FreezeRecords, lineage_id: str) -> DevState:
+    """Move a tests-phase dev session to implement once its freeze was approved.
+
+    The freeze is approved on the authoring side (``freeze --approve``, ADR 0009), which
+    never touches the dev session; without this the dev loop could not leave the tests
+    phase. Adoption needs every trusted record to agree: the authoring lifecycle of
+    ``lineage_id`` is frozen for the dev spec digest, and the active task is the published
+    proposal of this lineage and spec. Anything else returns the stored state unchanged,
+    so calling it on every start is safe. A freeze that a re-freeze or an upheld dispute
+    sent back to the author is retired and never adopted again.
+    """
+    state = store.dev_state(lineage_id)
+    if state is None:
+        raise DevFlowError(f"no dev session is open for {lineage_id}")
+    if state.phase is not DevPhase.TESTS or state.spec_digest is None:
+        return state
+    try:
+        task_id = _approved_task(store, lineage_id, state.spec_digest)
+    except StoreError as exc:
+        raise DevFlowError(f"could not read the freeze records: {exc}") from exc
+    if task_id is None or task_id == state.retired_proposal:
+        return state
+    try:
+        adopted = state.proposed(task_id).frozen(task_id)
+    except DevSessionError as exc:
+        raise DevFlowError(str(exc)) from exc
+    return store.save_dev_state(adopted)
+
+
+def _approved_task(store: FreezeRecords, lineage_id: str, spec_digest: str) -> str | None:
+    """The active task, if it is this lineage's proposal for ``spec_digest`` and frozen."""
+    task_id = store.active_task_id()
+    if task_id is None or not store.has_task(task_id):
+        return None
+    proposal = store.load_proposal(task_id)
+    if proposal is None or proposal.lineage_id != lineage_id:
+        return None
+    if proposal.spec_digest != spec_digest:
+        return None
+    if not store.authoring_state(lineage_id, spec_digest).closed:
+        return None
+    return task_id
 
 
 def reference_ready(store: ReferenceAttemptStore, lineage_id: str, spec_digest: str) -> bool:
