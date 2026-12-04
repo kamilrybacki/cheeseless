@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
 from mitmproxy import http
@@ -32,7 +33,7 @@ from cheeseless.domain.dlp import (
 )
 from cheeseless.domain.egress_policy import Decision, EgressPolicy, normalize_host
 from cheeseless.domain.errors import CATALOGUE, ErrorCode, ErrorDetails, docs_anchor
-from cheeseless.domain.hit_location import OTHER
+from cheeseless.domain.hit_location import OTHER, RAW
 from cheeseless.domain.request_scan import RequestScan, scan_request
 from cheeseless.domain.sse_gate import SseGate
 
@@ -164,12 +165,12 @@ class EgressAddon:
                 raw = self._scanner.with_echo(self._echo | tolerated)
             inspection = inspect_archive(body, raw)
             if not inspection.clean:
-                self._block(
-                    flow,
-                    host,
-                    inspection.hit or ScanHit("archive", "archive-unsafe"),
-                    DIRECTION_REQUEST,
+                hit = (
+                    replace(inspection.hit, location=RAW)
+                    if inspection.hit is not None
+                    else ScanHit("archive", "archive-unsafe")
                 )
+                self._block(flow, host, hit, DIRECTION_REQUEST)
                 return
         for warning in decoded.warnings:
             self._on_warning(

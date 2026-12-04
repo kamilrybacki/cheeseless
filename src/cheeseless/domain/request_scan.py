@@ -27,8 +27,9 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from cheeseless.domain.block_spans import Span, block_spans
 from cheeseless.domain.dlp import DlpScanner, ScanHit
-from cheeseless.domain.hit_location import OTHER, request_location
+from cheeseless.domain.hit_location import KEY, request_location, top_location
 from cheeseless.domain.sse_gate import iter_leaves
 
 TOOL_RESULT = "tool_result"
@@ -52,19 +53,36 @@ class RequestScan:
     tolerated: frozenset[int] = field(default=frozenset())
 
 
-def _scan_tool_result(
-    scanner: DlpScanner, texts: list[str], location: str
-) -> tuple[ScanHit | None, frozenset[int]]:
-    """(blocking hit, tolerated k-grams) for one tool_result block's string leaves."""
-    found: set[int] = set()
+def _wire_forms(texts: list[str], own: bytes) -> Iterator[bytes]:
+    """Each leaf as decoded text, then the block's own raw bytes.
+
+    The raw-byte pass sees a tool result as escaped JSON, where a real newline is the
+    two bytes ``\\n``. Those bytes, with the quotes and keys around them, can equal a
+    string literal in a hidden test source, so correct program output can match there
+    and nowhere in the decoded text. ``own`` is the block object exactly as it sits in
+    the body (see :mod:`cheeseless.domain.block_spans`), so every raw window lying
+    inside the block is counted under the same threshold and lands in ``tolerated``.
+    Bytes of any other block are never part of it: tolerance cannot be aimed at a
+    leak elsewhere in the request. Windows straddling the block edge stay strict.
+    """
     for text in texts:
-        data = text.encode("utf-8", "surrogatepass")
+        yield text.encode("utf-8", "surrogatepass")
+    if own:
+        yield own
+
+
+def _scan_tool_result(
+    scanner: DlpScanner, texts: list[str], location: str, own: bytes
+) -> tuple[ScanHit | None, frozenset[int]]:
+    """(blocking hit, tolerated k-grams) for one tool_result block."""
+    found: set[int] = set()
+    for data in _wire_forms(texts, own):
         literal = scanner.scan_literals(data)
         if literal is not None:
             return replace(literal, location=location), frozenset()
         found |= scanner.novel_kgrams(data)
-    if len(found) >= TOOL_RESULT_KGRAM_THRESHOLD:
-        return ScanHit("kgram", f"{min(found):016x}", location=location), frozenset()
+        if len(found) >= TOOL_RESULT_KGRAM_THRESHOLD:
+            return ScanHit("kgram", f"{min(found):016x}", location=location), frozenset()
     return None, frozenset(found)
 
 
@@ -74,11 +92,17 @@ def _scan_text(scanner: DlpScanner, text: str, location: str) -> ScanHit | None:
 
 
 def _scan_blocks(
-    scanner: DlpScanner, message: int, role: object, content: list[Any], tolerant: bool
+    scanner: DlpScanner,
+    message: int,
+    role: object,
+    content: list[Any],
+    tolerant: bool,
+    raw: bytes,
+    spans: dict[tuple[int, int], Span],
 ) -> RequestScan:
     warnings: list[ScanHit] = []
     tolerated: set[int] = set()
-    for item in content:
+    for position, item in enumerate(content):
         if not isinstance(item, dict):
             continue
         block = item.get("type")
@@ -86,7 +110,8 @@ def _scan_blocks(
         location = request_location(message, role, block)
         leaves = [text for _location, text in iter_leaves(body, "block")]
         if tolerant and role == "user" and block == TOOL_RESULT:
-            hit, found = _scan_tool_result(scanner, leaves, location)
+            start, end = spans.get((message, position), (0, 0))
+            hit, found = _scan_tool_result(scanner, leaves, location, raw[start:end])
             if hit is not None:
                 return RequestScan(hit, tuple(warnings), frozenset(tolerated))
             if found:
@@ -101,7 +126,14 @@ def _scan_blocks(
     return RequestScan(None, tuple(warnings), frozenset(tolerated))
 
 
-def _scan_message(scanner: DlpScanner, index: int, message: object, tolerant: bool) -> RequestScan:
+def _scan_message(
+    scanner: DlpScanner,
+    index: int,
+    message: object,
+    tolerant: bool,
+    body: bytes,
+    spans: dict[tuple[int, int], Span],
+) -> RequestScan:
     if not isinstance(message, dict):
         return RequestScan()
     role = message.get("role")
@@ -109,7 +141,7 @@ def _scan_message(scanner: DlpScanner, index: int, message: object, tolerant: bo
     if isinstance(content, str):
         return RequestScan(_scan_text(scanner, content, request_location(index, role, "text")))
     if isinstance(content, list):
-        return _scan_blocks(scanner, index, role, content, tolerant)
+        return _scan_blocks(scanner, index, role, content, tolerant, body, spans)
     return RequestScan()
 
 
@@ -127,8 +159,9 @@ def _iter_keys(value: Any) -> Iterator[str]:
 def scan_request(body: bytes, scanner: DlpScanner) -> RequestScan:
     """The first blocking hit in the decoded body, with the warnings seen before it.
 
-    Non-JSON bodies and clean bodies yield an empty result. Other top-level keys are
-    scanned strictly with the ``other`` location. The raw-byte scan remains the
+    Non-JSON bodies and clean bodies yield an empty result. Object keys are scanned
+    strictly with the ``key`` location and other top-level fields strictly with
+    ``top=<field>`` (``other`` for an unlisted field). The raw-byte scan remains the
     caller's job.
     """
     duplicates = False
@@ -147,15 +180,16 @@ def scan_request(body: bytes, scanner: DlpScanner) -> RequestScan:
         return RequestScan()
     tolerant = not duplicates
     for key in _iter_keys(document):
-        hit = _scan_text(scanner, key, OTHER)
+        hit = _scan_text(scanner, key, KEY)
         if hit is not None:
             return RequestScan(hit)
     warnings: list[ScanHit] = []
     tolerated: set[int] = set()
     messages = document.get("messages")
     if isinstance(messages, list):
+        spans = block_spans(body) if tolerant else {}
         for index, message in enumerate(messages):
-            result = _scan_message(scanner, index, message, tolerant)
+            result = _scan_message(scanner, index, message, tolerant, body, spans)
             warnings.extend(result.warnings)
             tolerated |= result.tolerated
             if result.hit is not None:
@@ -164,7 +198,7 @@ def scan_request(body: bytes, scanner: DlpScanner) -> RequestScan:
         if key == "messages":
             continue
         for _location, text in iter_leaves(value, key):
-            hit = _scan_text(scanner, text, OTHER)
+            hit = _scan_text(scanner, text, top_location(key))
             if hit is not None:
                 return RequestScan(hit, tuple(warnings), frozenset(tolerated))
     return RequestScan(None, tuple(warnings), frozenset(tolerated))

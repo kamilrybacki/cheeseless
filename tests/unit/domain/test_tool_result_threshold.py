@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 
-from cheeseless.domain.dlp import KGRAM_SIZE, DlpScanner, build_fingerprints
+from cheeseless.domain.dlp import KGRAM_SIZE, DlpScanner, build_fingerprints, inspect_archive
 from cheeseless.domain.request_scan import (
     TOOL_RESULT_KGRAM_THRESHOLD,
     scan_request,
@@ -172,3 +172,97 @@ def test_tolerated_hashes_accumulate_across_blocks() -> None:
     assert result.hit is None
     assert len(result.warnings) == 2
     assert len(result.tolerated) == 4
+
+
+# A hidden test source holding an escaped multi-line literal (SYNTHETIC).
+ESCAPED_SOURCE = b'expected = "alpha-row\\nbravo-row\\ncharlie-row\\n"\n'
+CORRECT_OUTPUT = "alpha-row\nbravo-row\ncharlie-row\n"
+
+
+def _raw_pass(body: bytes, scanner: DlpScanner) -> bool:
+    """True when the raw-byte pass, skipping what the decoded pass tolerated, is clean."""
+    tolerated = scan_request(body, scanner).tolerated
+    return inspect_archive(body, scanner.with_echo(tolerated)).clean
+
+
+def test_correct_program_output_in_a_tool_result_survives_the_raw_pass() -> None:
+    scanner = _scanner(ESCAPED_SOURCE)
+    for body in (
+        _tool_result(CORRECT_OUTPUT),
+        json.dumps(
+            {
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "tool_result", "tool_use_id": "t1", "content": CORRECT_OUTPUT}
+                        ],
+                    }
+                ]
+            },
+            separators=(",", ":"),
+        ).encode(),
+    ):
+        assert scan_request(body, scanner).hit is None
+        assert _raw_pass(body, scanner)
+
+
+def test_the_same_output_outside_a_tool_result_still_blocks_on_the_raw_pass() -> None:
+    scanner = _scanner(ESCAPED_SOURCE)
+    body = _body({"type": "text", "text": CORRECT_OUTPUT}, role="assistant")
+    assert scan_request(body, scanner).hit is None
+    assert not _raw_pass(body, scanner)
+
+
+def test_a_leak_visible_only_in_escaped_form_still_blocks() -> None:
+    lines = [f"row-{index:03d}-{'q' * 8}" for index in range(40)]
+    hidden = ("expected = " + json.dumps("\n".join(lines)) + "\n").encode()
+    scanner = _scanner(hidden)
+    result = scan_request(_tool_result("\n".join(lines)), scanner)
+    assert result.hit is not None
+    assert result.hit.location == "message=0 role=user block=tool_result"
+
+
+def test_keys_and_top_level_fields_carry_their_own_location() -> None:
+    scanner = _scanner(WINDOW)
+    keyed = json.dumps({"messages": [], "metadata": {WINDOW.decode(): 1}}).encode()
+    key_hit = scan_request(keyed, scanner).hit
+    assert key_hit is not None and key_hit.location == "key"
+    system = json.dumps({"messages": [], "system": WINDOW.decode()}).encode()
+    top_hit = scan_request(system, scanner).hit
+    assert top_hit is not None and top_hit.location == "top=system"
+    odd = json.dumps({"messages": [], "zz_unlisted": WINDOW.decode()}).encode()
+    odd_hit = scan_request(odd, scanner).hit
+    assert odd_hit is not None and odd_hit.location == "other"
+
+
+ARRAY_SOURCE = b'ROWS = ["alpha","beta","gamma","delta","epsilon"]'
+
+
+def _array_leak_then(results: list[str]) -> bytes:
+    """A hidden array literal in an assistant tool_use, then short tool results."""
+    leak = {
+        "type": "tool_use",
+        "id": "u1",
+        "name": "w",
+        "input": {"x": json.loads(ARRAY_SOURCE[7:])},
+    }
+    blocks = [{"type": "tool_result", "tool_use_id": "u1", "content": text} for text in results]
+    messages = [{"role": "assistant", "content": [leak]}, {"role": "user", "content": blocks}]
+    return json.dumps({"messages": messages}, separators=(",", ":")).encode()
+
+
+def test_a_short_tool_result_cannot_tolerate_a_leak_in_another_block() -> None:
+    scanner = _scanner(ARRAY_SOURCE)
+    for results in ([], ["alpha"], [""], ['"'], ["gamma"], ["gamma", "delta"]):
+        body = _array_leak_then(results)
+        assert not _raw_pass(body, scanner), results
+
+
+def test_a_non_object_block_does_not_shift_the_tolerated_span() -> None:
+    scanner = _scanner(ARRAY_SOURCE)
+    body = _array_leak_then(["gamma"]).replace(
+        b'"content":[{"type":"tool_result"', b'"content":[1,{"type":"tool_result"'
+    )
+    assert json.loads(body)["messages"][1]["content"][0] == 1
+    assert not _raw_pass(body, scanner)
