@@ -38,6 +38,7 @@ ADR 0020 mounted the toolchain only into the build and candidate runs.
 - `ci_judge` is unchanged: it yields a verdict, not an agent-facing error.
 - An `overlay` mount gives the implementer a tmpfs-backed write layer over the cache. Writes
   never reach the host and are discarded with the sandbox, but they use memory without a
-  per-mount cap. The session's existing memory limits bound it. A dedicated cap is future work.
+  cap: the agent session has no memory limit of its own today. Capping it (cgroup or rlimit) is
+  future work.
 - `host_session` reads the toolchain with `getattr(ctx.sandbox, "toolchain", None)`. A sandbox
   without the property yields no toolchain, which fails closed: the agent gets less, never more.
