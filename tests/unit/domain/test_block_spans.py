@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 
-from cheeseless.domain.block_spans import block_spans
+from cheeseless.domain.block_spans import STRING_CONTENT, block_spans
 
 
 def _blocks(body: bytes) -> dict[tuple[int, int], bytes]:
@@ -26,9 +26,21 @@ def test_each_block_maps_to_its_own_object_bytes() -> None:
     for separators in ((",", ":"), (", ", ": ")):
         body = json.dumps(document, separators=separators, indent=None).encode()
         found = _blocks(body)
-        assert set(found) == {(1, 0), (1, 1), (2, 0)}
+        assert set(found) == {(0, STRING_CONTENT), (1, 0), (1, 1), (2, 0)}
         for (message, block), raw in found.items():
+            if block == STRING_CONTENT:
+                continue
             assert json.loads(raw) == document["messages"][message]["content"][block]  # type: ignore[index]
+
+
+def test_string_content_maps_to_its_whole_member() -> None:
+    for separators in ((",", ":"), (", ", ": ")):
+        body = json.dumps(
+            {"messages": [{"role": "system", "content": 'a\n"b"'}]}, separators=separators
+        ).encode()
+        raw = _blocks(body)[(0, STRING_CONTENT)]
+        assert raw.startswith(b'"content"') and raw.endswith(b'"')
+        assert json.loads(b"{" + raw + b"}") == {"content": 'a\n"b"'}
 
 
 def test_whitespace_and_non_ascii_strings_keep_byte_offsets() -> None:
@@ -51,6 +63,6 @@ def test_unexpected_input_yields_no_spans() -> None:
         assert block_spans(body) == {}, body
 
 
-def test_messages_without_block_arrays_are_skipped() -> None:
-    body = b'{"messages": [1, {"content": "s"}, {"content": [{"a": 1}]}]}'
-    assert set(block_spans(body)) == {(2, 0)}
+def test_messages_without_block_arrays_or_string_content_are_skipped() -> None:
+    body = b'{"messages": [1, {"content": "s"}, {"content": [{"a": 1}]}, {"content": 2}, {}]}'
+    assert set(block_spans(body)) == {(1, STRING_CONTENT), (2, 0)}
