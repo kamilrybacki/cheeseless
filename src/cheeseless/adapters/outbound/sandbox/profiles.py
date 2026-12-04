@@ -8,7 +8,9 @@ read-only system directories and the paths a profile names are visible.
   random path; writes land in a per-launch upper directory and are thrown away.
 * ``build``: the workdir is bound writable at a random path; no network.
 * ``build`` and ``candidate`` may also carry an operator-configured toolchain (ADR 0020):
-  extra mounts below ``/opt/toolchain`` and env/PATH additions. ``author`` and ``agent`` never do.
+  extra mounts below ``/opt/toolchain`` and env/PATH additions. ``author`` never does.
+* ``agent`` gets one only when the host passes it, which it does for the implementer alone
+  (ADR 0024); the reference and the reviewer never do.
 * ``author``: the unapproved acceptance tree and the reference snapshot, both read-only;
   nothing is writable and there is no trusted store (ADR 0009).
 * ``agent``: the projection, the verifier and egress sockets and an ephemeral HOME.
@@ -300,8 +302,14 @@ def agent(
     pinned_read_only: Sequence[tuple[int, str]] = (),
     seccomp_fd: int | None = None,
     info_fd: int | None = None,
+    toolchain: Toolchain | None = None,
 ) -> list[str]:
-    """The coding agent: it sees the projection and talks only through the sockets."""
+    """The coding agent: it sees the projection and talks only through the sockets.
+
+    ``toolchain`` (ADR 0024) adds the operator's read-only tool mounts below ``/opt/toolchain``
+    and its PATH entries, so the agent can run the public contract tests. They are the same
+    mounts the build and candidate runs get; no acceptance path is among them.
+    """
     acceptance_dir = projection / "acceptance"
     args = [bwrap, *_NAMESPACES, *_system(), *_try_binds((*ETC_ALLOW, *AGENT_ETC_ALLOW))]
     args += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", SANDBOX_TMP]
@@ -322,6 +330,7 @@ def agent(
         args += ["--tmpfs", str(acceptance_dir)]
     elif acceptance_mode != "rw":
         raise ValueError(f"unknown acceptance mode: {acceptance_mode!r}")
+    args += _toolchain_mounts(toolchain)
     for path in read_only:
         args += ["--ro-bind", str(path), str(path)]
     for fd, destination in pinned_read_only:
@@ -331,7 +340,16 @@ def agent(
     if seccomp_fd is not None:
         args += ["--seccomp", str(seccomp_fd)]
     args += ["--chdir", str(projection)]
-    agent_env = {**BASE_ENV, **dict(env), "TMPDIR": SANDBOX_TMP, "HOME": str(home)}
+    # The session's own env wins over the toolchain's; the toolchain only adds to PATH.
+    agent_env = {
+        **BASE_ENV,
+        **(dict(toolchain.env) if toolchain else {}),
+        **dict(env),
+        "TMPDIR": SANDBOX_TMP,
+        "HOME": str(home),
+    }
+    if toolchain is not None:
+        agent_env["PATH"] = ":".join((*toolchain.path, agent_env["PATH"]))
     for key, value in agent_env.items():
         args += ["--setenv", key, value]
     return [*args, *_command(command)]

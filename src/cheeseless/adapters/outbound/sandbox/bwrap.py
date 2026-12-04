@@ -144,8 +144,9 @@ class BwrapSandbox:
     ) -> None:
         self._bwrap = bwrap
         self._protected = tuple(protected)
-        # Only the build and candidate profiles get it (ADR 0020); the author runner and the
-        # agent never do. Checked here so a bad mount fails before any sandbox starts.
+        # The build and candidate profiles get it (ADR 0020), and the implementer agent (ADR 0024);
+        # the author runner, the reference and the reviewer never do. Checked here so a bad
+        # mount fails before any sandbox starts.
         if toolchain is not None:
             try:
                 check_host(toolchain, self._protected)
@@ -153,6 +154,11 @@ class BwrapSandbox:
                 raise SandboxError(str(exc)) from exc
         self._toolchain = toolchain
         self._build_timeout = build_timeout
+
+    @property
+    def toolchain(self) -> Toolchain | None:
+        """The operator toolchain, so the host can offer the same mounts to an implementer."""
+        return self._toolchain
 
     def _check(self) -> str:
         if not os.path.isabs(self._bwrap) or not os.access(self._bwrap, os.X_OK):

@@ -1329,6 +1329,7 @@ def _session_argv(
     command: Sequence[str],
     seccomp_fd: int | None,
     info_fd: int,
+    toolchain: Toolchain | None = None,
 ) -> list[str]:
     """Choose the argv for one session. The role decides which guarantees apply.
 
@@ -1364,6 +1365,8 @@ def _session_argv(
         command=command,
         seccomp_fd=seccomp_fd,
         info_fd=info_fd,
+        # ADR 0024: only the implementer, which must run the public tests, gets the mounts.
+        toolchain=toolchain if bound is SessionRole.IMPLEMENTER else None,
     )
 
 
@@ -1887,6 +1890,7 @@ def host_session(
                 command=launch_command,
                 seccomp_fd=seccomp_fd,
                 info_fd=info_fd,
+                toolchain=getattr(ctx.sandbox, "toolchain", None),
             )
 
         mount_fds = (*(mount.fd for mount in extras.read_only), *(fd for fd, _ in contract_pins))
