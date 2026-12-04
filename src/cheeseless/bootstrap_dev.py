@@ -30,7 +30,9 @@ from typing import Any, cast
 from cheeseless.app.dev_flow import (
     CREDENTIAL_VAR,
     DevFlowError,
+    FreezeRecords,
     PhaseStart,
+    adopt_freeze,
     reference_ready,
     require_clean_tree,
     require_token,
@@ -90,6 +92,9 @@ def _preflight(
         raise DevFlowError("no agent command: put it after --, e.g. `cheeseless dev -- claude`")
     store = cast(DevSessionStore, ctx.store)
     state, _target = open_session(store, lineage, resume=bool(args.resume))
+    # A freeze approved through `freeze --approve` is recorded on the authoring side only;
+    # adopt it here so a resumed lineage leaves the tests phase (ADR 0009, ADR 0013).
+    state = adopt_freeze(cast(FreezeRecords, ctx.store), lineage)
     start = start_phase(store, lineage)
     if start.role == _AUTHOR_ROLE and getattr(args, "launcher", None) is None:
         # A bare `-- cmd` launch keeps the historical credential: the author's token comes
