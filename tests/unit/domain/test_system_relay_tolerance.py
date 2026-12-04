@@ -148,3 +148,33 @@ def test_the_top_level_system_field_stays_strict() -> None:
     body = json.dumps({"messages": [], "system": WINDOW.decode()}).encode()
     hit = scan_request(body, _scanner(WINDOW)).hit
     assert hit is not None and hit.location == "top=system"
+
+
+@SHAPES
+@pytest.mark.parametrize(
+    "carrier",
+    [
+        {"role": "user", "content": "hi", "name": WINDOW.decode()},
+        {"role": "user", "content": {"text": WINDOW.decode()}},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"function": {"arguments": WINDOW.decode()}}],
+        },
+        {"role": WINDOW.decode(), "content": "hi"},
+    ],
+    ids=["name", "dict-content", "tool-calls", "role"],
+)
+def test_a_tolerated_hash_cannot_pass_in_another_message_field(
+    shape: Shape, carrier: Mapping[str, object]
+) -> None:
+    body = _encode([shape("x = 1\n" + WINDOW.decode()), carrier])
+    result = scan_request(body, _scanner(WINDOW))
+    assert result.hit is not None and result.hit.rule == "kgram"
+    assert result.hit.location.startswith("message=1 ")
+
+
+def test_a_bare_string_message_is_scanned_strictly() -> None:
+    body = json.dumps({"messages": [WINDOW.decode()]}).encode()
+    hit = scan_request(body, _scanner(WINDOW)).hit
+    assert hit is not None and hit.location.startswith("message=0 ")

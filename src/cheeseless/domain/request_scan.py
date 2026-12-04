@@ -101,6 +101,19 @@ def _scan_text(scanner: DlpScanner, text: str, location: str) -> ScanHit | None:
     return None if hit is None else replace(hit, location=location)
 
 
+def _scan_leaves(scanner: DlpScanner, value: object, location: str) -> ScanHit | None:
+    """Strict scan of every string leaf of a decoded value.
+
+    Every part of a message outside its content blocks goes through here, so a hash a
+    relay block tolerated cannot pass the raw-byte pass unseen in another field.
+    """
+    for _location, text in iter_leaves(value, "message"):
+        hit = _scan_text(scanner, text, location)
+        if hit is not None:
+            return hit
+    return None
+
+
 def _relay_result(scanner: DlpScanner, texts: list[str], location: str, own: bytes) -> RequestScan:
     """One relay block as a scan result: a hit, or one counted warning, or nothing."""
     hit, found = _scan_relay(scanner, texts, location, own)
@@ -154,9 +167,13 @@ def _scan_message(
     spans: dict[tuple[int, int], Span],
 ) -> RequestScan:
     if not isinstance(message, dict):
-        return RequestScan()
+        return RequestScan(_scan_leaves(scanner, message, request_location(index, None, None)))
     role = message.get("role")
     content = message.get("content")
+    others = {key: value for key, value in message.items() if key != "content"}
+    hit = _scan_leaves(scanner, others, request_location(index, role, None))
+    if hit is not None:
+        return RequestScan(hit)
     if isinstance(content, str):
         location = request_location(index, role, TEXT)
         if tolerant and _is_relay(role, TEXT):
@@ -165,7 +182,7 @@ def _scan_message(
         return RequestScan(_scan_text(scanner, content, location))
     if isinstance(content, list):
         return _scan_blocks(scanner, index, role, content, tolerant, body, spans)
-    return RequestScan()
+    return RequestScan(_scan_leaves(scanner, content, request_location(index, role, None)))
 
 
 def _iter_keys(value: Any) -> Iterator[str]:

@@ -41,5 +41,13 @@ string `content`.
 - ⚠️ Aggregate exposure rises: each relay block may carry up to 63 tolerated k-grams, and the
   per-block budget is not summed across blocks or requests. An aggregate cap per session is a
   follow-up.
+- Tolerated hashes are exempt from the raw pass across the whole body, not only inside the
+  relay span. So every decoded string leaf outside a relay block is now scanned strictly:
+  every message field other than `content` (`name`, `role`, `tool_calls`, ...), non-list
+  `content`, and any message that is not an object. A tolerated hash re-sent in such a field
+  blocks.
+- ⚠️ Residual: a tolerated hash can still pass in a strict leaf whose *escaped* raw form
+  matches while its decoded form does not (the escaped-output case of the raw pass). Binding
+  raw exemptions to the relay span positions is a follow-up.
 - A relay cannot tolerate a leak in another block: its raw span holds only its own bytes, and
   windows straddling the span edge stay strict.
