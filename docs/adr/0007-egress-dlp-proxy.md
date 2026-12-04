@@ -22,15 +22,14 @@ Host-side MITM proxy (mitmproxy addon): only content inspection closes these pat
 - Every response and SSE stream is scanned for sentinels and 24-byte k-grams (Q48, I7).
 - SSE is reassembled before scanning: each complete event is decoded and held until its block
   is scanned. The gate fails closed on protocol anomalies and never releases unscanned bytes.
-- Echo exemption: a response k-gram learned from the agent's own clean output is admitted on the
-  request side and logged as `direction=echo`. The set is learned from each block's rolling
-  decoded tail; only exact 64-bit hashes count. Literal hits never echo and always kill.
+- Echo exemption: a response k-gram learned from the agent's own clean output (rolling decoded
+  tail, exact 64-bit hashes) is admitted on requests as `direction=echo`. Literals never echo.
+- Convergence tolerance: a `user` `tool_result` block with fewer than 64 distinct non-echo hidden
+  k-grams only warns (`direction=request`); 64 or more, or a literal, blocks. Other blocks, object
+  keys and bodies with duplicate keys stay strict (code written to a spec shares short windows).
 - A hit stops forwarding and tears the sandbox down (`BLOCKED`, holdout rotates). The alert
-  carries host, rule, id, direction and a structural location (`message=N role=R block=B`,
-  `block=B` for a response, or `other`), never content.
-- A response `kgram` hit only warns: the model cannot leak bytes it never received.
-- Fail-closed triggers, store mechanics, file format and request-side scanning:
-  [egress-audit.md](../egress-audit.md#egress-dlp-rules-adr-0007).
+  carries host, rule, id, direction and a structural location, never content. A response
+  `kgram` hit only warns. Details: [egress-audit.md](../egress-audit.md#egress-dlp-rules-adr-0007).
 
 ## Consequences
 - ✅ Known copies of hidden content are blocked on every allowed host and model-side tool.

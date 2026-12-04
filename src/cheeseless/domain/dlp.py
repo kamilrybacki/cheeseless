@@ -434,6 +434,16 @@ class DlpScanner:
         """
         return DlpScanner(self.fingerprints, frozenset(hashes))
 
+    def scan_literals(self, data: bytes) -> ScanHit | None:
+        """The first literal sentinel in ``data``; k-grams are not looked at."""
+        return self._scan_literals(data)
+
+    def novel_kgrams(self, data: bytes) -> frozenset[int]:
+        """Fingerprint k-grams in ``data`` that are not echoes; echoes are recorded."""
+        hits = self.kgram_hits(data)
+        self.echoed.update(hits & self._echo)
+        return hits - self._echo
+
     def scan(self, data: bytes) -> ScanHit | None:
         """Scan a complete byte string."""
         hit = self._scan_literals(data)
