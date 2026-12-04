@@ -26,7 +26,7 @@ scans every block strictly.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -34,6 +34,7 @@ from cheeseless.domain.block_spans import STRING_CONTENT, Span, block_spans
 from cheeseless.domain.dlp import DlpScanner, ScanHit
 from cheeseless.domain.hit_location import KEY, request_location, top_location
 from cheeseless.domain.sse_gate import iter_leaves
+from cheeseless.domain.system_reminder import outside_spans, raw_body, reminder_spans
 
 TOOL_RESULT = "tool_result"
 TEXT = "text"
@@ -59,7 +60,7 @@ class RequestScan:
     tolerated: frozenset[int] = field(default=frozenset())
 
 
-def _wire_forms(texts: list[str], own: bytes) -> Iterator[bytes]:
+def _wire_forms(texts: list[str], own: Sequence[bytes]) -> Iterator[bytes]:
     """Each leaf as decoded text, then the block's own raw bytes.
 
     The raw-byte pass sees a tool result as escaped JSON, where a real newline is the
@@ -73,8 +74,9 @@ def _wire_forms(texts: list[str], own: bytes) -> Iterator[bytes]:
     """
     for text in texts:
         yield text.encode("utf-8", "surrogatepass")
-    if own:
-        yield own
+    for part in own:
+        if part:
+            yield part
 
 
 def _is_relay(role: object, block: object) -> bool:
@@ -82,7 +84,7 @@ def _is_relay(role: object, block: object) -> bool:
 
 
 def _scan_relay(
-    scanner: DlpScanner, texts: list[str], location: str, own: bytes
+    scanner: DlpScanner, texts: list[str], location: str, own: Sequence[bytes]
 ) -> tuple[ScanHit | None, frozenset[int]]:
     """(blocking hit, tolerated k-grams) for one relay block."""
     found: set[int] = set()
@@ -114,7 +116,9 @@ def _scan_leaves(scanner: DlpScanner, value: object, location: str) -> ScanHit |
     return None
 
 
-def _relay_result(scanner: DlpScanner, texts: list[str], location: str, own: bytes) -> RequestScan:
+def _relay_result(
+    scanner: DlpScanner, texts: list[str], location: str, own: Sequence[bytes]
+) -> RequestScan:
     """One relay block as a scan result: a hit, or one counted warning, or nothing."""
     hit, found = _scan_relay(scanner, texts, location, own)
     if hit is not None:
@@ -123,6 +127,35 @@ def _relay_result(scanner: DlpScanner, texts: list[str], location: str, own: byt
         return RequestScan()
     warning = ScanHit("kgram", f"{min(found):016x}", location=f"{location} kgrams={len(found)}")
     return RequestScan(None, (warning,), found)
+
+
+def _scan_reminders(scanner: DlpScanner, text: str, location: str, region: bytes) -> RequestScan:
+    """A user text: strict, except the inside of well-formed system-reminder pairs (ADR 0027).
+
+    ``region`` is the raw body slice of the block holding ``text``; each reminder's raw
+    bytes are located in it alone, so raw tolerance cannot reach outside the reminders.
+    """
+    inner = reminder_spans(text)
+    for piece in outside_spans(text, inner):
+        hit = _scan_text(scanner, piece, location)
+        if hit is not None:
+            return RequestScan(hit)
+    reminders = [text[start:end] for start, end in inner]
+    return _relay_result(scanner, reminders, location, [raw_body(r, region) for r in reminders])
+
+
+def _scan_user_block(
+    scanner: DlpScanner, body: dict[str, Any], location: str, region: bytes
+) -> RequestScan:
+    """A user text block: its ``text`` through reminders, every other leaf strictly."""
+    text = body.get("text")
+    if not isinstance(text, str):
+        return RequestScan(_scan_leaves(scanner, body, location))
+    rest = {key: value for key, value in body.items() if key != "text"}
+    hit = _scan_leaves(scanner, rest, location)
+    if hit is not None:
+        return RequestScan(hit)
+    return _scan_reminders(scanner, text, location, region)
 
 
 def _scan_blocks(
@@ -143,9 +176,12 @@ def _scan_blocks(
         body = {key: value for key, value in item.items() if key != "type"}
         location = request_location(message, role, block)
         leaves = [text for _location, text in iter_leaves(body, "block")]
-        if tolerant and _is_relay(role, block):
+        if tolerant and (_is_relay(role, block) or (role == "user" and block == TEXT)):
             start, end = spans.get((message, position), (0, 0))
-            result = _relay_result(scanner, leaves, location, raw[start:end])
+            if _is_relay(role, block):
+                result = _relay_result(scanner, leaves, location, (raw[start:end],))
+            else:
+                result = _scan_user_block(scanner, body, location, raw[start:end])
             warnings.extend(result.warnings)
             tolerated |= result.tolerated
             if result.hit is not None:
@@ -178,7 +214,10 @@ def _scan_message(
         location = request_location(index, role, TEXT)
         if tolerant and _is_relay(role, TEXT):
             start, end = spans.get((index, STRING_CONTENT), (0, 0))
-            return _relay_result(scanner, [content], location, body[start:end])
+            return _relay_result(scanner, [content], location, (body[start:end],))
+        if tolerant and role == "user":
+            start, end = spans.get((index, STRING_CONTENT), (0, 0))
+            return _scan_reminders(scanner, content, location, body[start:end])
         return RequestScan(_scan_text(scanner, content, location))
     if isinstance(content, list):
         return _scan_blocks(scanner, index, role, content, tolerant, body, spans)
