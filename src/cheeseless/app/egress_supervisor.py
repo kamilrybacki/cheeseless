@@ -32,9 +32,11 @@ from cheeseless.ports.store import Store
 Alert = Callable[[str, str, str, str, str], None]
 
 # Location is structural only (message index, role, block type) and never matched
-# bytes. Anything outside this shape is refused rather than logged.
+# bytes. A tolerated request warning adds the count of distinct k-grams it matched
+# (``kgrams=N``), still an integer. Anything outside this shape is refused, not logged.
 _LOCATION_PATTERN = re.compile(
-    r"other|block=[a-z_]{1,32}|message=[0-9]{1,6} role=[a-z_]{1,16} block=[a-z_]{1,32}"
+    r"other|block=[a-z_]{1,32}"
+    r"|message=[0-9]{1,6} role=[a-z_]{1,16} block=[a-z_]{1,32}(?: kgrams=[0-9]{1,6})?"
 )
 
 
