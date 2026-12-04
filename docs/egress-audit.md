@@ -65,11 +65,12 @@ never echoes and always kill, and raw non-SSE responses do not teach. The set is
 each block's rolling decoded tail, which spans delta events within that block and also covers
 the block-start body and raw `partial_json` fragments.
 
-Convergence tolerance (ADR 0007): in a request, each `tool_result` block counts the distinct
-hidden k-grams in all its string leaves, echoes excluded. Below `TOOL_RESULT_KGRAM_THRESHOLD`
+Convergence tolerance (ADR 0007, ADR 0026): in a request, each relay block counts the distinct
+hidden k-grams in all its string leaves, echoes excluded. A relay block is a `tool_result` in a
+`user` message, or a `text` block (or plain string content) of a `system` message. Below `TOOL_RESULT_KGRAM_THRESHOLD`
 (64) the block is admitted and audited as one warning, `direction=request`, with the block's
 location, the hit count (`kgrams=N`) and the lowest matching hash as the id, never content.
-Only a `user` message gets this tolerance, and only when the JSON body has no duplicate keys,
+Only these two relays get this tolerance, and only when the JSON body has no duplicate keys,
 so every byte the raw pass would exempt was seen by the decoded scan (object keys are
 scanned strictly). At the threshold, or on any
 literal sentinel, the request is blocked as before. The tolerated hashes are exempt from the

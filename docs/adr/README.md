@@ -28,3 +28,4 @@ Only critical, long-lived decisions live here. Everything else goes to
 | [0023](0023-view-only-permission-profile.md) | Let a view-only agent run without permission dialogs, chosen per launcher | accepted |
 | [0024](0024-implementer-toolchain-and-smoke-criterion.md) | Give the implementer the toolchain and name the failing criterion on a smoke failure | accepted |
 | [0025](0025-empty-public-contract-makes-smoke-vacuous.md) | An empty public contract makes the smoke step vacuous | accepted |
+| [0026](0026-system-relay-tolerance.md) | Give a mid-conversation system text block the tool_result budget | accepted |

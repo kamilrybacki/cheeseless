@@ -4,20 +4,23 @@ Raw-byte scanning of a request misses fingerprints whose JSON-escaped form diffe
 from the decoded text. This scans each decoded string leaf of the ``messages`` array
 and tags any hit with its message index, role and block type.
 
-A ``tool_result`` block is the one place where the implementer's own files come back
-to the provider. Code written to a spec converges on short windows of the hidden
-tests, so a few isolated k-gram hits there are expected and only warn. A block is
-still blocked when it carries a literal sentinel or at least
-``TOOL_RESULT_KGRAM_THRESHOLD`` distinct hidden k-grams, which is what reading a
+Two kinds of block relay the implementer's own files back to the provider: a
+``tool_result`` in a ``user`` message, and a ``text`` block (or plain string content)
+of a mid-conversation ``system`` message, which agent harnesses inject with file and
+tool output the agent produced (ADR 0026). Code written to a spec converges on short
+windows of the hidden tests, so a few isolated k-gram hits there are expected and
+only warn. Such a block is still blocked when it carries a literal sentinel or at
+least ``TOOL_RESULT_KGRAM_THRESHOLD`` distinct hidden k-grams, which is what reading a
 hidden file back looks like. Every other request block stays strict: one k-gram
-blocks.
+blocks. That includes ``user`` text, where operator and human prompts live, and the
+top-level ``system`` field.
 
-Tolerance needs two things. The block must sit in a ``user`` message, the only role
-that legitimately carries tool results. The body must also be fully covered by this
-decoded scan: no duplicate object keys (``json.loads`` keeps only the last copy), and
-every object key is scanned strictly. Otherwise the caller's raw-byte pass, which
-skips tolerated hashes, could miss a copy of them that this scan never saw. A body
-that fails either condition scans every block strictly.
+Tolerance needs two things. The (role, block) pair must be one of the two relays
+above. The body must also be fully covered by this decoded scan: no duplicate object
+keys (``json.loads`` keeps only the last copy), and every object key is scanned
+strictly. Otherwise the caller's raw-byte pass, which skips tolerated hashes, could
+miss a copy of them that this scan never saw. A body that fails either condition
+scans every block strictly.
 """
 
 from __future__ import annotations
@@ -27,13 +30,16 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from cheeseless.domain.block_spans import Span, block_spans
+from cheeseless.domain.block_spans import STRING_CONTENT, Span, block_spans
 from cheeseless.domain.dlp import DlpScanner, ScanHit
 from cheeseless.domain.hit_location import KEY, request_location, top_location
 from cheeseless.domain.sse_gate import iter_leaves
 
 TOOL_RESULT = "tool_result"
-# Distinct non-echo hidden k-grams one tool_result block may carry before it blocks.
+TEXT = "text"
+# (role, block type) pairs that relay the agent's own output; see the module docstring.
+RELAYS = frozenset({("user", TOOL_RESULT), ("system", TEXT)})
+# Distinct non-echo hidden k-grams one relay block may carry before it blocks.
 # 64 windows of 24 bytes is roughly 90 contiguous bytes of a hidden file: more than
 # the convergent identifiers and call shapes a spec-driven implementation shares
 # with its tests, less than any test function worth leaking.
@@ -71,10 +77,14 @@ def _wire_forms(texts: list[str], own: bytes) -> Iterator[bytes]:
         yield own
 
 
-def _scan_tool_result(
+def _is_relay(role: object, block: object) -> bool:
+    return isinstance(role, str) and isinstance(block, str) and (role, block) in RELAYS
+
+
+def _scan_relay(
     scanner: DlpScanner, texts: list[str], location: str, own: bytes
 ) -> tuple[ScanHit | None, frozenset[int]]:
-    """(blocking hit, tolerated k-grams) for one tool_result block."""
+    """(blocking hit, tolerated k-grams) for one relay block."""
     found: set[int] = set()
     for data in _wire_forms(texts, own):
         literal = scanner.scan_literals(data)
@@ -89,6 +99,17 @@ def _scan_tool_result(
 def _scan_text(scanner: DlpScanner, text: str, location: str) -> ScanHit | None:
     hit = scanner.scan(text.encode("utf-8", "surrogatepass"))
     return None if hit is None else replace(hit, location=location)
+
+
+def _relay_result(scanner: DlpScanner, texts: list[str], location: str, own: bytes) -> RequestScan:
+    """One relay block as a scan result: a hit, or one counted warning, or nothing."""
+    hit, found = _scan_relay(scanner, texts, location, own)
+    if hit is not None:
+        return RequestScan(hit)
+    if not found:
+        return RequestScan()
+    warning = ScanHit("kgram", f"{min(found):016x}", location=f"{location} kgrams={len(found)}")
+    return RequestScan(None, (warning,), found)
 
 
 def _scan_blocks(
@@ -109,15 +130,13 @@ def _scan_blocks(
         body = {key: value for key, value in item.items() if key != "type"}
         location = request_location(message, role, block)
         leaves = [text for _location, text in iter_leaves(body, "block")]
-        if tolerant and role == "user" and block == TOOL_RESULT:
+        if tolerant and _is_relay(role, block):
             start, end = spans.get((message, position), (0, 0))
-            hit, found = _scan_tool_result(scanner, leaves, location, raw[start:end])
-            if hit is not None:
-                return RequestScan(hit, tuple(warnings), frozenset(tolerated))
-            if found:
-                counted = f"{location} kgrams={len(found)}"
-                warnings.append(ScanHit("kgram", f"{min(found):016x}", location=counted))
-                tolerated |= found
+            result = _relay_result(scanner, leaves, location, raw[start:end])
+            warnings.extend(result.warnings)
+            tolerated |= result.tolerated
+            if result.hit is not None:
+                return RequestScan(result.hit, tuple(warnings), frozenset(tolerated))
             continue
         for text in leaves:
             hit = _scan_text(scanner, text, location)
@@ -139,7 +158,11 @@ def _scan_message(
     role = message.get("role")
     content = message.get("content")
     if isinstance(content, str):
-        return RequestScan(_scan_text(scanner, content, request_location(index, role, "text")))
+        location = request_location(index, role, TEXT)
+        if tolerant and _is_relay(role, TEXT):
+            start, end = spans.get((index, STRING_CONTENT), (0, 0))
+            return _relay_result(scanner, [content], location, body[start:end])
+        return RequestScan(_scan_text(scanner, content, location))
     if isinstance(content, list):
         return _scan_blocks(scanner, index, role, content, tolerant, body, spans)
     return RequestScan()
