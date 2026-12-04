@@ -13,7 +13,10 @@ only warn. Such a block is still blocked when it carries a literal sentinel or a
 least ``TOOL_RESULT_KGRAM_THRESHOLD`` distinct hidden k-grams, which is what reading a
 hidden file back looks like. Every other request block stays strict: one k-gram
 blocks. That includes ``user`` text, where operator and human prompts live, and the
-top-level ``system`` field.
+top-level ``system`` field. The one exception in ``user`` text is the inside of a
+well-formed ``<system-reminder>`` pair, which harnesses use to relay the same tool
+output; it gets the relay budget, counted per reminder-bearing block, while the text
+around it, tags included, stays strict (ADR 0027).
 
 Tolerance needs two things. The (role, block) pair must be one of the two relays
 above. The body must also be fully covered by this decoded scan: no duplicate object
@@ -34,7 +37,13 @@ from cheeseless.domain.block_spans import STRING_CONTENT, Span, block_spans
 from cheeseless.domain.dlp import DlpScanner, ScanHit
 from cheeseless.domain.hit_location import KEY, request_location, top_location
 from cheeseless.domain.sse_gate import iter_leaves
-from cheeseless.domain.system_reminder import outside_spans, raw_body, reminder_spans
+from cheeseless.domain.system_reminder import (
+    CLOSE,
+    OPEN,
+    outside_spans,
+    raw_body,
+    reminder_spans,
+)
 
 TOOL_RESULT = "tool_result"
 TEXT = "text"
@@ -140,8 +149,11 @@ def _scan_reminders(scanner: DlpScanner, text: str, location: str, region: bytes
         hit = _scan_text(scanner, piece, location)
         if hit is not None:
             return RequestScan(hit)
-    reminders = [text[start:end] for start, end in inner]
-    return _relay_result(scanner, reminders, location, [raw_body(r, region) for r in reminders])
+    # Counted with their tags, so a window straddling a tag edge (which neither the
+    # outside pieces nor the bare inner text contain whole) is still counted.
+    tagged = [text[start - len(OPEN) : end + len(CLOSE)] for start, end in inner]
+    own = [raw_body(text[start:end], region) for start, end in inner]
+    return _relay_result(scanner, tagged, location, own)
 
 
 def _scan_user_block(

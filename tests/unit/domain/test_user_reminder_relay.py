@@ -204,3 +204,35 @@ def test_a_stray_closing_tag_after_a_pair_leaves_the_pair_tolerant(shape: Shape)
     text = _wrap(WINDOW.decode()) + "</system-reminder>"
     result = scan_request(_encode([shape(text)]), _scanner(WINDOW))
     assert result.hit is None and len(result.warnings) == 1
+
+
+EDGE = "q" * (KGRAM_SIZE - 1)
+
+
+@SHAPES
+@pytest.mark.parametrize(
+    "hidden", [b">" + EDGE.encode(), EDGE.encode() + b"<"], ids=["open", "close"]
+)
+def test_a_window_straddling_a_tag_edge_is_counted(shape: Shape, hidden: bytes) -> None:
+    result = scan_request(_encode([shape("go " + _wrap(EDGE) + " on")]), _scanner(hidden))
+    assert result.hit is None
+    assert [w.location for w in result.warnings] == [f"{LOCATION} kgrams=1"]
+    assert len(result.tolerated) == 1
+
+
+@SHAPES
+def test_tag_edge_windows_count_toward_the_threshold(shape: Shape) -> None:
+    # The bare inner text holds THRESHOLD - 1 windows; the opening-edge window makes it THRESHOLD.
+    inner = LEAK[: KGRAM_SIZE + TOOL_RESULT_KGRAM_THRESHOLD - 2].decode()
+    assert scan_request(_encode([shape(_wrap(inner))]), _scanner(LEAK)).hit is None
+    scanner = _scanner(b">" + LEAK)
+    assert scan_request(_encode([shape(_wrap(inner))]), scanner).hit is not None
+
+
+@SHAPES
+def test_a_json_escaped_tag_still_marks_a_reminder(shape: Shape) -> None:
+    body = _encode([shape(_wrap("x = 1\n" + WINDOW.decode()))])
+    body = body.replace(b"<system-reminder>", b"\\u003csystem-reminder>", 1)
+    result = scan_request(body, _scanner(WINDOW))
+    assert result.hit is None
+    assert len(result.tolerated) == 1
