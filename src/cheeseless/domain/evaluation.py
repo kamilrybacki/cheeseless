@@ -84,8 +84,12 @@ def smoke_failed_criteria(run: SuiteRun) -> tuple[str, ...]:
     """Sorted public criterion ids of the collected tests that did not pass.
 
     A test fails when its outcome is anything but PASSED, or is missing. Only well-formed
-    ids are returned, never test names, sources or output; a collection error names none.
+    ids are returned, never test names, sources or output. A collection error or an infra
+    cause names none: tests left unrun by an aborted collection are not the fault, and
+    naming one would point the agent at the wrong criterion.
     """
+    if run.collection_errors or run.infra_cause:
+        return ()
     outcomes = run.outcome_map
     failed: set[str] = set()
     for test in run.collected:

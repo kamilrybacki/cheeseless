@@ -108,5 +108,13 @@ def test_only_the_implementer_session_receives_the_toolchain() -> None:
         assert not any("/opt/toolchain" in a for a in argv), role
 
 
-def test_the_sandbox_exposes_its_toolchain() -> None:
+def test_the_sandbox_exposes_its_toolchain(tmp_path: Path) -> None:
     assert BwrapSandbox(toolchain=None).toolchain is None
+    (tmp_path / "bin").mkdir()
+    real = Toolchain(
+        name="t",
+        mounts=(Mount(str(tmp_path / "bin"), "/opt/toolchain/bin"),),
+        path=("/opt/toolchain/bin",),
+        env=(),
+    )
+    assert BwrapSandbox(toolchain=real).toolchain is real

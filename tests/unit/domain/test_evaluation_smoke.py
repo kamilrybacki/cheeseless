@@ -42,6 +42,15 @@ def test_collection_error_names_no_criterion_but_passing_tests_stay_clean() -> N
     assert smoke_failed_criteria(suite) == ()
 
 
+def test_collection_error_with_unrun_tests_names_no_criterion() -> None:
+    suite = SuiteRun(
+        (CollectedTest("c/t.py::a", ("alpha",)), CollectedTest("c/t.py::b", ("beta",))),
+        None,
+        ("c/broken.py",),
+    )
+    assert smoke_failed_criteria(suite) == ()
+
+
 def test_invalid_criterion_marker_is_not_an_id() -> None:
     suite = SuiteRun(
         (CollectedTest("c/t.py::a", ("<invalid criterion marker>",)),), {"c/t.py::a": F}

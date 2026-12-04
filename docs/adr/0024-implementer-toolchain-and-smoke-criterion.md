@@ -19,7 +19,7 @@ ADR 0020 mounted the toolchain only into the build and candidate runs.
 
 ## Decision
 - `RunReport.failed_criteria` (valid only with `SMOKE_TEST_FAILED`) carries the public criterion
-  ids of every smoke test that did not pass (failed, missing or collection error). `decide`
+  ids of every smoke test that did not pass (failed or missing; a collection error or infra cause names none). `decide`
   intersects them with the task's declared criteria and puts the first in sorted order into
   `ErrorDetails.criterion_id`. Only the id travels: no test name, source or output. The id
   survives a dropped tail and reaches the agent over both MCP and UDS.
