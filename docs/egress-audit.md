@@ -105,11 +105,16 @@ Fail-closed triggers, each a fatal protocol kill that releases nothing further:
 | Fingerprint id | Trigger |
 |----------------|---------|
 | `sse-block-restart` | a second `content_block_start` at an index that is still open |
-| `sse-tool-json` | tool input whose JSON does not decode at `content_block_stop` or at EOF |
 | `sse-tool-input-cap` | one tool input over `SSE_TOOL_INPUT_LIMIT` (1 MiB) |
 | `sse-block-cap` | more than `SSE_BLOCK_LIMIT` (64) open block indices |
 | `sse-event-cap` | one event over `SSE_EVENT_LIMIT` (4 MiB), checked on the complete event before it is processed, or pending bytes over the same limit |
 | `sse-hold-cap` | held bytes over `SSE_HOLD_LIMIT` (8 MiB), checked as each event is held, before any stop event can release them |
+
+Tool input that does not decode is not a kill. An empty input is a call without arguments (`{}`).
+Input cut off by `max_tokens` or by the end of the stream has each string literal decoded leniently
+(a trailing unterminated literal and a cut escape included) and scanned, so a literal still kills
+and a k-gram still warns. A content-free protocol warning then records the cut:
+`sse-tool-json-partial` at `content_block_stop`, `sse-tool-json-partial-eof` at EOF.
 
 Echo store: `<store>/echo/<dev lineage>/echo-hashes.txt`, mode 0600, one 16-digit lowercase
 hex hash per line, no bytes and no fingerprint text. Loaded at proxy start.
