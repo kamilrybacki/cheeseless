@@ -181,7 +181,7 @@ def test_gate_run_publishes_nothing_when_a_dispute_lands_mid_run(toy_repo, tmp_p
     assert store.latest_result(task_id) is None
 
 
-def _smoke_failure(tmp_path, output):
+def _smoke_failure(tmp_path, output, *, with_contract_tests=True, calls=None):
     """Run gate_run to a failed public smoke test whose output is ``output``."""
     from contextlib import contextmanager
 
@@ -199,6 +199,9 @@ def _smoke_failure(tmp_path, output):
 
         def export(self, tree, dest, **kwargs):
             dest.mkdir(parents=True, exist_ok=True)
+            if with_contract_tests:
+                (dest / "contract").mkdir(exist_ok=True)
+                (dest / "contract" / "test_x.py").write_text("")
 
     class Sandbox:
         @contextmanager
@@ -217,6 +220,8 @@ def _smoke_failure(tmp_path, output):
 
     class Runner:
         def run(self, **kwargs):
+            if calls is not None:
+                calls.append(list(kwargs["paths"]))
             suite = SuiteRun(
                 collected=(
                     CollectedTest("contract/t.py::a", ("score",)),
@@ -256,3 +261,14 @@ def test_smoke_failure_names_the_criterion_alongside_a_clean_tail(tmp_path):
     assert isinstance(verdict.outcome, GateError)
     assert verdict.outcome.details.criterion_id == "score"
     assert "plain failure" in verdict.outcome.pre_hidden_stderr_tail
+
+
+def test_an_empty_public_contract_never_runs_smoke(tmp_path):
+    calls: list[list[str]] = []
+    verdict = _smoke_failure(tmp_path, "unused", with_contract_tests=False, calls=calls)
+    assert ["contract"] not in calls
+    assert ["hidden"] in calls
+    assert not (
+        isinstance(verdict.outcome, GateError)
+        and verdict.outcome.code is ErrorCode.SMOKE_TEST_FAILED
+    )

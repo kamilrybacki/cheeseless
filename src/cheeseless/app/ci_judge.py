@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from cheeseless.app.contract import has_public_tests
 from cheeseless.domain.budget import Pool
 from cheeseless.domain.disclosure import RunReport, decide
 from cheeseless.domain.evaluation import SuiteRun, TestOutcome, criteria_statuses, smoke_passed
@@ -127,21 +128,23 @@ def judge(
                     return CiVerdict(Status.BLOCKED, head_tree, JudgeReason.INFRA_ERROR)
                 if not build.ok:
                     return CiVerdict(Status.FAIL, head_tree, JudgeReason.BUILD_FAILED)
-                try:
-                    with sandbox.scratch() as scratch:
-                        launcher = sandbox.launcher(cand_root, env, scratch)
-                        smoke = runner.run(
-                            root=acc_root,
-                            paths=["contract"],
-                            selected=None,
-                            launcher=launcher,
-                            run=frozen.contract.run,
-                            timeout=timeout,
-                        )
-                except Exception:  # noqa: BLE001
-                    return CiVerdict(Status.BLOCKED, head_tree, JudgeReason.INFRA_ERROR)
-                if not smoke_passed(smoke.suite):
-                    return CiVerdict(Status.FAIL, head_tree, JudgeReason.SMOKE_FAILED)
+                # No public test source: smoke is vacuous (ADR 0025).
+                if has_public_tests(acc_root):
+                    try:
+                        with sandbox.scratch() as scratch:
+                            launcher = sandbox.launcher(cand_root, env, scratch)
+                            smoke = runner.run(
+                                root=acc_root,
+                                paths=["contract"],
+                                selected=None,
+                                launcher=launcher,
+                                run=frozen.contract.run,
+                                timeout=timeout,
+                            )
+                    except Exception:  # noqa: BLE001
+                        return CiVerdict(Status.BLOCKED, head_tree, JudgeReason.INFRA_ERROR)
+                    if not smoke_passed(smoke.suite):
+                        return CiVerdict(Status.FAIL, head_tree, JudgeReason.SMOKE_FAILED)
 
                 # (d) Budget from the CI pool, charged only once a hidden run is about to happen.
                 # Every earlier exit leaves the counter untouched. From here on the charge is
