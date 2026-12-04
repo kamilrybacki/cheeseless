@@ -1048,12 +1048,19 @@ def test_actual_build_output_is_audited_and_packaging_is_complete(
         pytest.skip("the release audit fails closed on shallow clones; fetch full history")
     module = _load()
     report = tmp_path / "report"
+    # Audit a clone: it carries every branch and tag but not local tool refs (for
+    # example agent checkpoints) that may hold fixture canaries of a dev checkout.
+    clone = tmp_path / "clone"
+    subprocess.run(  # noqa: S603 - fixed git argv
+        ["git", "clone", "--quiet", "--no-hardlinks", str(ROOT), str(clone)],  # noqa: S607
+        check=True,
+    )
 
     code = int(
         module.main(
             [
                 "--repo",
-                str(ROOT),
+                str(clone),
                 "--gitleaks",
                 str(_scanner(tmp_path)),
                 "--report-dir",
@@ -1069,6 +1076,7 @@ def test_actual_build_output_is_audited_and_packaging_is_complete(
     assert len(data["archives"]) == 2
     assert {item["kind"] for item in data["archives"]} == {"wheel", "sdist"}
     assert not (ROOT / "dist").exists()
+    assert not (clone / "dist").exists()
 
 
 def test_installer_rejects_checksum_before_extract_or_execute(
