@@ -21,8 +21,8 @@ def _scanner(hidden: bytes = HIDDEN) -> DlpScanner:
 
 class Recorder:
     def __init__(self, hidden: bytes = HIDDEN) -> None:
-        self.hits: list[tuple[str, str, str, str]] = []
-        self.warnings: list[tuple[str, str, str, str]] = []
+        self.hits: list[tuple[str, str, str, str, str]] = []
+        self.warnings: list[tuple[str, str, str, str, str]] = []
         self.addon = EgressAddon(
             EgressPolicy(frozenset({HOST})),
             _scanner(hidden),
@@ -72,8 +72,9 @@ def test_response_kgram_warns_with_direction_and_passes_every_byte():
     assert flow.kills == 0
     assert recorder.hits == []
     assert len(recorder.warnings) == 1
-    host, rule, fingerprint, direction = recorder.warnings[0]
+    host, rule, fingerprint, direction, location = recorder.warnings[0]
     assert (host, rule, direction) == (HOST, "kgram", "response")
+    assert location == "other"
     assert fingerprint
     assert HIDDEN not in repr(recorder.warnings).encode()
 

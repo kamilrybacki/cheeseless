@@ -107,7 +107,7 @@ def _start(tmp_path: Path, tls, fingerprints, sink=None) -> ProxyFixture:
             upstream_trusted_ca=ca,
         ),
         fingerprints,
-        on_hit=lambda host, rule, fid, direction: hits.append((host, rule, fid)),
+        on_hit=lambda host, rule, fid, direction, location: hits.append((host, rule, fid)),
         on_audit=audit,
     )
     proxy.start()

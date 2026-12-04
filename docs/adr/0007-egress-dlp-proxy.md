@@ -15,22 +15,22 @@ a model's server-side web tools hands the agent hidden cases; an allowlist canno
 - **No network**: impossible, the agent needs its model API and package registries.
 
 ## Decision
-Host-side MITM proxy (mitmproxy addon): only content inspection closes these paths (Q49, R1–R3).
-- Empty netns, no DNS, no UDP; one host UDS is bind-mounted and an in-sandbox forwarder exposes
-  it on `127.0.0.1` as `HTTPS_PROXY` (R3). Per-session CA, key never in the sandbox; Codex trusts
-  it via `CODEX_CA_CERTIFICATE`, Claude Code via `NODE_EXTRA_CA_CERTS` (R1).
-- Rules: domain allowlist (model APIs, named registries); model-API requests carrying server-side
-  tools rejected (`EGRESS_SERVER_TOOL_DENIED`); registries GET only, the project's own package
-  names and repo identity blocked.
-- Every response and SSE stream is scanned for sentinels and their encoded forms; every k-gram
-  (k = 24) is matched against digests of all hidden k-grams minus public ones, with no winnowing on
-  the protected side (Q48, I7). Archives (by magic bytes) are buffered and forwarded only after a
-  clean recursive inspection; over-cap, encrypted or uninspectable content is blocked (D9, D16).
-- Streaming forces `Accept-Encoding: identity` and blocks encoded streams; a chunk is forwarded
-  once scanned, holding back max(longest pattern, k − 1) (D16, I7).
-- A hit stops forwarding and the supervisor tears the sandbox down: `BLOCKED`, holdout rotates,
-  alert has host, rule, id, direction, never content (Q49, R2). A response `kgram` hit only warns
-  (the model cannot leak bytes it never got); work is preserved on teardown (egress-audit.md).
+Host-side MITM proxy (mitmproxy addon): only content inspection closes these paths (Q49, R1-R3).
+- Empty netns, no DNS, no UDP; the agent reaches the proxy through a bind-mounted host socket.
+  Per-session CA, key never in the sandbox (R1, R3).
+- Rules: domain allowlist; model-API requests with server-side tools rejected; registries GET only.
+- Every response and SSE stream is scanned for sentinels and 24-byte k-grams (Q48, I7).
+- SSE is reassembled before scanning: each complete event is decoded and held until its block
+  is scanned. The gate fails closed on protocol anomalies and never releases unscanned bytes.
+- Echo exemption: a response k-gram learned from the agent's own clean output is admitted on the
+  request side and logged as `direction=echo`. The set is learned from each block's rolling
+  decoded tail; only exact 64-bit hashes count. Literal hits never echo and always kill.
+- A hit stops forwarding and tears the sandbox down (`BLOCKED`, holdout rotates). The alert
+  carries host, rule, id, direction and a structural location (`message=N role=R block=B`,
+  `block=B` for a response, or `other`), never content.
+- A response `kgram` hit only warns: the model cannot leak bytes it never received.
+- Fail-closed triggers, store mechanics, file format and request-side scanning:
+  [egress-audit.md](../egress-audit.md#egress-dlp-rules-adr-0007).
 
 ## Consequences
 - ✅ Known copies of hidden content are blocked on every allowed host and model-side tool.

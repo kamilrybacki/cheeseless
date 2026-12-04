@@ -22,6 +22,7 @@ from cheeseless.domain.audit import (
     AuditEvent,
 )
 from cheeseless.domain.dlp import (
+    DIRECTION_ECHO,
     DIRECTION_REQUEST,
     DIRECTION_RESPONSE,
     BodyScanner,
@@ -31,12 +32,25 @@ from cheeseless.domain.dlp import (
 )
 from cheeseless.domain.egress_policy import Decision, EgressPolicy, normalize_host
 from cheeseless.domain.errors import CATALOGUE, ErrorCode, ErrorDetails, docs_anchor
+from cheeseless.domain.hit_location import OTHER
+from cheeseless.domain.request_scan import scan_request_json
+from cheeseless.domain.sse_gate import SseGate
 
-# (host, rule, fingerprint id, direction): fatal. Never carries payload bytes.
-HitCallback = Callable[[str, str, str, str], None]
+EVENT_STREAM_TYPE = "text/event-stream"
+
+# (host, rule, fingerprint id, direction, location): fatal. Never carries payload bytes;
+# the location is an allowlisted label such as ``message=0 role=user block=text``.
+HitCallback = Callable[[str, str, str, str, str], None]
 # Same shape: a non-fatal warning (a k-gram in a response, provider to agent).
-WarningCallback = Callable[[str, str, str, str], None]
+WarningCallback = Callable[[str, str, str, str, str], None]
 AuditCallback = Callable[[AuditEvent], None]
+# The cumulative set of learned echo hashes (hex-persisted by the caller).
+EchoCallback = Callable[[frozenset[int]], None]
+
+
+def _is_event_stream(headers: Any) -> bool:
+    raw = headers.get("content-type", "")
+    return str(raw).split(";", 1)[0].strip().lower() == EVENT_STREAM_TYPE
 
 
 def _wire_code(code: ErrorCode) -> str:
@@ -80,13 +94,18 @@ class EgressAddon:
         on_hit: HitCallback | None = None,
         on_audit: AuditCallback | None = None,
         on_warning: WarningCallback | None = None,
+        echo: frozenset[int] = frozenset(),
+        on_echo: EchoCallback | None = None,
     ) -> None:
         self._policy = policy
         self._scanner = scanner
-        self._on_hit = on_hit or (lambda host, rule, fingerprint, direction: None)
-        self._on_warning = on_warning or (lambda host, rule, fingerprint, direction: None)
+        self._on_hit = on_hit or (lambda host, rule, fingerprint, direction, location: None)
+        self._on_warning = on_warning or (lambda host, rule, fingerprint, direction, location: None)
         self._on_audit = on_audit or (lambda event: None)
+        self._on_echo = on_echo or (lambda hashes: None)
+        self._echo: frozenset[int] = frozenset(echo)
         self._states: dict[str, BodyScanner] = {}
+        self._gates: dict[str, SseGate] = {}
 
     # -- request side ---------------------------------------------------------
 
@@ -130,8 +149,13 @@ class EgressAddon:
         if hit is not None:
             self._block(flow, host, hit, DIRECTION_REQUEST)
             return
+        scanner = self._scanner.with_echo(self._echo)
         if body:
-            inspection = inspect_archive(body, self._scanner)
+            decoded = scan_request_json(body, scanner)
+            if decoded is not None:
+                self._block(flow, host, decoded, DIRECTION_REQUEST)
+                return
+            inspection = inspect_archive(body, scanner)
             if not inspection.clean:
                 self._block(
                     flow,
@@ -140,6 +164,8 @@ class EgressAddon:
                     DIRECTION_REQUEST,
                 )
                 return
+        for value in sorted(scanner.echoed):
+            self._on_warning(host, "kgram", f"{value:016x}", DIRECTION_ECHO, "other")
         request.headers.pop("accept-encoding", None)
         request.headers["accept-encoding"] = "identity"
         self._admit(flow, host, request.method)
@@ -177,6 +203,8 @@ class EgressAddon:
             return
         state = BodyScanner(self._scanner, warn_kgram=True)
         self._states[flow.id] = state
+        if _is_event_stream(response.headers):
+            self._gates[flow.id] = SseGate(self._scanner)
 
         def stream(chunk: bytes) -> list[bytes]:
             # An empty bytes chunk is the HTTP/1.1 chunked terminator, so a held-back
@@ -188,6 +216,7 @@ class EgressAddon:
 
     def response(self, flow: http.HTTPFlow) -> None:
         self._states.pop(flow.id, None)
+        self._gates.pop(flow.id, None)
         pending = flow.metadata.pop("cheeseless_pending", None)
         if pending is None:
             if not self._already_blocked(flow):
@@ -197,7 +226,7 @@ class EgressAddon:
         host = flow.request.pretty_host
         try:
             self._set_error(flow, code, host)
-            self._on_hit(host, "encoded", rule, DIRECTION_RESPONSE)
+            self._on_hit(host, "encoded", rule, DIRECTION_RESPONSE, OTHER)
         except Exception:  # noqa: BLE001 - never forward a pending block
             flow.kill()  # type: ignore[no-untyped-call]
 
@@ -276,6 +305,7 @@ class EgressAddon:
                 "audit",
                 "audit-unavailable",
                 DIRECTION_REQUEST if request_stage else DIRECTION_RESPONSE,
+                OTHER,
             )
         except Exception:  # noqa: BLE001
             flow.kill()  # type: ignore[no-untyped-call]
@@ -283,19 +313,45 @@ class EgressAddon:
     # -- helpers --------------------------------------------------------------
 
     def _stream(self, flow: http.HTTPFlow, state: BodyScanner, chunk: bytes) -> bytes:
+        gate = self._gates.get(flow.id)
         try:
             out = state.feed(chunk)
+            if gate is not None:
+                out = gate.feed(out)
+                if not chunk:
+                    out += gate.close()
         except Exception:  # noqa: BLE001 - fail closed on a scanner bug
             state.fail()
             out = b""
         host = flow.request.pretty_host
         for item in state.warnings:
             self._warn(flow, host, item)
-        hit = state.hit
+        if gate is not None:
+            for item in gate.warnings:
+                self._warn(flow, host, item)
+        hit = state.hit or (gate.hit if gate is not None else None)
         if hit is not None:
-            self._block(flow, host, hit, DIRECTION_RESPONSE, streaming=True)
+            if not flow.metadata.get("cheeseless_blocked"):
+                self._block(flow, host, hit, DIRECTION_RESPONSE, streaming=True)
             return b""
+        if gate is not None and not chunk and not flow.metadata.get("cheeseless_blocked"):
+            self._learn_echoes(gate.echo_hashes)
         return out
+
+    def _learn_echoes(self, hashes: frozenset[int]) -> None:
+        """Exempt provider-emitted k-grams that were seen in a clean SSE response.
+
+        Only exact k-gram hashes are learned; literal hits never reach this point
+        because the gate reports no echo hashes for a response that was blocked.
+        """
+        fresh = hashes - self._echo
+        if not fresh:
+            return
+        self._echo = self._echo | fresh
+        try:
+            self._on_echo(self._echo)
+        except Exception:  # noqa: BLE001 - a lost echo save only costs a later re-block
+            return
 
     def _warn(self, flow: http.HTTPFlow, host: str, hit: ScanHit) -> None:
         """Report a response k-gram hit once per flow and fingerprint; never blocks."""
@@ -304,7 +360,7 @@ class EgressAddon:
             return
         seen.add(hit.fingerprint_id)
         try:
-            self._on_warning(host, hit.rule, hit.fingerprint_id, DIRECTION_RESPONSE)
+            self._on_warning(host, hit.rule, hit.fingerprint_id, DIRECTION_RESPONSE, hit.location)
         except Exception:  # noqa: BLE001 - a lost warning must never stall or drop a stream
             return
 
@@ -349,7 +405,7 @@ class EgressAddon:
             else:
                 self._set_error(flow, ErrorCode.DLP_BLOCKED, host)
         finally:
-            self._on_hit(host, hit.rule, hit.fingerprint_id, direction)
+            self._on_hit(host, hit.rule, hit.fingerprint_id, direction, hit.location)
 
     def _set_error(self, flow: http.HTTPFlow, code: ErrorCode, host: str) -> None:
         body = error_body(code, host)

@@ -34,7 +34,8 @@ BASE = 257
 DLP_RULES = ("literal", "kgram", "archive", "encoded", "protocol")
 DIRECTION_REQUEST = "request"
 DIRECTION_RESPONSE = "response"
-DLP_DIRECTIONS = (DIRECTION_REQUEST, DIRECTION_RESPONSE)
+DIRECTION_ECHO = "echo"
+DLP_DIRECTIONS = (DIRECTION_REQUEST, DIRECTION_RESPONSE, DIRECTION_ECHO)
 ARCHIVE_INPUT_LIMIT = 16 * 1024 * 1024
 ARCHIVE_EXPANDED_LIMIT = 32 * 1024 * 1024
 ARCHIVE_MEMBER_LIMIT = 8 * 1024 * 1024
@@ -387,6 +388,7 @@ class ScanHit:
     rule: str
     fingerprint_id: str
     artifact_class: str = ""
+    location: str = "other"
 
     def __post_init__(self) -> None:
         if self.rule not in DLP_RULES:
@@ -400,10 +402,13 @@ class DlpScanner:
     matching uses the rolling hash. Both work across arbitrary chunk boundaries.
     """
 
-    def __init__(self, fingerprints: Fingerprints) -> None:
+    def __init__(self, fingerprints: Fingerprints, echo: frozenset[int] = frozenset()) -> None:
         self.fingerprints = fingerprints
         self._k = fingerprints.k
         self._kgrams = fingerprints.kgrams
+        self._echo = echo
+        # Echo k-grams seen by ``scan`` since this view was made; see ``with_echo``.
+        self.echoed: set[int] = set()
         self._literals: dict[int, dict[str, LiteralForm]] = {}
         for item in fingerprints.literals:
             self._literals.setdefault(item.length, {})[item.value] = item
@@ -414,6 +419,21 @@ class DlpScanner:
     def holdback(self) -> int:
         return max(self._longest, self._k - 1)
 
+    def kgram_hits(self, data: bytes) -> frozenset[int]:
+        """The exact fingerprint k-gram hashes that occur in ``data``."""
+        if len(data) < self._k:
+            return frozenset()
+        return frozenset(value for value in rolling_hashes(data, self._k) if value in self._kgrams)
+
+    def with_echo(self, hashes: frozenset[int]) -> "DlpScanner":
+        """A fresh view in which exactly ``hashes`` are echoes, not blocking hits.
+
+        The full fingerprint set stays in force. An echoed k-gram is recorded in
+        ``echoed`` so the caller reports it as a ``direction=echo`` warning instead of
+        silencing it. Literal sentinels are never echoes (ADR 0007).
+        """
+        return DlpScanner(self.fingerprints, frozenset(hashes))
+
     def scan(self, data: bytes) -> ScanHit | None:
         """Scan a complete byte string."""
         hit = self._scan_literals(data)
@@ -422,6 +442,9 @@ class DlpScanner:
         if len(data) >= self._k:
             for value in rolling_hashes(data, self._k):
                 if value in self._kgrams:
+                    if value in self._echo:
+                        self.echoed.add(value)
+                        continue
                     return ScanHit("kgram", f"{value:016x}")
         return None
 

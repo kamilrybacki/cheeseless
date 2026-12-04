@@ -22,6 +22,7 @@ from mitmproxy.tools.dump import DumpMaster
 
 from cheeseless.adapters.outbound.egress.addon import (
     AuditCallback,
+    EchoCallback,
     EgressAddon,
     HitCallback,
     WarningCallback,
@@ -54,6 +55,8 @@ class EgressProxy:
     on_hit: HitCallback | None = None
     on_audit: AuditCallback | None = None
     on_warning: WarningCallback | None = None
+    echo: frozenset[int] = frozenset()
+    on_echo: EchoCallback | None = None
     _master: DumpMaster | None = field(default=None, init=False)
     _thread: threading.Thread | None = field(default=None, init=False)
     _bridge: UnixToTcpBridge | None = field(default=None, init=False)
@@ -89,9 +92,11 @@ class EgressProxy:
         addon = EgressAddon(
             self.config.policy,
             DlpScanner(self.fingerprints),
-            self.on_hit,
-            self.on_audit,
-            self.on_warning,
+            on_hit=self.on_hit,
+            on_audit=self.on_audit,
+            on_warning=self.on_warning,
+            echo=self.echo,
+            on_echo=self.on_echo,
         )
 
         def runner() -> None:
