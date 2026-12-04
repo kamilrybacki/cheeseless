@@ -231,3 +231,12 @@ def test_escaped_text_is_budgeted_against_json_wire_bytes(builder: str) -> None:
     assert wire <= mapping.RESPONSE_CAP_BYTES
     assert wire > mapping.RESPONSE_CAP_BYTES // 2
     assert all(f.reason.endswith(TRUNCATION_MARKER) for f in resp.criterion_failures)
+
+
+def test_smoke_test_failed_criterion_id_reaches_mcp_and_uds() -> None:
+    from cheeseless.adapters.inbound.uds.mapping import gate_error_from_proto, gate_error_to_proto
+    from cheeseless.domain.errors import ErrorCode, ErrorDetails, gate_error
+
+    error = gate_error(ErrorCode.SMOKE_TEST_FAILED, details=ErrorDetails(criterion_id="normalize"))
+    assert gate_error_to_dict(error)["details"]["criterion_id"] == "normalize"  # type: ignore[index]
+    assert gate_error_from_proto(gate_error_to_proto(error)).details.criterion_id == "normalize"

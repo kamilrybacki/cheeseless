@@ -13,7 +13,7 @@ from cheeseless.domain.budget import Pool
 from cheeseless.domain.disclosure import RunReport, Verdict, decide
 from cheeseless.domain.dlp import DlpScanner
 from cheeseless.domain.errors import ErrorCode, ErrorDetails, gate_error
-from cheeseless.domain.evaluation import criteria_statuses, smoke_passed
+from cheeseless.domain.evaluation import criteria_statuses, smoke_failed_criteria, smoke_passed
 from cheeseless.domain.result import Result, sign
 from cheeseless.ports.repository import Repository
 from cheeseless.ports.runner import SuiteRunner
@@ -159,6 +159,8 @@ def gate_run(
                 report = RunReport(
                     pre_hidden_failure=ErrorCode.SMOKE_TEST_FAILED,
                     stderr_tail=_safe_tail(scanner, smoke_out.output),
+                    # Ids survive a dropped (DLP-hit) tail: they are public contract ids.
+                    failed_criteria=smoke_failed_criteria(smoke_out.suite),
                 )
                 verdict = decide(
                     task,

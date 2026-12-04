@@ -179,3 +179,80 @@ def test_gate_run_publishes_nothing_when_a_dispute_lands_mid_run(toy_repo, tmp_p
     assert isinstance(verdict.outcome, GateError)
     assert verdict.outcome.code is ErrorCode.SESSION_DISPUTED
     assert store.latest_result(task_id) is None
+
+
+def _smoke_failure(tmp_path, output):
+    """Run gate_run to a failed public smoke test whose output is ``output``."""
+    from contextlib import contextmanager
+
+    from cheeseless.adapters.outbound.store.file_store import FileStore, store_root
+    from cheeseless.app.dlp import scanner_for
+    from cheeseless.domain.dlp import build_fingerprints
+    from cheeseless.domain.evaluation import CollectedTest, SuiteRun, TestOutcome
+    from cheeseless.ports.runner import RunnerOutput
+    from cheeseless.ports.sandbox import StepOutcome
+    from tests.factories import frozen_task
+
+    class Repo:
+        def snapshot(self, worktree):
+            return "1" * 40
+
+        def export(self, tree, dest, **kwargs):
+            dest.mkdir(parents=True, exist_ok=True)
+
+    class Sandbox:
+        @contextmanager
+        def trusted_scratch(self):
+            yield tmp_path / "trusted"
+
+        @contextmanager
+        def scratch(self):
+            yield tmp_path / "scratch"
+
+        def build(self, *args, **kwargs):
+            return StepOutcome(True, 0, "")
+
+        def launcher(self, *args, **kwargs):
+            return ()
+
+    class Runner:
+        def run(self, **kwargs):
+            suite = SuiteRun(
+                collected=(
+                    CollectedTest("contract/t.py::a", ("score",)),
+                    CollectedTest("contract/t.py::b", ("normalize",)),
+                ),
+                outcomes={
+                    "contract/t.py::a": TestOutcome.FAILED,
+                    "contract/t.py::b": TestOutcome.PASSED,
+                },
+            )
+            return RunnerOutput(suite, output)
+
+    task = frozen_task()
+    store = FileStore(store_root(tmp_path / "repo.git", tmp_path / "state"))
+    store.save_task(task, b"s" * 32)
+    store.set_active(task.task.task_id)
+    store.save_fingerprints(
+        build_fingerprints(
+            task.task.task_id, [("acceptance/hidden/a.py", b"CHEESELESS-CANARY-abcdef")], []
+        )
+    )
+    scanner = scanner_for(store, task.task.task_id)
+    return gate_run(Repo(), store, Runner(), Sandbox(), worktree=tmp_path, scanner=scanner)
+
+
+def test_smoke_failure_names_the_criterion_when_the_tail_is_dropped_by_dlp(tmp_path):
+    verdict = _smoke_failure(tmp_path, "AssertionError CHEESELESS-CANARY-abcdef")
+    assert isinstance(verdict.outcome, GateError)
+    assert verdict.outcome.code is ErrorCode.SMOKE_TEST_FAILED
+    assert verdict.outcome.pre_hidden_stderr_tail == ""
+    assert verdict.outcome.details.criterion_id == "score"
+    assert not verdict.charged
+
+
+def test_smoke_failure_names_the_criterion_alongside_a_clean_tail(tmp_path):
+    verdict = _smoke_failure(tmp_path, "plain failure")
+    assert isinstance(verdict.outcome, GateError)
+    assert verdict.outcome.details.criterion_id == "score"
+    assert "plain failure" in verdict.outcome.pre_hidden_stderr_tail

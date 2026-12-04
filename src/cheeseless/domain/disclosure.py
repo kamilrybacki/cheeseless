@@ -32,6 +32,8 @@ class RunReport:
     stderr_tail: str = ""
     criteria: Mapping[str, Status] = field(default_factory=dict)
     infra_cause: str = ""
+    # Public criterion ids behind a failed smoke test; ids only, never test text.
+    failed_criteria: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         failure = self.pre_hidden_failure
@@ -39,6 +41,8 @@ class RunReport:
             raise ValueError(f"{failure!r} is not a pre-hidden stage failure")
         if failure is not None and self.hidden_input_read:
             raise ValueError("a pre-hidden failure cannot follow hidden input")
+        if self.failed_criteria and failure is not ErrorCode.SMOKE_TEST_FAILED:
+            raise ValueError("failed_criteria are valid only with SMOKE_TEST_FAILED")
         if self.criteria and not self.hidden_input_read:
             raise ValueError("criteria results require hidden input")
 
@@ -77,9 +81,20 @@ class Verdict:
         )
 
 
-def _pre_hidden(report: RunReport) -> Verdict:
+def _smoke_details(task: Task, report: RunReport) -> ErrorDetails | None:
+    """Name one failing public criterion. ``ErrorDetails`` holds a single id, so this is the
+    first in sorted order; ids the task does not declare are dropped."""
+    known = sorted(set(report.failed_criteria) & set(task.criterion_ids))
+    return ErrorDetails(criterion_id=known[0]) if known else None
+
+
+def _pre_hidden(task: Task, report: RunReport) -> Verdict:
     if report.pre_hidden_failure is not None and not report.infra_cause:
-        error = gate_error(report.pre_hidden_failure, stderr_tail=report.stderr_tail)
+        error = gate_error(
+            report.pre_hidden_failure,
+            details=_smoke_details(task, report),
+            stderr_tail=report.stderr_tail,
+        )
         return Verdict(error, charged=False)
     cause = report.infra_cause or "run ended before hidden input without a verdict"
     return Verdict(gate_error(ErrorCode.INFRA_ERROR), charged=False, operator_cause=cause)
@@ -113,7 +128,7 @@ def decide(
 ) -> Verdict:
     """Map a report to the agent view. The caller signs the Result."""
     if not report.hidden_input_read:
-        return _pre_hidden(report)
+        return _pre_hidden(task, report)
     criteria, notes = _post_hidden_criteria(task, report)
     cause = "; ".join(part for part in (report.infra_cause, notes) if part)
     result = Result(

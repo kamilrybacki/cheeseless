@@ -125,3 +125,43 @@ def test_post_hidden_infra_failure_never_passes() -> None:
     assert verdict.outcome.status is Status.FAIL
     assert all(c.status is Status.FAIL for c in verdict.outcome.criteria)
     assert verdict.charged
+
+
+def test_smoke_failure_names_the_failing_public_criterion_in_details() -> None:
+    report = RunReport(
+        pre_hidden_failure=ErrorCode.SMOKE_TEST_FAILED, failed_criteria=("score", "normalize")
+    )
+    verdict = _decide(report)
+    assert isinstance(verdict.outcome, GateError)
+    assert verdict.outcome.code is ErrorCode.SMOKE_TEST_FAILED
+    # One id fits the details; the first in sorted order is chosen.
+    assert verdict.outcome.details.criterion_id == "normalize"
+    assert verdict.outcome.pre_hidden_stderr_tail == ""
+    assert not verdict.charged
+
+
+def test_smoke_failure_ignores_ids_that_are_not_task_criteria() -> None:
+    report = RunReport(
+        pre_hidden_failure=ErrorCode.SMOKE_TEST_FAILED, failed_criteria=("not-a-criterion",)
+    )
+    verdict = _decide(report)
+    assert isinstance(verdict.outcome, GateError)
+    assert verdict.outcome.details.criterion_id == ""
+
+
+def test_smoke_failure_without_criteria_has_empty_details() -> None:
+    verdict = _decide(RunReport(pre_hidden_failure=ErrorCode.SMOKE_TEST_FAILED))
+    assert isinstance(verdict.outcome, GateError)
+    assert verdict.outcome.details.criterion_id == ""
+
+
+@pytest.mark.parametrize(
+    "report_kwargs",
+    [
+        {"pre_hidden_failure": ErrorCode.BUILD_FAILED},
+        {"pre_hidden_failure": None},
+    ],
+)
+def test_failed_criteria_are_valid_only_with_smoke_test_failed(report_kwargs) -> None:  # type: ignore[no-untyped-def]
+    with pytest.raises(ValueError, match="SMOKE_TEST_FAILED"):
+        RunReport(failed_criteria=("normalize",), **report_kwargs)
