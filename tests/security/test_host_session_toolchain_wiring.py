@@ -7,6 +7,7 @@ and records the argv, so nothing is started.
 
 import os
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -75,6 +76,7 @@ def argv(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 
 def _run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sandbox: BwrapSandbox, role: str) -> None:
+    monkeypatch.delenv("CHEESELESS_TOOLCHAIN", raising=False)
     repo = GitRepository.discover(make_repo(tmp_path / "repo"))
     state = tmp_path / "state"
     store = FileStore(store_root(repo.common_dir(), state))
@@ -82,8 +84,6 @@ def _run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sandbox: BwrapSandbox,
     real = bootstrap.build_context
 
     def build(state_dir: Path | None = None, cwd: Path | None = None) -> Any:
-        from dataclasses import replace
-
         return replace(real(state_dir, cwd), sandbox=sandbox)
 
     monkeypatch.setattr(bootstrap, "build_context", build)
@@ -101,7 +101,7 @@ def _run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sandbox: BwrapSandbox,
 
 
 def _has_toolchain(argv: list[str]) -> bool:
-    return any("/opt/toolchain" in a for a in argv)
+    return any("/opt/toolchain" in a or "/srv/tc/bin" in a or a == "UV_OFFLINE" for a in argv)
 
 
 def test_the_implementer_launch_receives_the_sandbox_toolchain(
@@ -124,9 +124,10 @@ def test_a_sandbox_without_a_toolchain_gives_the_implementer_none(
     assert not _has_toolchain(argv)
 
 
-def test_the_author_launch_gets_no_toolchain_even_when_the_sandbox_has_one(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, argv: list[str]
+@pytest.mark.parametrize("role", ["author", "reference"])
+def test_other_roles_get_no_toolchain_even_when_the_sandbox_has_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, argv: list[str], role: str
 ) -> None:
-    _run(tmp_path, monkeypatch, _SandboxWith(TOOLCHAIN), "author")
+    _run(tmp_path, monkeypatch, _SandboxWith(TOOLCHAIN), role)
     assert argv
     assert not _has_toolchain(argv)
