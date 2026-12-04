@@ -234,3 +234,26 @@ def test_keys_and_top_level_fields_carry_their_own_location() -> None:
     odd = json.dumps({"messages": [], "zz_unlisted": WINDOW.decode()}).encode()
     odd_hit = scan_request(odd, scanner).hit
     assert odd_hit is not None and odd_hit.location == "other"
+
+
+ARRAY_SOURCE = b'ROWS = ["alpha","beta","gamma","delta","epsilon"]'
+
+
+def _array_leak_then(results: list[str]) -> bytes:
+    """A hidden array literal in an assistant tool_use, then short tool results."""
+    leak = {
+        "type": "tool_use",
+        "id": "u1",
+        "name": "w",
+        "input": {"x": json.loads(ARRAY_SOURCE[7:])},
+    }
+    blocks = [{"type": "tool_result", "tool_use_id": "u1", "content": text} for text in results]
+    messages = [{"role": "assistant", "content": [leak]}, {"role": "user", "content": blocks}]
+    return json.dumps({"messages": messages}, separators=(",", ":")).encode()
+
+
+def test_a_short_tool_result_cannot_tolerate_a_leak_in_another_block() -> None:
+    scanner = _scanner(ARRAY_SOURCE)
+    for results in ([], ["alpha"], [""], ['"'], ["gamma"], ["gamma", "delta"]):
+        body = _array_leak_then(results)
+        assert not _raw_pass(body, scanner), results

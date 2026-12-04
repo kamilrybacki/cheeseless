@@ -27,7 +27,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from cheeseless.domain.dlp import KGRAM_SIZE, DlpScanner, ScanHit
+from cheeseless.domain.block_spans import Span, block_spans
+from cheeseless.domain.dlp import DlpScanner, ScanHit
 from cheeseless.domain.hit_location import KEY, request_location, top_location
 from cheeseless.domain.sse_gate import iter_leaves
 
@@ -52,48 +53,36 @@ class RequestScan:
     tolerated: frozenset[int] = field(default=frozenset())
 
 
-def _wire_forms(texts: list[str], body: bytes, margin: int) -> Iterator[bytes]:
-    """Each leaf as decoded text and as the raw body bytes it travels in.
+def _wire_forms(texts: list[str], own: bytes) -> Iterator[bytes]:
+    """Each leaf as decoded text, then the block's own raw bytes.
 
     The raw-byte pass sees a tool result as escaped JSON, where a real newline is the
-    two bytes ``\\n``. Those bytes, with the quote and separator around them, can equal
-    a string literal in a hidden test source, so correct program output can match
-    there and nowhere in the decoded text. Each escaped occurrence of the leaf in the
-    body is yielded with ``margin`` neighbouring bytes on each side, so every raw
-    window that touches the leaf is counted under the same threshold and lands in
-    ``tolerated``, instead of the raw pass killing the session on it. A form that does
-    not occur in the body is yielded alone.
+    two bytes ``\\n``. Those bytes, with the quotes and keys around them, can equal a
+    string literal in a hidden test source, so correct program output can match there
+    and nowhere in the decoded text. ``own`` is the block object exactly as it sits in
+    the body (see :mod:`cheeseless.domain.block_spans`), so every raw window lying
+    inside the block is counted under the same threshold and lands in ``tolerated``.
+    Bytes of any other block are never part of it: tolerance cannot be aimed at a
+    leak elsewhere in the request. Windows straddling the block edge stay strict.
     """
     for text in texts:
-        decoded = text.encode("utf-8", "surrogatepass")
-        yield decoded
-        forms = {
-            json.dumps(text, ensure_ascii=ensure_ascii).encode("utf-8", "surrogatepass")
-            for ensure_ascii in (False, True)
-        }
-        for form in sorted(forms):
-            found = False
-            at = body.find(form)
-            while at != -1:
-                found = True
-                yield body[max(0, at - margin) : at + len(form) + margin]
-                at = body.find(form, at + 1)
-            if not found and form != decoded:
-                yield form
+        yield text.encode("utf-8", "surrogatepass")
+    if own:
+        yield own
 
 
 def _scan_tool_result(
-    scanner: DlpScanner, texts: list[str], location: str, body: bytes
+    scanner: DlpScanner, texts: list[str], location: str, own: bytes
 ) -> tuple[ScanHit | None, frozenset[int]]:
-    """(blocking hit, tolerated k-grams) for one tool_result block's string leaves."""
+    """(blocking hit, tolerated k-grams) for one tool_result block."""
     found: set[int] = set()
-    for data in _wire_forms(texts, body, KGRAM_SIZE - 1):
+    for data in _wire_forms(texts, own):
         literal = scanner.scan_literals(data)
         if literal is not None:
             return replace(literal, location=location), frozenset()
         found |= scanner.novel_kgrams(data)
-    if len(found) >= TOOL_RESULT_KGRAM_THRESHOLD:
-        return ScanHit("kgram", f"{min(found):016x}", location=location), frozenset()
+        if len(found) >= TOOL_RESULT_KGRAM_THRESHOLD:
+            return ScanHit("kgram", f"{min(found):016x}", location=location), frozenset()
     return None, frozenset(found)
 
 
@@ -109,10 +98,11 @@ def _scan_blocks(
     content: list[Any],
     tolerant: bool,
     raw: bytes,
+    spans: dict[tuple[int, int], Span],
 ) -> RequestScan:
     warnings: list[ScanHit] = []
     tolerated: set[int] = set()
-    for item in content:
+    for position, item in enumerate(content):
         if not isinstance(item, dict):
             continue
         block = item.get("type")
@@ -120,7 +110,8 @@ def _scan_blocks(
         location = request_location(message, role, block)
         leaves = [text for _location, text in iter_leaves(body, "block")]
         if tolerant and role == "user" and block == TOOL_RESULT:
-            hit, found = _scan_tool_result(scanner, leaves, location, raw)
+            start, end = spans.get((message, position), (0, 0))
+            hit, found = _scan_tool_result(scanner, leaves, location, raw[start:end])
             if hit is not None:
                 return RequestScan(hit, tuple(warnings), frozenset(tolerated))
             if found:
@@ -136,7 +127,12 @@ def _scan_blocks(
 
 
 def _scan_message(
-    scanner: DlpScanner, index: int, message: object, tolerant: bool, body: bytes
+    scanner: DlpScanner,
+    index: int,
+    message: object,
+    tolerant: bool,
+    body: bytes,
+    spans: dict[tuple[int, int], Span],
 ) -> RequestScan:
     if not isinstance(message, dict):
         return RequestScan()
@@ -145,7 +141,7 @@ def _scan_message(
     if isinstance(content, str):
         return RequestScan(_scan_text(scanner, content, request_location(index, role, "text")))
     if isinstance(content, list):
-        return _scan_blocks(scanner, index, role, content, tolerant, body)
+        return _scan_blocks(scanner, index, role, content, tolerant, body, spans)
     return RequestScan()
 
 
@@ -191,8 +187,9 @@ def scan_request(body: bytes, scanner: DlpScanner) -> RequestScan:
     tolerated: set[int] = set()
     messages = document.get("messages")
     if isinstance(messages, list):
+        spans = block_spans(body) if tolerant else {}
         for index, message in enumerate(messages):
-            result = _scan_message(scanner, index, message, tolerant, body)
+            result = _scan_message(scanner, index, message, tolerant, body, spans)
             warnings.extend(result.warnings)
             tolerated |= result.tolerated
             if result.hit is not None:
