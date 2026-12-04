@@ -72,7 +72,7 @@ def test_supervisor_persists_blocked_and_alerts_without_content(tmp_path):
         worktree=Path("/nonexistent"),
         task_id=task_id,
         teardown=lambda: torn.append(True),
-        alert=lambda host, rule, fid, direction: events.append((host, rule, fid)),
+        alert=lambda host, rule, fid, direction, location: events.append((host, rule, fid)),
     )
     block = EgressBlock("api.example.test", "kgram", "0123456789abcdef")
     supervisor.block(block)
@@ -139,7 +139,7 @@ def _supervisor(tmp_path: Path, calls: dict[str, list]):
         worktree=Path("/nonexistent"),
         task_id=task_id,
         teardown=lambda: calls["torn"].append(True),
-        alert=lambda host, rule, fid, direction: calls["alerts"].append(direction),
+        alert=lambda host, rule, fid, direction, location: calls["alerts"].append(direction),
     )
     return store, task_id, supervisor
 
@@ -182,3 +182,45 @@ def test_response_literal_block_stays_fatal(tmp_path):
 def test_egress_block_rejects_unknown_direction():
     with pytest.raises(ValueError):
         EgressBlock("h.test", "kgram", "abc", "sideways")
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "message=0 role=user block=text",
+        "message=12 role=assistant block=tool_use",
+        "block=thinking",
+        "other",
+    ],
+)
+def test_egress_block_accepts_structural_locations(location):
+    assert EgressBlock("h.test", "kgram", "abc", "request", location).location == location
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "",
+        "message=1",
+        "message=1 role=user block=text\n",
+        "block=text AKIA1234secret",
+        "message=1234567 role=user block=text",
+        "CHEESELESS-SENTINEL-ab12",
+    ],
+)
+def test_egress_block_rejects_free_form_locations(location):
+    with pytest.raises(ValueError):
+        EgressBlock("h.test", "kgram", "abc", "request", location)
+
+
+def test_warn_and_block_log_the_structural_location_only(tmp_path):
+    calls: dict[str, list] = {"torn": [], "alerts": []}
+    store, task_id, supervisor = _supervisor(tmp_path, calls)
+    location = "message=3 role=user block=text"
+    supervisor.warn(EgressBlock("h.test", "kgram", "abc", "response", location))
+    supervisor.block(EgressBlock("h.test", "kgram", "abc", "request", location))
+    log = (store.root / "events.jsonl").read_text()
+    assert (
+        f"dlp_warning direction=response host=h.test rule=kgram id=abc location={location}" in log
+    )
+    assert f"dlp_blocked direction=request host=h.test rule=kgram id=abc location={location}" in log

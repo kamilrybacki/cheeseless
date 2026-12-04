@@ -52,14 +52,23 @@ blocked path, the denied path and both audit-failure paths for canaries.
 
 Every DLP hit carries a direction, `request` (agent to provider) or `response` (provider to
 agent), in the hit callback, `EgressBlock`, the persisted `BLOCKED` cause, the event line
-(`dlp_blocked direction=... host=... rule=... id=...`) and the alert. Only host, rule,
-fingerprint id and direction are recorded, never payload bytes.
+(`dlp_blocked direction=... host=... rule=... id=... location=...`) and the alert. Only host,
+rule, fingerprint id, direction and a structural location are recorded, never payload bytes.
+The location is the request message index, role and block type (`message=N role=R block=B`),
+or `block=B` for a response, or `other`. Values are validated against that shape; anything else
+is refused and never logged.
+
+Echo exemption (ADR 0007): a response k-gram already present in the agent's own clean, fully
+decoded SSE output is exempt from the request scan, so the agent can resubmit its own words
+without a kill. Only the exact hash is exempt, literal hits are never exempt, raw non-SSE
+responses do not teach, and no cross-leaf window is scanned. The exempt set is stored as hex
+hashes only in `<store>/echo/<dev lineage>/echo-hashes.txt` (0600), with no bytes.
 
 A `kgram` hit in a response is a warning, not a kill (amends Q49). A model cannot leak hidden
 bytes it never received, and the request scan already guards the path towards the model.
 Killing on it caused a deterministic loop: the same fingerprint on every restart, a holdout
 rotation each time and the implementer's work lost. The proxy records
-`dlp_warning direction=response host=... rule=kgram id=...` once per flow and fingerprint and
+`dlp_warning direction=response host=... rule=kgram id=... location=block=B` once per flow and fingerprint and
 forwards the bytes unchanged; the tail hold-back never stalls the stream. Still fatal: any
 request-side hit, a response `literal` (sentinel or canary) hit, archive hits (inspection
 stops at the first hit, so a literal could hide behind a k-gram), protocol and proxy errors.

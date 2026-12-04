@@ -52,6 +52,7 @@ from cheeseless.adapters.outbound.egress.bridge import (
     EGRESS_READY_ENV,
     EGRESS_SOCKET_ENV,
 )
+from cheeseless.adapters.outbound.egress.echo_store import load_echo_hashes, save_echo_hashes
 from cheeseless.adapters.outbound.egress.proxy import EgressProxy, ProxyConfig
 from cheeseless.adapters.outbound.git.repository import GitRepository
 from cheeseless.adapters.outbound.pane.relay import PaneRelay
@@ -124,6 +125,25 @@ def _state_home(state_dir: Path | None) -> Path:
     if env:
         return Path(env)
     return Path.home() / ".local" / "state"
+
+
+ECHO_FILE_NAME = "echo-hashes.txt"
+
+
+def _echo_path(*, repo: Any, state_dir: Path | None, dev_lineage: str | None) -> Path | None:
+    """Where a lineage's echo hashes live, or None (memory only) outside a dev session.
+
+    The lineage is already a validated id, so the path cannot traverse. The file sits under
+    the store root, which is a protected root and never mounted into a sandbox.
+    """
+    if dev_lineage is None:
+        return None
+    return (
+        store_root(repo.common_dir(), _state_home(state_dir))
+        / "echo"
+        / dev_lineage
+        / ECHO_FILE_NAME
+    )
 
 
 def build_context(state_dir: Path | None = None, cwd: Path | None = None) -> Context:
@@ -1740,17 +1760,28 @@ def host_session(
             teardown=teardown,
         )
 
-        def on_hit(host: str, rule: str, fingerprint_id: str, direction: str) -> None:
+        def on_hit(
+            host: str, rule: str, fingerprint_id: str, direction: str, location: str
+        ) -> None:
             try:
-                supervisor.block(EgressBlock(host, rule, fingerprint_id, direction))
+                supervisor.block(EgressBlock(host, rule, fingerprint_id, direction, location))
             except Exception:  # noqa: BLE001 - never let a proxy thread die open
                 blocked.set()
 
-        def on_warning(host: str, rule: str, fingerprint_id: str, direction: str) -> None:
+        def on_warning(
+            host: str, rule: str, fingerprint_id: str, direction: str, location: str
+        ) -> None:
             try:
-                supervisor.warn(EgressBlock(host, rule, fingerprint_id, direction))
+                supervisor.warn(EgressBlock(host, rule, fingerprint_id, direction, location))
             except Exception as exc:  # noqa: BLE001 - a warning must never end the session
                 print(f"egress warning not recorded: {type(exc).__name__}", file=sys.stderr)
+
+        echo_path = _echo_path(repo=ctx.repo, state_dir=state_dir, dev_lineage=dev_lineage)
+        echo_seed = load_echo_hashes(echo_path) if echo_path is not None else frozenset()
+
+        def on_echo(hashes: frozenset[int]) -> None:
+            if echo_path is not None:
+                save_echo_hashes(echo_path, hashes)
 
         proxy = EgressProxy(
             ProxyConfig(
@@ -1764,6 +1795,8 @@ def host_session(
             on_hit=on_hit,
             on_audit=StoreAuditSink(ctx.store, task_id).record,
             on_warning=on_warning,
+            echo=echo_seed,
+            on_echo=on_echo,
         )
         proxy.start()
         ca_cert = str(proxy.ca_cert_path)

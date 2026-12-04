@@ -15,6 +15,7 @@ it as a non-fatal event and nothing else. Every other hit stays fatal.
 from __future__ import annotations
 
 import hashlib
+import re
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -28,7 +29,13 @@ from cheeseless.domain.status import Status
 from cheeseless.ports.repository import Repository
 from cheeseless.ports.store import Store
 
-Alert = Callable[[str, str, str, str], None]
+Alert = Callable[[str, str, str, str, str], None]
+
+# Location is structural only (message index, role, block type) and never matched
+# bytes. Anything outside this shape is refused rather than logged.
+_LOCATION_PATTERN = re.compile(
+    r"other|block=[a-z_]{1,32}|message=[0-9]{1,6} role=[a-z_]{1,16} block=[a-z_]{1,32}"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,6 +44,7 @@ class EgressBlock:
     rule: str
     fingerprint_id: str
     direction: str = "request"
+    location: str = "other"
 
     def __post_init__(self) -> None:
         for value in (self.host, self.rule, self.fingerprint_id):
@@ -44,14 +52,16 @@ class EgressBlock:
                 raise ValueError("invalid egress block field")
         if self.direction not in DLP_DIRECTIONS:
             raise ValueError("invalid egress block direction")
+        if _LOCATION_PATTERN.fullmatch(self.location) is None:
+            raise ValueError("invalid egress block location")
 
 
-def _stderr_alert(host: str, rule: str, fingerprint_id: str, direction: str) -> None:
+def _stderr_alert(host: str, rule: str, fingerprint_id: str, direction: str, location: str) -> None:
     import sys
 
     sys.stderr.write(
         f"cheeseless: egress blocked host={host} rule={rule} fingerprint={fingerprint_id}"
-        f" direction={direction}\n"
+        f" direction={direction} location={location}\n"
     )
     sys.stderr.flush()
 
@@ -97,7 +107,7 @@ class EgressSupervisor:
             self._task_id,
             "egress",
             f"dlp_warning direction={block.direction} host={block.host}"
-            f" rule={block.rule} id={block.fingerprint_id}",
+            f" rule={block.rule} id={block.fingerprint_id} location={block.location}",
         )
 
     def block(self, block: EgressBlock) -> None:
@@ -120,7 +130,7 @@ class EgressSupervisor:
                 self._task_id,
                 "egress",
                 f"dlp_blocked direction={block.direction} host={block.host}"
-                f" rule={block.rule} id={block.fingerprint_id}",
+                f" rule={block.rule} id={block.fingerprint_id} location={block.location}",
             )
         except Exception as exc:  # noqa: BLE001
             failure = failure or exc
@@ -129,7 +139,9 @@ class EgressSupervisor:
         except Exception as exc:  # noqa: BLE001
             failure = failure or exc
         try:
-            self._alert(block.host, block.rule, block.fingerprint_id, block.direction)
+            self._alert(
+                block.host, block.rule, block.fingerprint_id, block.direction, block.location
+            )
         except Exception as exc:  # noqa: BLE001
             failure = failure or exc
         if failure is not None:

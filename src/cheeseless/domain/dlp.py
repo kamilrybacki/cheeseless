@@ -26,7 +26,7 @@ import tarfile
 import zipfile
 import zlib
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 KGRAM_SIZE = 24
 MASK = (1 << 64) - 1
@@ -387,6 +387,7 @@ class ScanHit:
     rule: str
     fingerprint_id: str
     artifact_class: str = ""
+    location: str = "other"
 
     def __post_init__(self) -> None:
         if self.rule not in DLP_RULES:
@@ -413,6 +414,21 @@ class DlpScanner:
     @property
     def holdback(self) -> int:
         return max(self._longest, self._k - 1)
+
+    def kgram_hits(self, data: bytes) -> frozenset[int]:
+        """The exact fingerprint k-gram hashes that occur in ``data``."""
+        if len(data) < self._k:
+            return frozenset()
+        return frozenset(value for value in rolling_hashes(data, self._k) if value in self._kgrams)
+
+    def exempting(self, hashes: frozenset[int]) -> "DlpScanner":
+        """A scanner that no longer treats exactly ``hashes`` as k-gram fingerprints.
+
+        Literal sentinels are untouched: they are never exempted (ADR 0007).
+        """
+        if not hashes:
+            return self
+        return DlpScanner(replace(self.fingerprints, kgrams=self._kgrams - hashes))
 
     def scan(self, data: bytes) -> ScanHit | None:
         """Scan a complete byte string."""

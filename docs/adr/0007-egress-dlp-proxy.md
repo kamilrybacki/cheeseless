@@ -24,12 +24,26 @@ Host-side MITM proxy (mitmproxy addon): only content inspection closes these pat
   names and repo identity blocked.
 - Every response and SSE stream is scanned for sentinels and their encoded forms; every k-gram
   (k = 24) is matched against digests of all hidden k-grams minus public ones, with no winnowing on
-  the protected side (Q48, I7). Archives (by magic bytes) are buffered and forwarded only after a
+  the protected side (Q48, I7). SSE is reassembled before scanning: each complete event is decoded
+  (`text_delta`, `thinking_delta`, `input_json_delta`), held until its block is scanned, and a rolling
+  decoded tail spans events, so a fingerprint split across JSON-escaped deltas is seen (the raw-byte
+  scan could not see it). A literal hit withholds the completing event and kills once.
+- Echo exemption: a response k-gram that was already seen in the agent's own earlier output (a clean,
+  fully decoded SSE response) is exempt from the request scan. Scope is tight: only the exact 64-bit
+  k-gram hash counts; literal (sentinel or canary) hits are never exempted; a raw non-SSE response
+  never teaches the set; no window spanning two leaves or two events is scanned. The set is persisted
+  as hex hashes only (16 hex digits per line, no bytes, no fingerprint text) in
+  `<store>/echo/<dev lineage>/echo-hashes.txt`, mode 0600, written atomically and loaded at proxy
+  start. Memory only outside a dev session. The store root is a protected root, never mounted into
+  a sandbox.
+- The request side also scans decoded JSON leaves (`messages` strings and blocks, then the other
+  top-level keys), so JSON-escaped content in a prompt is caught as well as raw bytes. Archives (by magic bytes) are buffered and forwarded only after a
   clean recursive inspection; over-cap, encrypted or uninspectable content is blocked (D9, D16).
 - Streaming forces `Accept-Encoding: identity` and blocks encoded streams; a chunk is forwarded
   once scanned, holding back max(longest pattern, k − 1) (D16, I7).
 - A hit stops forwarding and the supervisor tears the sandbox down: `BLOCKED`, holdout rotates,
-  alert has host, rule, id, direction, never content (Q49, R2). A response `kgram` hit only warns
+  alert has host, rule, id, direction and a structural location (`message=N role=R block=B`, or
+  `block=B` for a response, or `other`), never content (Q49, R2). A response `kgram` hit only warns
   (the model cannot leak bytes it never got); work is preserved on teardown (egress-audit.md).
 
 ## Consequences

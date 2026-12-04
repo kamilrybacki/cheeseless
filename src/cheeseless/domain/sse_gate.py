@@ -17,10 +17,11 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from cheeseless.domain.dlp import DlpScanner, ScanHit
+from cheeseless.domain.hit_location import OTHER, response_location
 
 SSE_EVENT_LIMIT = 4 * 1024 * 1024
 SSE_TOOL_INPUT_LIMIT = 1024 * 1024
@@ -31,6 +32,7 @@ _LINE_END = re.compile(rb"\r?\n")
 _DECODED_FIELDS = {"text_delta": "text", "thinking_delta": "thinking"}
 _TOOL_DELTA = "input_json_delta"
 _TOOL_BLOCK = "tool_use"
+_BLOCK_KINDS = {"text": "text", "thinking": "thinking", _TOOL_BLOCK: "tool_use"}
 
 
 def iter_leaves(value: Any, location: str) -> Iterator[tuple[str, str]]:
@@ -64,6 +66,7 @@ def _data_of(event: bytes) -> bytes | None:
 @dataclass
 class _Block:
     tail: bytes = b""
+    kind: str = OTHER
     tool: bool = False
     tool_json: list[str] = field(default_factory=list)
     tool_size: int = 0
@@ -80,6 +83,7 @@ class SseGate:
         self._warnings: list[ScanHit] = []
         self._hit: ScanHit | None = None
         self._closed = False
+        self._echo: set[int] = set()
 
     @property
     def hit(self) -> ScanHit | None:
@@ -90,6 +94,17 @@ class SseGate:
     def warnings(self) -> tuple[ScanHit, ...]:
         """Distinct k-gram warnings (first occurrence per fingerprint)."""
         return tuple(self._warnings)
+
+    @property
+    def echo_hashes(self) -> frozenset[int]:
+        """Fingerprint k-gram hashes seen in the response, only if it ended clean.
+
+        A literal hit or a protocol cap makes the response untrustworthy, so nothing
+        is learned from it (ADR 0007).
+        """
+        if self._hit is not None:
+            return frozenset()
+        return frozenset(self._echo)
 
     def feed(self, chunk: bytes) -> bytes:
         """Consume raw bytes and return the complete events that are clean."""
@@ -162,9 +177,10 @@ class SseGate:
         if state is None:
             return
         state.tool = block.get("type") == _TOOL_BLOCK
+        state.kind = _BLOCK_KINDS.get(str(block.get("type")), OTHER)
         body = {key: value for key, value in block.items() if key != "type"}
         for _location, text in iter_leaves(body, "content_block"):
-            self._scan(_text_bytes(text))
+            self._scan(_text_bytes(text), state.kind)
 
     def _delta(self, index: int, delta: object) -> None:
         if not isinstance(delta, dict):
@@ -174,12 +190,14 @@ class SseGate:
             value = delta.get(_DECODED_FIELDS[kind])
             state = self._open(index)
             if state is not None and isinstance(value, str):
+                state.kind = _BLOCK_KINDS[_DECODED_FIELDS[kind]]
                 self._feed_tail(state, _text_bytes(value))
         elif kind == _TOOL_DELTA:
             partial = delta.get("partial_json")
             state = self._open(index)
             if state is not None and isinstance(partial, str):
                 state.tool = True
+                state.kind = _BLOCK_KINDS[_TOOL_BLOCK]
                 self._feed_tail(state, _text_bytes(partial))
                 self._buffer_tool(state, partial)
 
@@ -199,7 +217,7 @@ class SseGate:
     def _feed_tail(self, state: _Block, data: bytes) -> None:
         """Scan ``data`` with the block's rolling tail so windows may span events."""
         window = state.tail + data
-        self._scan(window)
+        self._scan(window, state.kind)
         keep = self._scanner.holdback
         state.tail = window[-keep:] if keep > 0 else b""
 
@@ -223,22 +241,24 @@ class SseGate:
         try:
             value = json.loads(document)
         except ValueError:
-            self._scan(_text_bytes(document))
+            self._scan(_text_bytes(document), state.kind)
             return
         for _location, text in iter_leaves(value, "tool_input"):
-            self._scan(_text_bytes(text))
+            self._scan(_text_bytes(text), state.kind)
 
-    def _scan(self, data: bytes) -> None:
+    def _scan(self, data: bytes, kind: str) -> None:
         if self._hit is not None or not data:
             return
+        self._echo.update(self._scanner.kgram_hits(data))
         hit = self._scanner.scan(data)
         if hit is None:
             return
-        if hit.rule == "kgram":
-            if all(seen.fingerprint_id != hit.fingerprint_id for seen in self._warnings):
-                self._warnings.append(hit)
+        located = replace(hit, location=response_location(kind))
+        if located.rule == "kgram":
+            if all(seen.fingerprint_id != located.fingerprint_id for seen in self._warnings):
+                self._warnings.append(located)
             return
-        self._hit = hit
+        self._hit = located
         self._pending.clear()
 
     def _fatal(self, fingerprint_id: str) -> None:

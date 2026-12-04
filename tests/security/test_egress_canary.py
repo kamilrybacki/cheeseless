@@ -247,7 +247,7 @@ def _start_proxy(
             upstream_trusted_ca=tls.ca,
         ),
         fingerprints,
-        on_hit=lambda host, rule, fid, direction: hits.append((host, rule, fid)),
+        on_hit=lambda host, rule, fid, direction, location: hits.append((host, rule, fid)),
     )
     proxy.start()
     return ProxyFixture(proxy, hits, tls.upstream)
