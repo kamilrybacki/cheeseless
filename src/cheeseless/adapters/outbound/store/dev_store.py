@@ -43,6 +43,7 @@ def _encode(state: DevState) -> dict[str, Any]:
         "implementer_session": state.implementer_session,
         "holdout_failures": state.holdout_failures,
         "version": state.version,
+        "retired_proposal": state.retired_proposal,
     }
 
 
@@ -68,6 +69,7 @@ def _decode(lineage: str, data: dict[str, Any]) -> DevState:
         _optional_str(data, "implementer_session"),
         data["holdout_failures"],
         data["version"],
+        _optional_str(data, "retired_proposal") if "retired_proposal" in data else None,
     )
 
 

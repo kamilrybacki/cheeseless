@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from cheeseless.adapters.outbound.store.file_store import FileStore
-from cheeseless.app.dev_flow import adopt_freeze, start_phase
+from cheeseless.app.dev_flow import DevFlowError, adopt_freeze, start_phase
 from cheeseless.app.dev_session import open_session
 from cheeseless.domain.authoring import AuthoringState, Proposal
 from cheeseless.domain.dev_session import DevPhase
@@ -114,3 +114,28 @@ def test_the_spec_phase_is_left_alone(store: FileStore) -> None:
     _authoring(store, freeze=True)
 
     assert adopt_freeze(store, LINEAGE).phase is DevPhase.SPEC
+
+
+def test_a_freeze_retired_by_a_refreeze_is_not_adopted_again(store: FileStore) -> None:
+    _tests_phase(store)
+    _publish(store)
+    _authoring(store, freeze=True)
+    state = adopt_freeze(store, LINEAGE)
+    for _ in range(3):
+        state = state.holdout_failed()
+    store.save_dev_state(state.refreeze())
+
+    again = adopt_freeze(store, LINEAGE)
+
+    assert again.phase is DevPhase.TESTS
+    assert again.proposal_id is None
+
+
+def test_a_corrupt_record_is_a_dev_flow_error(store: FileStore) -> None:
+    _tests_phase(store)
+    _publish(store)
+    _authoring(store, freeze=True)
+    (store._root / "authoring" / f"state-{LINEAGE}.json").write_text("{", encoding="utf-8")
+
+    with pytest.raises(DevFlowError):
+        adopt_freeze(store, LINEAGE)
