@@ -72,7 +72,7 @@ def test_supervisor_persists_blocked_and_alerts_without_content(tmp_path):
         worktree=Path("/nonexistent"),
         task_id=task_id,
         teardown=lambda: torn.append(True),
-        alert=lambda host, rule, fid: events.append((host, rule, fid)),
+        alert=lambda host, rule, fid, direction: events.append((host, rule, fid)),
     )
     block = EgressBlock("api.example.test", "kgram", "0123456789abcdef")
     supervisor.block(block)
@@ -129,3 +129,56 @@ def test_pre_hidden_tail_is_omitted_on_hit_or_missing_scanner(tmp_path):
     path = store.root / "fingerprints" / f"{task_id}.json"
     path.write_bytes(b"not json")
     assert scanner_for(store, task_id) is None
+
+
+def _supervisor(tmp_path: Path, calls: dict[str, list]):
+    store, task_id, _task_value = _task(tmp_path)
+    supervisor = EgressSupervisor(
+        store=store,
+        repo=None,  # type: ignore[arg-type]
+        worktree=Path("/nonexistent"),
+        task_id=task_id,
+        teardown=lambda: calls["torn"].append(True),
+        alert=lambda host, rule, fid, direction: calls["alerts"].append(direction),
+    )
+    return store, task_id, supervisor
+
+
+def test_warn_logs_direction_and_never_blocks_rotates_or_tears_down(tmp_path):
+    calls: dict[str, list] = {"torn": [], "alerts": []}
+    store, task_id, supervisor = _supervisor(tmp_path, calls)
+    before, seed_before = store.load_task(task_id)
+    supervisor.warn(EgressBlock("api.example.test", "kgram", "0123456789abcdef", "response"))
+    assert calls == {"torn": [], "alerts": []}
+    assert store.latest_result(task_id) is None
+    _, seed_after = store.load_task(task_id)
+    assert seed_after == seed_before
+    assert not supervisor.handled
+    log = (store.root / "events.jsonl").read_text()
+    assert "dlp_warning direction=response host=api.example.test rule=kgram" in log
+    assert "dlp_blocked" not in log
+
+
+def test_request_block_stays_fatal_and_records_direction(tmp_path):
+    calls: dict[str, list] = {"torn": [], "alerts": []}
+    store, task_id, supervisor = _supervisor(tmp_path, calls)
+    supervisor.block(EgressBlock("api.example.test", "kgram", "0123456789abcdef", "request"))
+    assert calls == {"torn": [True], "alerts": ["request"]}
+    result = store.latest_result(task_id)
+    assert result is not None and result.status is Status.BLOCKED
+    persisted = "".join(p.read_text() for p in (store.root / "results").iterdir() if p.is_file())
+    assert "egress DLP hit direction=request" in persisted
+    assert "dlp_blocked direction=request" in (store.root / "events.jsonl").read_text()
+
+
+def test_response_literal_block_stays_fatal(tmp_path):
+    calls: dict[str, list] = {"torn": [], "alerts": []}
+    store, task_id, supervisor = _supervisor(tmp_path, calls)
+    supervisor.block(EgressBlock("api.example.test", "literal", "abc", "response"))
+    assert calls == {"torn": [True], "alerts": ["response"]}
+    assert "dlp_blocked direction=response" in (store.root / "events.jsonl").read_text()
+
+
+def test_egress_block_rejects_unknown_direction():
+    with pytest.raises(ValueError):
+        EgressBlock("h.test", "kgram", "abc", "sideways")

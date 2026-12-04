@@ -21,11 +21,21 @@ from cheeseless.domain.audit import (
     RESPONSE_CLEAN,
     AuditEvent,
 )
-from cheeseless.domain.dlp import BodyScanner, DlpScanner, ScanHit, inspect_archive
+from cheeseless.domain.dlp import (
+    DIRECTION_REQUEST,
+    DIRECTION_RESPONSE,
+    BodyScanner,
+    DlpScanner,
+    ScanHit,
+    inspect_archive,
+)
 from cheeseless.domain.egress_policy import Decision, EgressPolicy, normalize_host
 from cheeseless.domain.errors import CATALOGUE, ErrorCode, ErrorDetails, docs_anchor
 
-HitCallback = Callable[[str, str, str], None]
+# (host, rule, fingerprint id, direction): fatal. Never carries payload bytes.
+HitCallback = Callable[[str, str, str, str], None]
+# Same shape: a non-fatal warning (a k-gram in a response, provider to agent).
+WarningCallback = Callable[[str, str, str, str], None]
 AuditCallback = Callable[[AuditEvent], None]
 
 
@@ -69,10 +79,12 @@ class EgressAddon:
         scanner: DlpScanner,
         on_hit: HitCallback | None = None,
         on_audit: AuditCallback | None = None,
+        on_warning: WarningCallback | None = None,
     ) -> None:
         self._policy = policy
         self._scanner = scanner
-        self._on_hit = on_hit or (lambda host, rule, fingerprint: None)
+        self._on_hit = on_hit or (lambda host, rule, fingerprint, direction: None)
+        self._on_warning = on_warning or (lambda host, rule, fingerprint, direction: None)
         self._on_audit = on_audit or (lambda event: None)
         self._states: dict[str, BodyScanner] = {}
 
@@ -95,7 +107,7 @@ class EgressAddon:
         try:
             self._request(flow)
         except Exception:  # noqa: BLE001 - a proxy bug must fail closed
-            self._block(flow, host, ScanHit("protocol", "proxy-error"))
+            self._block(flow, host, ScanHit("protocol", "proxy-error"), DIRECTION_REQUEST)
 
     def _request(self, flow: http.HTTPFlow) -> None:
         if self._already_blocked(flow):
@@ -114,9 +126,9 @@ class EgressAddon:
         if decision is not None:
             self._apply_decision(flow, host, decision)
             return
-        hit = self._scan_parts((request.pretty_url, *headers.keys(), *headers.values()))
+        hit, _ = self._scan_parts((request.pretty_url, *headers.keys(), *headers.values()))
         if hit is not None:
-            self._block(flow, host, hit)
+            self._block(flow, host, hit, DIRECTION_REQUEST)
             return
         if body:
             inspection = inspect_archive(body, self._scanner)
@@ -125,6 +137,7 @@ class EgressAddon:
                     flow,
                     host,
                     inspection.hit or ScanHit("archive", "archive-unsafe"),
+                    DIRECTION_REQUEST,
                 )
                 return
         request.headers.pop("accept-encoding", None)
@@ -138,7 +151,7 @@ class EgressAddon:
         try:
             self._responseheaders(flow)
         except Exception:  # noqa: BLE001 - a proxy bug must fail closed
-            self._block(flow, host, ScanHit("protocol", "proxy-error"))
+            self._block(flow, host, ScanHit("protocol", "proxy-error"), DIRECTION_RESPONSE)
 
     def _responseheaders(self, flow: http.HTTPFlow) -> None:
         if self._already_blocked(flow) or flow.response is None:
@@ -153,13 +166,16 @@ class EgressAddon:
             response.stream = False
             flow.metadata["cheeseless_pending"] = (ErrorCode.DLP_BLOCKED, decision.rule)
             return
-        hit = self._scan_parts(
-            (flow.request.pretty_url, *response.headers.keys(), *response.headers.values())
+        hit, warned = self._scan_parts(
+            (flow.request.pretty_url, *response.headers.keys(), *response.headers.values()),
+            warn_kgram=True,
         )
+        for item in warned:
+            self._warn(flow, host, item)
         if hit is not None:
-            self._block(flow, host, hit)
+            self._block(flow, host, hit, DIRECTION_RESPONSE)
             return
-        state = BodyScanner(self._scanner)
+        state = BodyScanner(self._scanner, warn_kgram=True)
         self._states[flow.id] = state
 
         def stream(chunk: bytes) -> list[bytes]:
@@ -181,7 +197,7 @@ class EgressAddon:
         host = flow.request.pretty_host
         try:
             self._set_error(flow, code, host)
-            self._on_hit(host, "encoded", rule)
+            self._on_hit(host, "encoded", rule, DIRECTION_RESPONSE)
         except Exception:  # noqa: BLE001 - never forward a pending block
             flow.kill()  # type: ignore[no-untyped-call]
 
@@ -255,7 +271,12 @@ class EgressAddon:
         if request_stage:
             self._set_error(flow, ErrorCode.INFRA_ERROR, host)
         try:
-            self._on_hit(host, "audit", "audit-unavailable")
+            self._on_hit(
+                host,
+                "audit",
+                "audit-unavailable",
+                DIRECTION_REQUEST if request_stage else DIRECTION_RESPONSE,
+            )
         except Exception:  # noqa: BLE001
             flow.kill()  # type: ignore[no-untyped-call]
 
@@ -267,23 +288,45 @@ class EgressAddon:
         except Exception:  # noqa: BLE001 - fail closed on a scanner bug
             state.fail()
             out = b""
+        host = flow.request.pretty_host
+        for item in state.warnings:
+            self._warn(flow, host, item)
         hit = state.hit
         if hit is not None:
-            self._block(flow, flow.request.pretty_host, hit, streaming=True)
+            self._block(flow, host, hit, DIRECTION_RESPONSE, streaming=True)
             return b""
         return out
 
-    def _scan_parts(self, parts: tuple[Any, ...]) -> ScanHit | None:
+    def _warn(self, flow: http.HTTPFlow, host: str, hit: ScanHit) -> None:
+        """Report a response k-gram hit once per flow and fingerprint; never blocks."""
+        seen = flow.metadata.setdefault("cheeseless_warned", set())
+        if hit.fingerprint_id in seen:
+            return
+        seen.add(hit.fingerprint_id)
+        try:
+            self._on_warning(host, hit.rule, hit.fingerprint_id, DIRECTION_RESPONSE)
+        except Exception:  # noqa: BLE001 - a lost warning must never stall or drop a stream
+            return
+
+    def _scan_parts(
+        self, parts: tuple[Any, ...], *, warn_kgram: bool = False
+    ) -> tuple[ScanHit | None, list[ScanHit]]:
+        """The first fatal hit, plus the k-gram warnings seen before it (when allowed)."""
+        warned: list[ScanHit] = []
         for part in parts:
             data = part if isinstance(part, bytes) else str(part).encode("utf-8", "replace")
             hit = self._scanner.scan(data)
-            if hit is not None:
-                return hit
-        return None
+            if hit is None:
+                continue
+            if warn_kgram and hit.rule == "kgram":
+                warned.append(hit)
+                continue
+            return hit, warned
+        return None, warned
 
     def _apply_decision(self, flow: http.HTTPFlow, host: str, decision: Decision) -> None:
         if decision.code is ErrorCode.DLP_BLOCKED:
-            self._block(flow, host, ScanHit("protocol", decision.rule))
+            self._block(flow, host, ScanHit("protocol", decision.rule), DIRECTION_REQUEST)
             return
         self._set_error(flow, decision.code, host)
 
@@ -291,7 +334,13 @@ class EgressAddon:
         self._set_error(flow, code, host)
 
     def _block(
-        self, flow: http.HTTPFlow, host: str, hit: ScanHit, *, streaming: bool = False
+        self,
+        flow: http.HTTPFlow,
+        host: str,
+        hit: ScanHit,
+        direction: str,
+        *,
+        streaming: bool = False,
     ) -> None:
         self._mark(flow)
         try:
@@ -300,7 +349,7 @@ class EgressAddon:
             else:
                 self._set_error(flow, ErrorCode.DLP_BLOCKED, host)
         finally:
-            self._on_hit(host, hit.rule, hit.fingerprint_id)
+            self._on_hit(host, hit.rule, hit.fingerprint_id, direction)
 
     def _set_error(self, flow: http.HTTPFlow, code: ErrorCode, host: str) -> None:
         body = error_body(code, host)
@@ -326,4 +375,4 @@ class EgressAddon:
         flow.metadata["cheeseless_blocked"] = True
 
 
-__all__ = ["AuditCallback", "EgressAddon", "error_body", "error_response"]
+__all__ = ["AuditCallback", "EgressAddon", "WarningCallback", "error_body", "error_response"]

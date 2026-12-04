@@ -413,3 +413,43 @@ def test_redact_sentinels_ignores_case(variant):
     assert variant not in redacted
     assert "<sentinel digest " in redacted
     assert "cheeseless-" not in redacted.lower()
+
+
+def test_stream_scanner_warn_kgram_forwards_everything_and_records_once():
+    scanner = dlp.StreamScanner(dlp.DlpScanner(fingerprints()), warn_kgram=True)
+    payload = HIDDEN[:40] + b" and again " + HIDDEN[:40] + b" end"
+    out = b"".join(scanner.feed(payload[i : i + 5]) for i in range(0, len(payload), 5))
+    out += scanner.close()
+    assert out == payload
+    assert scanner.hit is None
+    ids = [item.fingerprint_id for item in scanner.warnings]
+    assert ids and len(ids) == len(set(ids))
+    assert all(item.rule == "kgram" for item in scanner.warnings)
+
+
+def test_stream_scanner_warn_kgram_does_not_tolerate_literals():
+    scanner = dlp.StreamScanner(dlp.DlpScanner(fingerprints()), warn_kgram=True)
+    out = scanner.feed(b"data: " + SENTINEL + b"\n\n") + scanner.close()
+    assert scanner.hit is not None and scanner.hit.rule == "literal"
+    assert SENTINEL not in out
+
+
+def test_body_scanner_warn_kgram_streams_kgram_but_not_literal():
+    prints = fingerprints()
+    body = dlp.BodyScanner(dlp.DlpScanner(prints), warn_kgram=True)
+    payload = b"data: " + HIDDEN[:40] + b"\n\n"
+    out = body.feed(payload) + body.close()
+    assert out == payload
+    assert body.hit is None
+    assert body.warnings
+    fatal = dlp.BodyScanner(dlp.DlpScanner(prints), warn_kgram=True)
+    out = fatal.feed(b"data: " + SENTINEL + b"\n\n") + fatal.close()
+    assert fatal.hit is not None and fatal.hit.rule == "literal"
+    assert SENTINEL not in out
+
+
+def test_default_scanners_still_treat_kgram_as_fatal():
+    stream = dlp.StreamScanner(dlp.DlpScanner(fingerprints()))
+    stream.feed(HIDDEN[:40])
+    stream.close()
+    assert stream.hit is not None and stream.hit.rule == "kgram"

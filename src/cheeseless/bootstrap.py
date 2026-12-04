@@ -67,6 +67,7 @@ from cheeseless.app.dev_flow import DevFlowError, require_credential
 from cheeseless.app.dlp import scanner_for
 from cheeseless.app.egress_supervisor import EgressBlock, EgressSupervisor
 from cheeseless.app.launching import resolve_launch
+from cheeseless.app.preserve import preserve_projection
 from cheeseless.app.reference_view import reference_tree, reviewer_tree_of
 from cheeseless.domain import ids
 from cheeseless.domain.budget import Pool
@@ -1723,6 +1724,10 @@ def host_session(
             held = holder["proc"]
             if held is not None:
                 _terminate(held)
+            # The agent is stopped, so its tree is quiescent; copy it out before ``blocked``
+            # lets the session unwind and delete the projection.
+            if bound is SessionRole.IMPLEMENTER and projection_dir is not None:
+                _preserve_work(ctx.store, task_id, projection_dir, dev_lineage, frozen)
             blocked.set()
 
         supervisor = EgressSupervisor(
@@ -1735,11 +1740,17 @@ def host_session(
             teardown=teardown,
         )
 
-        def on_hit(host: str, rule: str, fingerprint_id: str) -> None:
+        def on_hit(host: str, rule: str, fingerprint_id: str, direction: str) -> None:
             try:
-                supervisor.block(EgressBlock(host, rule, fingerprint_id))
+                supervisor.block(EgressBlock(host, rule, fingerprint_id, direction))
             except Exception:  # noqa: BLE001 - never let a proxy thread die open
                 blocked.set()
+
+        def on_warning(host: str, rule: str, fingerprint_id: str, direction: str) -> None:
+            try:
+                supervisor.warn(EgressBlock(host, rule, fingerprint_id, direction))
+            except Exception as exc:  # noqa: BLE001 - a warning must never end the session
+                print(f"egress warning not recorded: {type(exc).__name__}", file=sys.stderr)
 
         proxy = EgressProxy(
             ProxyConfig(
@@ -1752,6 +1763,7 @@ def host_session(
             fingerprints,
             on_hit=on_hit,
             on_audit=StoreAuditSink(ctx.store, task_id).record,
+            on_warning=on_warning,
         )
         proxy.start()
         ca_cert = str(proxy.ca_cert_path)
@@ -1966,6 +1978,32 @@ def host_session(
                 os.close(mount.fd)
             except OSError:
                 pass
+
+
+def _preserve_work(
+    store: Any, task_id: str, projection: Path, dev_lineage: str | None, frozen: Any
+) -> None:
+    """Best-effort copy of the implementer's tree before a DLP teardown removes it.
+
+    Logs and prints only the destination path and counts, never a file name or content.
+    """
+    lineage = dev_lineage or str(getattr(getattr(frozen, "contract", None), "lineage_id", ""))
+    try:
+        kept = preserve_projection(projection, Path(store.root), lineage or "unknown")
+    except OSError as exc:
+        print(f"cheeseless: could not preserve the work: {type(exc).__name__}", file=sys.stderr)
+        return
+    if kept is None:
+        return
+    try:
+        store.log_event(task_id, "egress", f"dlp_preserved path={kept.path} files={kept.files}")
+    except Exception as exc:  # noqa: BLE001 - the copy exists; only the log line is lost
+        print(f"preserved-work event not recorded: {type(exc).__name__}", file=sys.stderr)
+    print(
+        f"cheeseless: implementer work preserved at {kept.path} ({kept.files} files, "
+        f"{kept.skipped} skipped); it is not restored automatically",
+        file=sys.stderr,
+    )
 
 
 def _capture_evidence(info: Mapping[str, Any], dest: Path) -> None:
