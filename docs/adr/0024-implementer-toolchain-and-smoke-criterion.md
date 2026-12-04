@@ -36,3 +36,8 @@ ADR 0020 mounted the toolchain only into the build and candidate runs.
 - ⚠️ The implementer now runs operator-declared binaries; the declaration is as trusted as in
   ADR 0020 and is checked once at start-up.
 - `ci_judge` is unchanged: it yields a verdict, not an agent-facing error.
+- An `overlay` mount gives the implementer a tmpfs-backed write layer over the cache. Writes
+  never reach the host and are discarded with the sandbox, but they use memory without a
+  per-mount cap. The session's existing memory limits bound it. A dedicated cap is future work.
+- `host_session` reads the toolchain with `getattr(ctx.sandbox, "toolchain", None)`. A sandbox
+  without the property yields no toolchain, which fails closed: the agent gets less, never more.
