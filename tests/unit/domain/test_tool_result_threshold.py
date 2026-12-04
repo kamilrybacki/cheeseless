@@ -257,3 +257,12 @@ def test_a_short_tool_result_cannot_tolerate_a_leak_in_another_block() -> None:
     for results in ([], ["alpha"], [""], ['"'], ["gamma"], ["gamma", "delta"]):
         body = _array_leak_then(results)
         assert not _raw_pass(body, scanner), results
+
+
+def test_a_non_object_block_does_not_shift_the_tolerated_span() -> None:
+    scanner = _scanner(ARRAY_SOURCE)
+    body = _array_leak_then(["gamma"]).replace(
+        b'"content":[{"type":"tool_result"', b'"content":[1,{"type":"tool_result"'
+    )
+    assert json.loads(body)["messages"][1]["content"][0] == 1
+    assert not _raw_pass(body, scanner)
