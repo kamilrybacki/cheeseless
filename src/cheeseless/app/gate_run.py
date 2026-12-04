@@ -9,6 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from cheeseless.app.contract import has_public_tests
 from cheeseless.domain.budget import Pool
 from cheeseless.domain.disclosure import RunReport, Verdict, decide
 from cheeseless.domain.dlp import DlpScanner
@@ -128,50 +129,51 @@ def gate_run(
                 store.log_event(task_id, "gate_run", "build_failed")
                 return verdict
 
-            # Public smoke tests (pre-hidden).
-            try:
-                with sandbox.scratch() as scratch:
-                    launcher = sandbox.launcher(cand_root, env, scratch)
-                    smoke_out = runner.run(
-                        root=acc_root,
-                        paths=["contract"],
-                        selected=None,
-                        launcher=launcher,
-                        run=frozen.contract.run,
-                        timeout=timeout,
+            # Public smoke tests (pre-hidden); vacuous without public test source (ADR 0025).
+            if has_public_tests(acc_root):
+                try:
+                    with sandbox.scratch() as scratch:
+                        launcher = sandbox.launcher(cand_root, env, scratch)
+                        smoke_out = runner.run(
+                            root=acc_root,
+                            paths=["contract"],
+                            selected=None,
+                            launcher=launcher,
+                            run=frozen.contract.run,
+                            timeout=timeout,
+                        )
+                except Exception:  # noqa: BLE001
+                    report = RunReport(
+                        pre_hidden_failure=ErrorCode.STARTUP_CRASH,
+                        stderr_tail="",
                     )
-            except Exception:  # noqa: BLE001
-                report = RunReport(
-                    pre_hidden_failure=ErrorCode.STARTUP_CRASH,
-                    stderr_tail="",
-                )
-                verdict = decide(
-                    task,
-                    report,
-                    tree_hash=candidate_tree,
-                    baseline_digest=baseline_digest,
-                    profile=profile,
-                    tool_version=tool_version,
-                )
-                store.log_event(task_id, "gate_run", "startup_crash")
-                return verdict
-            if not smoke_passed(smoke_out.suite):
-                report = RunReport(
-                    pre_hidden_failure=ErrorCode.SMOKE_TEST_FAILED,
-                    stderr_tail=_safe_tail(scanner, smoke_out.output),
-                    # Ids survive a dropped (DLP-hit) tail: they are public contract ids.
-                    failed_criteria=smoke_failed_criteria(smoke_out.suite),
-                )
-                verdict = decide(
-                    task,
-                    report,
-                    tree_hash=candidate_tree,
-                    baseline_digest=baseline_digest,
-                    profile=profile,
-                    tool_version=tool_version,
-                )
-                store.log_event(task_id, "gate_run", "smoke_failed")
-                return verdict
+                    verdict = decide(
+                        task,
+                        report,
+                        tree_hash=candidate_tree,
+                        baseline_digest=baseline_digest,
+                        profile=profile,
+                        tool_version=tool_version,
+                    )
+                    store.log_event(task_id, "gate_run", "startup_crash")
+                    return verdict
+                if not smoke_passed(smoke_out.suite):
+                    report = RunReport(
+                        pre_hidden_failure=ErrorCode.SMOKE_TEST_FAILED,
+                        stderr_tail=_safe_tail(scanner, smoke_out.output),
+                        # Ids survive a dropped (DLP-hit) tail: they are public contract ids.
+                        failed_criteria=smoke_failed_criteria(smoke_out.suite),
+                    )
+                    verdict = decide(
+                        task,
+                        report,
+                        tree_hash=candidate_tree,
+                        baseline_digest=baseline_digest,
+                        profile=profile,
+                        tool_version=tool_version,
+                    )
+                    store.log_event(task_id, "gate_run", "smoke_failed")
+                    return verdict
 
             budget = store.reserve_run(frozen.task.lineage_id, pool)
             if budget is None:

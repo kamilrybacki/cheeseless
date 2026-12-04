@@ -354,6 +354,29 @@ def test_hidden_execution_happens_at_most_once_per_judge_call(world):
     assert _used(world) == 1
 
 
+def test_an_empty_public_contract_skips_smoke_and_runs_hidden(world, monkeypatch):
+    import cheeseless.app.ci_judge as ci_judge_module
+
+    seen: list[bool] = []
+
+    def _no_public_tests(root):
+        # Wired to the exported frozen acceptance tree, which here does hold tests.
+        seen.append(ci_judge_module.has_public_tests.__wrapped_real__(root))
+        return False
+
+    _no_public_tests.__wrapped_real__ = ci_judge_module.has_public_tests  # type: ignore[attr-defined]
+    monkeypatch.setattr(ci_judge_module, "has_public_tests", _no_public_tests)
+    counter = RecordingCounter(world[3])
+    # RED smoke would fail the judge if the smoke step ran at all.
+    runner = FakeRunner(smoke=RED_SMOKE, hidden=SuiteRun())
+    head = _head(world[6], {"src/toy/note.txt": "x\n"})
+    v = _judge(world, runner, FakeSandbox(), counter, head)
+    assert v.reason is not JudgeReason.SMOKE_FAILED
+    assert runner.hidden_calls == 1
+    assert counter.calls == ["reserve_run"]
+    assert seen == [True]
+
+
 def test_judge_requires_the_counter_keyword(world):
     repo, runner, sandbox, store, frozen, base, _toy = world
     with pytest.raises(TypeError):
