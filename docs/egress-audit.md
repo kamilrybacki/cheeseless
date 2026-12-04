@@ -60,8 +60,10 @@ is refused and never logged.
 
 Echo (ADR 0007): a response k-gram already present in the agent's own clean, fully decoded SSE
 output is admitted when the agent resubmits its own words, and is audited as a warning with
-`direction=echo` (not a kill, not silenced). Only the exact hash counts, literal hits are never
-echoes and always kill, raw non-SSE responses do not teach, and no cross-leaf window is scanned.
+`direction=echo` (not a kill, not silenced). Only the exact 64-bit hash counts, literal hits are
+never echoes and always kill, and raw non-SSE responses do not teach. The set is learned from
+each block's rolling decoded tail, which spans delta events within that block and also covers
+the block-start body and raw `partial_json` fragments.
 The echo set is stored as hex hashes only in `<store>/echo/<dev lineage>/echo-hashes.txt` (0600),
 with no bytes. Concurrent proxies sharing the file serialise writes with `flock` on a `.lock`
 sibling and union their sets on write, so a learned hash is never dropped. The directory, data file
@@ -84,3 +86,41 @@ working tree (no `.venv`, caches or `.git`; symlinks are not followed) to
 path=... files=N` and prints the path. `dev --resume` does not restore it automatically:
 the copy may contain the text that tripped the scanner, and restoring it could recreate the
 request-side kill loop, so the operator reviews it first.
+
+## Egress DLP rules (ADR 0007)
+
+Request side: the proxy scans raw bytes and the decoded JSON leaves (`messages` strings and
+blocks, then the other top-level keys), so JSON-escaped prompt content is caught too. Archives
+(by magic bytes) are buffered and forwarded only after a clean recursive inspection; over-cap,
+encrypted or uninspectable content is blocked (D9, D16).
+
+Streaming forces `Accept-Encoding: identity` and blocks encoded streams. A chunk is forwarded
+once scanned, holding back max(longest pattern, k - 1) bytes (D16, I7).
+
+SSE gate: each complete event is decoded (`text_delta`, `thinking_delta`, `input_json_delta`).
+A rolling decoded tail spans events within a block, so a fingerprint split across JSON-escaped
+deltas is seen. Tool input is held until its block stops and is then scanned as decoded leaves.
+Fail-closed triggers, each a fatal protocol kill that releases nothing further:
+
+| Fingerprint id | Trigger |
+|----------------|---------|
+| `sse-block-restart` | a second `content_block_start` at an index that is still open |
+| `sse-tool-json` | tool input whose JSON does not decode at `content_block_stop` or at EOF |
+| `sse-tool-input-cap` | one tool input over `SSE_TOOL_INPUT_LIMIT` (1 MiB) |
+| `sse-block-cap` | more than `SSE_BLOCK_LIMIT` (64) open block indices |
+| `sse-event-cap` | one event over `SSE_EVENT_LIMIT` (4 MiB), checked on the complete event before it is processed, or pending bytes over the same limit |
+| `sse-hold-cap` | held bytes over `SSE_HOLD_LIMIT` (8 MiB), checked as each event is held, before any stop event can release them |
+
+Echo store: `<store>/echo/<dev lineage>/echo-hashes.txt`, mode 0600, one 16-digit lowercase
+hex hash per line, no bytes and no fingerprint text. Loaded at proxy start.
+
+- Every path is opened with `O_NOFOLLOW`. The directory, the data file and the `.lock` sibling
+  must each be owned by this user (`st_uid == getuid()`) and must not be group- or
+  other-writable, checked with `lstat` and `fstat`.
+- A load that fails those checks returns an empty set, so no exemption is granted (fail closed).
+- A save that fails them raises `EchoStoreUnsafe` and never writes through a link.
+- A save takes an exclusive `flock` on `<file>.lock`, merges the on-disk set with the writer's
+  set (union, so one proxy never drops another's learned hash), writes a unique `mkstemp` temp
+  file, sets mode 0600 with `fchmod`, `fsync`s it, and then `os.replace`s it into place.
+- The store root is a protected root and is never mounted into a sandbox.
+- Outside a dev session the set is memory only.
