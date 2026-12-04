@@ -11,6 +11,7 @@ All fingerprints here are SYNTHETIC.
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 
 from cheeseless.domain.dlp import KGRAM_SIZE, DlpScanner, build_fingerprints
 from cheeseless.domain.request_scan import (
@@ -31,7 +32,7 @@ def _scanner(*hidden: bytes) -> DlpScanner:
     return DlpScanner(build_fingerprints("a" * 64, artifacts, [b"public"]))
 
 
-def _body(block: dict[str, object], role: str = "user") -> bytes:
+def _body(block: Mapping[str, object], role: str = "user") -> bytes:
     return json.dumps({"messages": [{"role": role, "content": [block]}]}).encode()
 
 
@@ -48,7 +49,7 @@ def test_a_single_convergent_window_in_a_tool_result_only_warns() -> None:
     assert len(result.warnings) == 1
     warning = result.warnings[0]
     assert warning.rule == "kgram"
-    assert warning.location == "message=0 role=user block=tool_result"
+    assert warning.location == "message=0 role=user block=tool_result kgrams=1"
     assert scan_request_json(_tool_result(WINDOW.decode()), scanner) is None
 
 
@@ -101,3 +102,73 @@ def test_warnings_carry_no_content() -> None:
     result = scan_request(_tool_result(WINDOW.decode()), _scanner(WINDOW))
     for warning in result.warnings:
         assert WINDOW.decode() not in repr(warning)
+
+
+def _windows(count: int) -> str:
+    """Text with exactly ``count`` distinct hidden windows of LEAK."""
+    return LEAK[: KGRAM_SIZE + count - 1].decode()
+
+
+def test_one_below_the_threshold_warns_and_the_threshold_blocks() -> None:
+    scanner = _scanner(LEAK)
+    below = _windows(TOOL_RESULT_KGRAM_THRESHOLD - 1)
+    assert len(scanner.kgram_hits(below.encode())) == TOOL_RESULT_KGRAM_THRESHOLD - 1
+    assert scan_request(_tool_result(below), scanner).hit is None
+    assert scan_request(_tool_result(_windows(TOOL_RESULT_KGRAM_THRESHOLD)), scanner).hit
+
+
+def test_a_sentinel_in_a_later_leaf_blocks_after_tolerated_windows() -> None:
+    block = {
+        "type": "tool_result",
+        "tool_use_id": "t1",
+        "content": [
+            {"type": "text", "text": WINDOW.decode()},
+            {"type": "text", "text": SENTINEL.decode()},
+        ],
+    }
+    result = scan_request(_body(block), _scanner(WINDOW, SENTINEL))
+    assert result.hit is not None and result.hit.rule == "literal"
+
+
+def test_a_tool_result_outside_a_user_message_is_strict() -> None:
+    block = {"type": "tool_result", "tool_use_id": "t1", "content": WINDOW.decode()}
+    result = scan_request(_body(block, role="assistant"), _scanner(WINDOW))
+    assert result.hit is not None and result.hit.rule == "kgram"
+
+
+def test_a_window_in_an_object_key_blocks() -> None:
+    body = json.dumps(
+        {
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "x"}],
+                }
+            ],
+            "metadata": {WINDOW.decode(): 1},
+        }
+    ).encode()
+    result = scan_request(body, _scanner(WINDOW))
+    assert result.hit is not None and result.hit.rule == "kgram"
+
+
+def test_duplicate_keys_make_every_tool_result_strict() -> None:
+    clean = _tool_result("x")[1:-1].decode()  # '"messages": [...]'
+    leaky = _tool_result(WINDOW.decode())[1:-1].decode()
+    body = ("{" + leaky + ", " + clean + "}").encode()
+    result = scan_request(body, _scanner(WINDOW))
+    assert result.hit is None  # the shadowed copy is invisible to the decoded scan
+    assert result.tolerated == frozenset()  # so the raw pass stays strict for it
+    shadowing = ("{" + clean + ", " + leaky + "}").encode()
+    assert scan_request(shadowing, _scanner(WINDOW)).hit is not None
+
+
+def test_tolerated_hashes_accumulate_across_blocks() -> None:
+    scanner = _scanner(LEAK)
+    first = {"type": "tool_result", "tool_use_id": "a", "content": _windows(3)}
+    second = {"type": "tool_result", "tool_use_id": "b", "content": LEAK[40:64].decode()}
+    body = json.dumps({"messages": [{"role": "user", "content": [first, second]}]}).encode()
+    result = scan_request(body, scanner)
+    assert result.hit is None
+    assert len(result.warnings) == 2
+    assert len(result.tolerated) == 4

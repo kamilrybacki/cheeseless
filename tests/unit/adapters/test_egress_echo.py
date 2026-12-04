@@ -253,7 +253,7 @@ def test_a_convergent_window_read_back_in_a_tool_result_is_admitted_with_a_warni
     request_warnings = [item for item in calls.warnings if item[3] == "request"]
     assert len(request_warnings) == 1
     assert request_warnings[0][1] == "kgram"
-    assert request_warnings[0][4] == "message=0 role=user block=tool_result"
+    assert request_warnings[0][4] == "message=0 role=user block=tool_result kgrams=1"
     assert not [item for item in calls.warnings if item[3] == "echo"]
 
 
@@ -278,3 +278,14 @@ def test_the_raw_byte_pass_does_not_reblock_a_tolerated_window() -> None:
     assert flow.response is None
     assert calls.hits == []
     assert [item[3] for item in calls.warnings] == ["request"]
+
+
+def test_a_tolerated_window_shadowed_by_a_duplicate_key_is_blocked() -> None:
+    calls = Calls()
+    addon = calls.addon(_scanner(OTHER))
+    leaky = _tool_result(b"x = 1 " + OTHER)[1:-1]
+    clean = _tool_result(b"x = 1")[1:-1]
+    flow = _request_flow(b"{" + leaky + b", " + clean + b"}")
+    addon.request(flow)
+    assert flow.response is not None
+    assert flow.response.status_code == 403

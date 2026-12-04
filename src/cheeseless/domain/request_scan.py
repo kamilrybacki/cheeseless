@@ -11,11 +11,19 @@ still blocked when it carries a literal sentinel or at least
 ``TOOL_RESULT_KGRAM_THRESHOLD`` distinct hidden k-grams, which is what reading a
 hidden file back looks like. Every other request block stays strict: one k-gram
 blocks.
+
+Tolerance needs two things. The block must sit in a ``user`` message, the only role
+that legitimately carries tool results. The body must also be fully covered by this
+decoded scan: no duplicate object keys (``json.loads`` keeps only the last copy), and
+every object key is scanned strictly. Otherwise the caller's raw-byte pass, which
+skips tolerated hashes, could miss a copy of them that this scan never saw. A body
+that fails either condition scans every block strictly.
 """
 
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -66,7 +74,7 @@ def _scan_text(scanner: DlpScanner, text: str, location: str) -> ScanHit | None:
 
 
 def _scan_blocks(
-    scanner: DlpScanner, message: int, role: object, content: list[Any]
+    scanner: DlpScanner, message: int, role: object, content: list[Any], tolerant: bool
 ) -> RequestScan:
     warnings: list[ScanHit] = []
     tolerated: set[int] = set()
@@ -77,12 +85,13 @@ def _scan_blocks(
         body = {key: value for key, value in item.items() if key != "type"}
         location = request_location(message, role, block)
         leaves = [text for _location, text in iter_leaves(body, "block")]
-        if block == TOOL_RESULT:
+        if tolerant and role == "user" and block == TOOL_RESULT:
             hit, found = _scan_tool_result(scanner, leaves, location)
             if hit is not None:
                 return RequestScan(hit, tuple(warnings), frozenset(tolerated))
             if found:
-                warnings.append(ScanHit("kgram", f"{min(found):016x}", location=location))
+                counted = f"{location} kgrams={len(found)}"
+                warnings.append(ScanHit("kgram", f"{min(found):016x}", location=counted))
                 tolerated |= found
             continue
         for text in leaves:
@@ -92,7 +101,7 @@ def _scan_blocks(
     return RequestScan(None, tuple(warnings), frozenset(tolerated))
 
 
-def _scan_message(scanner: DlpScanner, index: int, message: object) -> RequestScan:
+def _scan_message(scanner: DlpScanner, index: int, message: object, tolerant: bool) -> RequestScan:
     if not isinstance(message, dict):
         return RequestScan()
     role = message.get("role")
@@ -100,8 +109,19 @@ def _scan_message(scanner: DlpScanner, index: int, message: object) -> RequestSc
     if isinstance(content, str):
         return RequestScan(_scan_text(scanner, content, request_location(index, role, "text")))
     if isinstance(content, list):
-        return _scan_blocks(scanner, index, role, content)
+        return _scan_blocks(scanner, index, role, content, tolerant)
     return RequestScan()
+
+
+def _iter_keys(value: Any) -> Iterator[str]:
+    """Every object key of a decoded JSON value, at any depth."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            yield key
+            yield from _iter_keys(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _iter_keys(item)
 
 
 def scan_request(body: bytes, scanner: DlpScanner) -> RequestScan:
@@ -111,18 +131,31 @@ def scan_request(body: bytes, scanner: DlpScanner) -> RequestScan:
     scanned strictly with the ``other`` location. The raw-byte scan remains the
     caller's job.
     """
+    duplicates = False
+
+    def _pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        nonlocal duplicates
+        result = dict(pairs)
+        duplicates = duplicates or len(result) != len(pairs)
+        return result
+
     try:
-        document = json.loads(body)
+        document = json.loads(body, object_pairs_hook=_pairs)
     except ValueError:
         return RequestScan()
     if not isinstance(document, dict):
         return RequestScan()
+    tolerant = not duplicates
+    for key in _iter_keys(document):
+        hit = _scan_text(scanner, key, OTHER)
+        if hit is not None:
+            return RequestScan(hit)
     warnings: list[ScanHit] = []
     tolerated: set[int] = set()
     messages = document.get("messages")
     if isinstance(messages, list):
         for index, message in enumerate(messages):
-            result = _scan_message(scanner, index, message)
+            result = _scan_message(scanner, index, message, tolerant)
             warnings.extend(result.warnings)
             tolerated |= result.tolerated
             if result.hit is not None:

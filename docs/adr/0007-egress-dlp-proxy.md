@@ -29,7 +29,9 @@ Host-side MITM proxy (mitmproxy addon): only content inspection closes these pat
   fewer than 64 distinct non-echo hidden k-grams is admitted and logged as a `direction=request`
   warning; at 64 or more, or on any literal, it blocks. Every other request block stays strict.
   Code written to a spec shares short windows with the hidden tests; reading a hidden file
-  back crosses the threshold. The raw-byte pass does not re-block on tolerated hashes.
+  back crosses the threshold. Only `user` messages get the tolerance, and only when the body
+  has no duplicate object keys; object keys are always scanned strictly. The raw-byte pass
+  does not re-block on tolerated hashes.
 - A hit stops forwarding and tears the sandbox down (`BLOCKED`, holdout rotates). The alert
   carries host, rule, id, direction and a structural location (`message=N role=R block=B`,
   `block=B` for a response, or `other`), never content.
