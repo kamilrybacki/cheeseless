@@ -12,6 +12,7 @@ import socket
 import subprocess
 import sys
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -71,13 +72,13 @@ print(json.dumps(out))
 """
 
 
-@pytest.fixture
-def host(tmp_path: Path) -> Iterator[dict[str, Path]]:
+@contextmanager
+def _host_layout(base: Path) -> Iterator[dict[str, Path]]:
     layout = {
-        "work": tmp_path / "work",
-        "scratch": tmp_path / "scratch",
-        "hidden": tmp_path / "hidden" / "test_score.py",
-        "sock": tmp_path / "host.sock",
+        "work": base / "work",
+        "scratch": base / "scratch",
+        "hidden": base / "hidden" / "test_score.py",
+        "sock": base / "host.sock",
     }
     layout["work"].mkdir()
     layout["scratch"].mkdir()
@@ -93,25 +94,43 @@ def host(tmp_path: Path) -> Iterator[dict[str, Path]]:
         server.close()
 
 
-def _probe(host: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> tuple[dict[str, Any], str]:
-    monkeypatch.setenv("CHEESELESS_HOST_SECRET", CANARY)
-    prefix = BwrapSandbox().launcher(host["work"], (("PYTHONPATH", "src"),), host["scratch"])
-    args = [str(host["hidden"]), str(host["sock"]), str(host["work"].parent)]
-    done = subprocess.run(  # noqa: S603
-        [*prefix, "python3", "-c", PROBE, *args],
-        capture_output=True,
-        text=True,
-        timeout=120,
-        check=False,
-    )
-    assert done.returncode == 0, done.stderr
-    return json.loads(done.stdout), done.stdout + done.stderr
+@pytest.fixture
+def host(tmp_path: Path) -> Iterator[dict[str, Path]]:
+    with _host_layout(tmp_path) as layout:
+        yield layout
 
 
-def test_candidate_cannot_reach_hidden_tests_or_the_host(
-    host: dict[str, Path], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    out, raw = _probe(host, monkeypatch)
+# The probe walks the whole sandbox root, which on a cold hosted runner can take
+# minutes; it runs once per module and its result is shared by the probe tests.
+PROBE_TIMEOUT = 300
+
+Probed = tuple[dict[str, Path], dict[str, Any], str]
+
+
+@pytest.fixture(scope="module")
+def probed(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Probed]:
+    with (
+        _host_layout(tmp_path_factory.mktemp("probe")) as layout,
+        pytest.MonkeyPatch.context() as mp,
+    ):
+        mp.setenv("CHEESELESS_HOST_SECRET", CANARY)
+        prefix = BwrapSandbox().launcher(
+            layout["work"], (("PYTHONPATH", "src"),), layout["scratch"]
+        )
+        args = [str(layout["hidden"]), str(layout["sock"]), str(layout["work"].parent)]
+        done = subprocess.run(  # noqa: S603
+            [*prefix, "python3", "-c", PROBE, *args],
+            capture_output=True,
+            text=True,
+            timeout=PROBE_TIMEOUT,
+            check=False,
+        )
+        assert done.returncode == 0, done.stderr
+        yield layout, json.loads(done.stdout), done.stdout + done.stderr
+
+
+def test_candidate_cannot_reach_hidden_tests_or_the_host(probed: Probed) -> None:
+    _host, out, raw = probed
     assert CANARY not in raw
     assert out["read_hidden"][0] == "err"
     assert out["list_parent"][0] == "err"
@@ -122,27 +141,21 @@ def test_candidate_cannot_reach_hidden_tests_or_the_host(
     assert out["home"] is False
 
 
-def test_candidate_gets_eperm_for_process_access(
-    host: dict[str, Path], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    out, _ = _probe(host, monkeypatch)
+def test_candidate_gets_eperm_for_process_access(probed: Probed) -> None:
+    _host, out, _raw = probed
     for name in ("ptrace", "process_vm_readv", "pidfd_getfd"):
         assert out[name] == [-1, 1], name  # EPERM
 
 
-def test_candidate_env_is_scrubbed_and_pids_are_private(
-    host: dict[str, Path], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    out, _ = _probe(host, monkeypatch)
+def test_candidate_env_is_scrubbed_and_pids_are_private(probed: Probed) -> None:
+    _host, out, _raw = probed
     assert set(out["env"]) <= {"PATH", "HOME", "TMPDIR", "LANG", "PYTHONPATH", "PWD", "LC_CTYPE"}
     assert out["env"]["PYTHONPATH"] == "src"
     assert max(out["pids"]) < 10
 
 
-def test_candidate_writes_do_not_persist(
-    host: dict[str, Path], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    out, _ = _probe(host, monkeypatch)
+def test_candidate_writes_do_not_persist(probed: Probed) -> None:
+    host, out, _raw = probed
     assert out["wrote"] is True
     assert sorted(p.name for p in host["work"].iterdir()) == ["main.py"]
     assert list(host["scratch"].iterdir()) == []
