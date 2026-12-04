@@ -237,7 +237,9 @@ class PaneRelay:
             elif key.data == _MASTER:
                 if not self._pump_output():
                     return False
-            elif key.data == _CLIENT:
+            elif key.data == _CLIENT and key.fileobj is self._client:
+                # A pty event earlier in this batch may have dropped the client;
+                # its read event is then stale and is skipped.
                 self._pump_input()
         return True
 

@@ -288,3 +288,36 @@ def test_a_symlinked_parent_is_refused(short_dir):
     link.symlink_to(real)
     with pytest.raises(PaneSocketError, match="private directory"):
         prepare_fixed_socket(link / "coder.sock")
+
+
+def test_a_client_dropped_earlier_in_one_select_batch_is_not_pumped(tmp_path: Path) -> None:
+    """One select() can report the pty and the client together. If writing the pty
+    output to the client fails, the client is dropped; its stale read event from the
+    same batch must be skipped, not end the relay."""
+    import selectors
+
+    from cheeseless.adapters.outbound.pane import relay as relay_module
+
+    master, slave = os.openpty()
+    ours, theirs = socket.socketpair()
+    r = PaneRelay(master, base_dir=tmp_path)
+    r._client = ours
+    r._sel.register(ours, selectors.EVENT_READ, relay_module._CLIENT)
+    keys = [
+        (selectors.SelectorKey(master, master, selectors.EVENT_READ, relay_module._MASTER), 1),
+        (r._sel.get_key(ours), 1),
+    ]
+
+    def drop_on_output() -> bool:
+        r._drop_client()
+        return True
+
+    r._sel.select = lambda timeout=None: keys  # type: ignore[method-assign]
+    r._pump_output = drop_on_output  # type: ignore[method-assign]
+    try:
+        assert r._dispatch_once() is True
+        assert r._client is None
+    finally:
+        theirs.close()
+        r.close()
+        os.close(slave)
