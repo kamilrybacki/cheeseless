@@ -32,6 +32,9 @@ KGRAM_SIZE = 24
 MASK = (1 << 64) - 1
 BASE = 257
 DLP_RULES = ("literal", "kgram", "archive", "encoded", "protocol")
+DIRECTION_REQUEST = "request"
+DIRECTION_RESPONSE = "response"
+DLP_DIRECTIONS = (DIRECTION_REQUEST, DIRECTION_RESPONSE)
 ARCHIVE_INPUT_LIMIT = 16 * 1024 * 1024
 ARCHIVE_EXPANDED_LIMIT = 32 * 1024 * 1024
 ARCHIVE_MEMBER_LIMIT = 8 * 1024 * 1024
@@ -436,17 +439,35 @@ class DlpScanner:
 
 @dataclass
 class StreamScanner:
-    """Forward only bytes already known clean, keeping the D16 tail back."""
+    """Forward only bytes already known clean, keeping the D16 tail back.
+
+    With ``warn_kgram`` a k-gram hit does not stop the stream: it is recorded once per
+    fingerprint in ``warnings`` and the bytes keep flowing. Literal hits stay fatal.
+    """
 
     scanner: DlpScanner
+    warn_kgram: bool = False
     _pending: bytearray = field(default_factory=bytearray)
     _carry: bytes = b""
     _hit: ScanHit | None = None
     _done: bool = False
+    _warnings: list[ScanHit] = field(default_factory=list)
 
     @property
     def hit(self) -> ScanHit | None:
         return self._hit
+
+    @property
+    def warnings(self) -> tuple[ScanHit, ...]:
+        return tuple(self._warnings)
+
+    def _tolerated(self, hit: ScanHit) -> bool:
+        """True when ``hit`` is a k-gram warning rather than a fatal hit."""
+        if not self.warn_kgram or hit.rule != "kgram":
+            return False
+        if all(item.fingerprint_id != hit.fingerprint_id for item in self._warnings):
+            self._warnings.append(hit)
+        return True
 
     @property
     def holdback(self) -> int:
@@ -460,7 +481,7 @@ class StreamScanner:
             return self.close()
         combined = self._carry + chunk
         hit = self.scanner.scan(combined)
-        if hit is not None:
+        if hit is not None and not self._tolerated(hit):
             self._hit = hit
             self._pending.clear()
             self._carry = b""
@@ -489,7 +510,7 @@ class StreamScanner:
         self._done = True
         if self._pending:
             hit = self.scanner.scan(bytes(self._pending))
-            if hit is not None:
+            if hit is not None and not self._tolerated(hit):
                 self._hit = hit
                 self._pending.clear()
                 return b""
@@ -505,12 +526,18 @@ class BodyScanner:
     A tar header lives at byte 257, so the first bytes are held until the format is
     known. Archives are buffered whole (bounded) and released only after a clean
     recursive inspection; ordinary bodies use the D16 hold-back stream.
+
+    With ``warn_kgram`` (provider-to-agent bodies) a k-gram hit in a plain body is
+    recorded in ``warnings`` and the bytes pass through unchanged. Archive hits stay
+    fatal: inspection stops at the first hit, so a literal could hide behind a k-gram.
     """
 
     SNIFF_BYTES = 512
 
-    def __init__(self, scanner: DlpScanner) -> None:
+    def __init__(self, scanner: DlpScanner, *, warn_kgram: bool = False) -> None:
         self.scanner = scanner
+        self.warn_kgram = warn_kgram
+        self._warnings: list[ScanHit] = []
         self._mode: str | None = None
         self._sniff = bytearray()
         self._stream: StreamScanner | None = None
@@ -521,6 +548,16 @@ class BodyScanner:
     @property
     def hit(self) -> ScanHit | None:
         return self._hit
+
+    @property
+    def warnings(self) -> tuple[ScanHit, ...]:
+        """Distinct k-gram warnings (first occurrence each) seen so far."""
+        merged = list(self._warnings)
+        if self._stream is not None:
+            for item in self._stream.warnings:
+                if all(seen.fingerprint_id != item.fingerprint_id for seen in merged):
+                    merged.append(item)
+        return tuple(merged)
 
     def fail(self, rule: str = "protocol", fingerprint_id: str = "proxy-error") -> None:
         """Fail closed after an internal scanner error."""
@@ -536,7 +573,7 @@ class BodyScanner:
             return self.close()
         if self._mode == "stream":
             if self._stream is None:  # pragma: no cover - mode implies stream
-                self._stream = StreamScanner(self.scanner)
+                self._stream = StreamScanner(self.scanner, self.warn_kgram)
             return self._stream.feed(chunk)
         if self._mode == "archive":
             self._archive.extend(chunk)
@@ -555,7 +592,7 @@ class BodyScanner:
             return b""
         if len(self._sniff) >= self.SNIFF_BYTES:
             self._mode = "stream"
-            self._stream = StreamScanner(self.scanner)
+            self._stream = StreamScanner(self.scanner, self.warn_kgram)
             buffered = bytes(self._sniff)
             self._sniff.clear()
             out = self._stream.feed(buffered)
@@ -596,6 +633,9 @@ class BodyScanner:
             return data
         hit = self.scanner.scan(data)
         if hit is not None:
+            if self.warn_kgram and hit.rule == "kgram":
+                self._warnings.append(hit)
+                return data
             self._hit = hit
             return b""
         return data

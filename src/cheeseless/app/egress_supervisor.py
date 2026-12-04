@@ -4,8 +4,12 @@ The proxy cannot cut a flow already in transit, so a hit is only advisory to the
 proxy stream: this supervisor drops the response (the addon does), persists a
 signed ``BLOCKED`` result, rotates the holdout without touching lineage budget or
 freeze identity, tears down the whole agent process tree through a host callback,
-and alerts the operator with host, rule and fingerprint id only. No content ever
-enters the event log or the alert.
+and alerts the operator with host, rule, fingerprint id and direction only. No content
+ever enters the event log or the alert.
+
+A ``kgram`` hit in a RESPONSE (provider to agent) is not a block: the model cannot leak
+bytes it never received, and the request scan already guards the way in. ``warn`` records
+it as a non-fatal event and nothing else. Every other hit stays fatal.
 """
 
 from __future__ import annotations
@@ -17,13 +21,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from cheeseless.app.holdout import rotate_holdout
+from cheeseless.domain.dlp import DLP_DIRECTIONS
 from cheeseless.domain.freeze import FrozenTask
 from cheeseless.domain.result import Result, sign
 from cheeseless.domain.status import Status
 from cheeseless.ports.repository import Repository
 from cheeseless.ports.store import Store
 
-Alert = Callable[[str, str, str], None]
+Alert = Callable[[str, str, str, str], None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,18 +36,22 @@ class EgressBlock:
     host: str
     rule: str
     fingerprint_id: str
+    direction: str = "request"
 
     def __post_init__(self) -> None:
         for value in (self.host, self.rule, self.fingerprint_id):
             if not value or not value.isprintable() or len(value) > 128:
                 raise ValueError("invalid egress block field")
+        if self.direction not in DLP_DIRECTIONS:
+            raise ValueError("invalid egress block direction")
 
 
-def _stderr_alert(host: str, rule: str, fingerprint_id: str) -> None:
+def _stderr_alert(host: str, rule: str, fingerprint_id: str, direction: str) -> None:
     import sys
 
     sys.stderr.write(
-        f"cheeseless: egress blocked host={host} rule={rule} fingerprint={fingerprint_id}\n"
+        f"cheeseless: egress blocked host={host} rule={rule} fingerprint={fingerprint_id}"
+        f" direction={direction}\n"
     )
     sys.stderr.flush()
 
@@ -82,6 +91,15 @@ class EgressSupervisor:
     def last(self) -> EgressBlock | None:
         return self._last
 
+    def warn(self, block: EgressBlock) -> None:
+        """Record a non-fatal hit: one event line, no result, no rotation, no teardown."""
+        self._store.log_event(
+            self._task_id,
+            "egress",
+            f"dlp_warning direction={block.direction} host={block.host}"
+            f" rule={block.rule} id={block.fingerprint_id}",
+        )
+
     def block(self, block: EgressBlock) -> None:
         with self._lock:
             if self._handled:
@@ -101,7 +119,8 @@ class EgressSupervisor:
             self._store.log_event(
                 self._task_id,
                 "egress",
-                f"dlp_blocked host={block.host} rule={block.rule} id={block.fingerprint_id}",
+                f"dlp_blocked direction={block.direction} host={block.host}"
+                f" rule={block.rule} id={block.fingerprint_id}",
             )
         except Exception as exc:  # noqa: BLE001
             failure = failure or exc
@@ -110,7 +129,7 @@ class EgressSupervisor:
         except Exception as exc:  # noqa: BLE001
             failure = failure or exc
         try:
-            self._alert(block.host, block.rule, block.fingerprint_id)
+            self._alert(block.host, block.rule, block.fingerprint_id, block.direction)
         except Exception as exc:  # noqa: BLE001
             failure = failure or exc
         if failure is not None:
@@ -137,7 +156,9 @@ class EgressSupervisor:
             criteria=(),
         )
         signed = sign(result, self._store.hmac_key())
-        self._store.save_result(signed, operator_cause="egress DLP hit")
+        self._store.save_result(
+            signed, operator_cause=f"egress DLP hit direction={block.direction}"
+        )
 
 
 __all__ = ["EgressBlock", "EgressSupervisor"]

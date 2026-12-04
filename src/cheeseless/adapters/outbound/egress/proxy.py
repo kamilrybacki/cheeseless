@@ -20,7 +20,12 @@ from pathlib import Path
 from mitmproxy import options as mitm_options
 from mitmproxy.tools.dump import DumpMaster
 
-from cheeseless.adapters.outbound.egress.addon import AuditCallback, EgressAddon, HitCallback
+from cheeseless.adapters.outbound.egress.addon import (
+    AuditCallback,
+    EgressAddon,
+    HitCallback,
+    WarningCallback,
+)
 from cheeseless.adapters.outbound.egress.bridge import UnixToTcpBridge
 from cheeseless.domain.dlp import DlpScanner, Fingerprints
 from cheeseless.domain.egress_policy import EgressPolicy
@@ -48,6 +53,7 @@ class EgressProxy:
     fingerprints: Fingerprints
     on_hit: HitCallback | None = None
     on_audit: AuditCallback | None = None
+    on_warning: WarningCallback | None = None
     _master: DumpMaster | None = field(default=None, init=False)
     _thread: threading.Thread | None = field(default=None, init=False)
     _bridge: UnixToTcpBridge | None = field(default=None, init=False)
@@ -85,6 +91,7 @@ class EgressProxy:
             DlpScanner(self.fingerprints),
             self.on_hit,
             self.on_audit,
+            self.on_warning,
         )
 
         def runner() -> None:

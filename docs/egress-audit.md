@@ -47,3 +47,26 @@ No exception text, host from an unvalidated source or request content reaches th
 the client response or the operator alert. `tests/security/test_egress_audit_canary.py`
 drives real TLS traffic through the real proxy and checks the positive control, the
 blocked path, the denied path and both audit-failure paths for canaries.
+
+## DLP hit direction, response k-gram warnings and preserved work
+
+Every DLP hit carries a direction, `request` (agent to provider) or `response` (provider to
+agent), in the hit callback, `EgressBlock`, the persisted `BLOCKED` cause, the event line
+(`dlp_blocked direction=... host=... rule=... id=...`) and the alert. Only host, rule,
+fingerprint id and direction are recorded, never payload bytes.
+
+A `kgram` hit in a response is a warning, not a kill (amends Q49). A model cannot leak hidden
+bytes it never received, and the request scan already guards the path towards the model.
+Killing on it caused a deterministic loop: the same fingerprint on every restart, a holdout
+rotation each time and the implementer's work lost. The proxy records
+`dlp_warning direction=response host=... rule=kgram id=...` once per flow and fingerprint and
+forwards the bytes unchanged; the tail hold-back never stalls the stream. Still fatal: any
+request-side hit, a response `literal` (sentinel or canary) hit, archive hits (inspection
+stops at the first hit, so a literal could hide behind a k-gram), protocol and proxy errors.
+
+On a fatal teardown of an implementer session the host first copies the agent-visible
+working tree (no `.venv`, caches or `.git`; symlinks are not followed) to
+`<state>/dev/preserved/<lineage>/<UTC timestamp>/` with mode 0700, logs `dlp_preserved
+path=... files=N` and prints the path. `dev --resume` does not restore it automatically:
+the copy may contain the text that tripped the scanner, and restoring it could recreate the
+request-side kill loop, so the operator reviews it first.

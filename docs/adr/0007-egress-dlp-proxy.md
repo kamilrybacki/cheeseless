@@ -28,9 +28,9 @@ Host-side MITM proxy (mitmproxy addon): only content inspection closes these pat
   clean recursive inspection; over-cap, encrypted or uninspectable content is blocked (D9, D16).
 - Streaming forces `Accept-Encoding: identity` and blocks encoded streams; a chunk is forwarded
   once scanned, holding back max(longest pattern, k − 1) (D16, I7).
-- On a hit, forwarding stops and the proxy tells the session supervisor to tear down the sandbox
-  (`flow.kill()` cannot cut in-transit flows); session ends `BLOCKED`, holdout rotates, operator
-  gets host, rule and fingerprint id, never content (Q49, R2).
+- A hit stops forwarding and the supervisor tears the sandbox down: `BLOCKED`, holdout rotates,
+  alert has host, rule, id, direction, never content (Q49, R2). A response `kgram` hit only warns
+  (the model cannot leak bytes it never got); work is preserved on teardown (egress-audit.md).
 
 ## Consequences
 - ✅ Known copies of hidden content are blocked on every allowed host and model-side tool.
