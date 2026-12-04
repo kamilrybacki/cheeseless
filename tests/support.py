@@ -15,6 +15,19 @@ def src_root() -> Path:
     return Path(__file__).resolve().parents[1] / "src"
 
 
+def parent_of(stat: str) -> int | None:
+    """The PPID in a ``/proc/<pid>/stat`` line, or None when it is malformed.
+
+    Field 2 is ``(comm)``, which may hold spaces and parentheses, so the fields
+    after it are split from the last closing parenthesis, never from the start.
+    """
+    _head, paren, tail = stat.rpartition(")")
+    fields = tail.split()
+    if not paren or len(fields) < 2 or not fields[1].isdigit():
+        return None
+    return int(fields[1])
+
+
 def find_child_pid(parent_pid: int, timeout: float = 10.0) -> int | None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -23,13 +36,11 @@ def find_child_pid(parent_pid: int, timeout: float = 10.0) -> int | None:
             if not entry.name.isdigit():
                 continue
             try:
-                parts = (entry / "stat").read_text().split()
+                ppid = parent_of((entry / "stat").read_text())
             except OSError:
                 continue
-            if len(parts) < 4:
-                continue
-            if int(parts[3]) == parent_pid:
-                return int(parts[0])
+            if ppid == parent_pid:
+                return int(entry.name)
     return None
 
 
