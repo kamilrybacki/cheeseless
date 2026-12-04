@@ -1,0 +1,255 @@
+"""Event-gated decoding of provider SSE response streams (ADR 0007).
+
+Raw-byte scanning cannot see a fingerprint that the provider splits across
+``content_block_delta`` events: each delta is its own JSON-escaped ``data:`` line.
+This gate decodes every complete SSE event, scans the decoded text per content
+block, and only then releases the event's bytes. A decoded literal hit withholds
+the event that completes it, so a match never reaches the agent.
+
+Memory is bounded: one event (``SSE_EVENT_LIMIT`` bytes), one tool-input buffer per
+block (``SSE_TOOL_INPUT_LIMIT`` characters) and ``SSE_BLOCK_LIMIT`` live block
+indices. Past the tool-input cap that block's JSON is not decoded; its raw wire
+bytes are still scanned by the raw path and the rolling decoded tail continues.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from typing import Any
+
+from cheeseless.domain.dlp import DlpScanner, ScanHit
+
+SSE_EVENT_LIMIT = 4 * 1024 * 1024
+SSE_TOOL_INPUT_LIMIT = 1024 * 1024
+SSE_BLOCK_LIMIT = 64
+
+_BLANK_LINE = re.compile(rb"\r?\n\r?\n")
+_LINE_END = re.compile(rb"\r?\n")
+_DECODED_FIELDS = {"text_delta": "text", "thinking_delta": "thinking"}
+_TOOL_DELTA = "input_json_delta"
+_TOOL_BLOCK = "tool_use"
+
+
+def iter_leaves(value: Any, location: str) -> Iterator[tuple[str, str]]:
+    """Every string leaf of a decoded JSON value, with its dotted location."""
+    if isinstance(value, str):
+        yield location, value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield from iter_leaves(item, f"{location}.{key}")
+    elif isinstance(value, list):
+        for position, item in enumerate(value):
+            yield from iter_leaves(item, f"{location}[{position}]")
+
+
+def _text_bytes(text: str) -> bytes:
+    return text.encode("utf-8", "surrogatepass")
+
+
+def _data_of(event: bytes) -> bytes | None:
+    """The joined ``data:`` payload of one SSE event, or None when it has none."""
+    parts: list[bytes] = []
+    for line in _LINE_END.split(event):
+        if line.startswith(b"data:"):
+            value = line[5:]
+            parts.append(value[1:] if value.startswith(b" ") else value)
+    if not parts:
+        return None
+    return b"\n".join(parts)
+
+
+@dataclass
+class _Block:
+    tail: bytes = b""
+    tool: bool = False
+    tool_json: list[str] = field(default_factory=list)
+    tool_size: int = 0
+    tool_overflow: bool = False
+
+
+class SseGate:
+    """Holds each SSE event until its decoded content has been scanned."""
+
+    def __init__(self, scanner: DlpScanner) -> None:
+        self._scanner = scanner
+        self._pending = bytearray()
+        self._blocks: dict[int, _Block] = {}
+        self._warnings: list[ScanHit] = []
+        self._hit: ScanHit | None = None
+        self._closed = False
+
+    @property
+    def hit(self) -> ScanHit | None:
+        """The fatal hit, if any. Once set, nothing further is released."""
+        return self._hit
+
+    @property
+    def warnings(self) -> tuple[ScanHit, ...]:
+        """Distinct k-gram warnings (first occurrence per fingerprint)."""
+        return tuple(self._warnings)
+
+    def feed(self, chunk: bytes) -> bytes:
+        """Consume raw bytes and return the complete events that are clean."""
+        if self._closed or self._hit is not None:
+            return b""
+        self._pending.extend(chunk)
+        released = bytearray()
+        while True:
+            match = _BLANK_LINE.search(self._pending)
+            if match is None:
+                break
+            event = bytes(self._pending[: match.end()])
+            del self._pending[: match.end()]
+            self._process(event)
+            if self._hit is not None:
+                return b""
+            released.extend(event)
+        if len(self._pending) > SSE_EVENT_LIMIT:
+            self._fatal("sse-event-cap")
+            return b""
+        return bytes(released)
+
+    def close(self) -> bytes:
+        """End of body: decode the trailing event and flush unterminated tool input."""
+        if self._closed:
+            return b""
+        self._closed = True
+        if self._hit is not None:
+            return b""
+        released = bytes(self._pending)
+        self._pending.clear()
+        if released:
+            self._process(released)
+        for index in list(self._blocks):
+            self._finish(self._blocks.pop(index))
+        if self._hit is not None:
+            return b""
+        return released
+
+    # -- event dispatch -------------------------------------------------------
+
+    def _process(self, event: bytes) -> None:
+        data = _data_of(event)
+        if data is None:
+            return
+        try:
+            obj = json.loads(data)
+        except ValueError:
+            return  # malformed JSON: the raw path has already scanned these bytes
+        if not isinstance(obj, dict):
+            return
+        index = obj.get("index")
+        if not isinstance(index, int) or isinstance(index, bool):
+            return
+        kind = obj.get("type")
+        if kind == "content_block_start":
+            self._start(index, obj.get("content_block"))
+        elif kind == "content_block_delta":
+            self._delta(index, obj.get("delta"))
+        elif kind == "content_block_stop":
+            state = self._blocks.pop(index, None)
+            if state is not None:
+                self._finish(state)
+
+    def _start(self, index: int, block: object) -> None:
+        if not isinstance(block, dict):
+            return
+        self._blocks.pop(index, None)
+        state = self._open(index)
+        if state is None:
+            return
+        state.tool = block.get("type") == _TOOL_BLOCK
+        body = {key: value for key, value in block.items() if key != "type"}
+        for _location, text in iter_leaves(body, "content_block"):
+            self._scan(_text_bytes(text))
+
+    def _delta(self, index: int, delta: object) -> None:
+        if not isinstance(delta, dict):
+            return
+        kind = delta.get("type")
+        if kind in _DECODED_FIELDS:
+            value = delta.get(_DECODED_FIELDS[kind])
+            state = self._open(index)
+            if state is not None and isinstance(value, str):
+                self._feed_tail(state, _text_bytes(value))
+        elif kind == _TOOL_DELTA:
+            partial = delta.get("partial_json")
+            state = self._open(index)
+            if state is not None and isinstance(partial, str):
+                state.tool = True
+                self._feed_tail(state, _text_bytes(partial))
+                self._buffer_tool(state, partial)
+
+    # -- scanning -------------------------------------------------------------
+
+    def _open(self, index: int) -> _Block | None:
+        state = self._blocks.get(index)
+        if state is not None:
+            return state
+        if len(self._blocks) >= SSE_BLOCK_LIMIT:
+            self._fatal("sse-block-cap")
+            return None
+        state = _Block()
+        self._blocks[index] = state
+        return state
+
+    def _feed_tail(self, state: _Block, data: bytes) -> None:
+        """Scan ``data`` with the block's rolling tail so windows may span events."""
+        window = state.tail + data
+        self._scan(window)
+        keep = self._scanner.holdback
+        state.tail = window[-keep:] if keep > 0 else b""
+
+    def _buffer_tool(self, state: _Block, partial: str) -> None:
+        if state.tool_overflow:
+            return
+        size = state.tool_size + len(partial)
+        if size > SSE_TOOL_INPUT_LIMIT:
+            state.tool_overflow = True
+            state.tool_json = []
+            return
+        state.tool_size = size
+        state.tool_json.append(partial)
+
+    def _finish(self, state: _Block) -> None:
+        """Decode a completed tool input and scan each of its string leaves."""
+        if not state.tool or state.tool_overflow or not state.tool_json:
+            return
+        document = "".join(state.tool_json)
+        state.tool_json = []
+        try:
+            value = json.loads(document)
+        except ValueError:
+            self._scan(_text_bytes(document))
+            return
+        for _location, text in iter_leaves(value, "tool_input"):
+            self._scan(_text_bytes(text))
+
+    def _scan(self, data: bytes) -> None:
+        if self._hit is not None or not data:
+            return
+        hit = self._scanner.scan(data)
+        if hit is None:
+            return
+        if hit.rule == "kgram":
+            if all(seen.fingerprint_id != hit.fingerprint_id for seen in self._warnings):
+                self._warnings.append(hit)
+            return
+        self._hit = hit
+        self._pending.clear()
+
+    def _fatal(self, fingerprint_id: str) -> None:
+        self._hit = ScanHit("protocol", fingerprint_id)
+        self._pending.clear()
+
+
+__all__ = [
+    "SSE_BLOCK_LIMIT",
+    "SSE_EVENT_LIMIT",
+    "SSE_TOOL_INPUT_LIMIT",
+    "SseGate",
+    "iter_leaves",
+]

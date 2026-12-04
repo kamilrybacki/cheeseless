@@ -31,12 +31,20 @@ from cheeseless.domain.dlp import (
 )
 from cheeseless.domain.egress_policy import Decision, EgressPolicy, normalize_host
 from cheeseless.domain.errors import CATALOGUE, ErrorCode, ErrorDetails, docs_anchor
+from cheeseless.domain.sse_gate import SseGate
+
+EVENT_STREAM_TYPE = "text/event-stream"
 
 # (host, rule, fingerprint id, direction): fatal. Never carries payload bytes.
 HitCallback = Callable[[str, str, str, str], None]
 # Same shape: a non-fatal warning (a k-gram in a response, provider to agent).
 WarningCallback = Callable[[str, str, str, str], None]
 AuditCallback = Callable[[AuditEvent], None]
+
+
+def _is_event_stream(headers: Any) -> bool:
+    raw = headers.get("content-type", "")
+    return str(raw).split(";", 1)[0].strip().lower() == EVENT_STREAM_TYPE
 
 
 def _wire_code(code: ErrorCode) -> str:
@@ -87,6 +95,7 @@ class EgressAddon:
         self._on_warning = on_warning or (lambda host, rule, fingerprint, direction: None)
         self._on_audit = on_audit or (lambda event: None)
         self._states: dict[str, BodyScanner] = {}
+        self._gates: dict[str, SseGate] = {}
 
     # -- request side ---------------------------------------------------------
 
@@ -177,6 +186,8 @@ class EgressAddon:
             return
         state = BodyScanner(self._scanner, warn_kgram=True)
         self._states[flow.id] = state
+        if _is_event_stream(response.headers):
+            self._gates[flow.id] = SseGate(self._scanner)
 
         def stream(chunk: bytes) -> list[bytes]:
             # An empty bytes chunk is the HTTP/1.1 chunked terminator, so a held-back
@@ -188,6 +199,7 @@ class EgressAddon:
 
     def response(self, flow: http.HTTPFlow) -> None:
         self._states.pop(flow.id, None)
+        self._gates.pop(flow.id, None)
         pending = flow.metadata.pop("cheeseless_pending", None)
         if pending is None:
             if not self._already_blocked(flow):
@@ -283,17 +295,26 @@ class EgressAddon:
     # -- helpers --------------------------------------------------------------
 
     def _stream(self, flow: http.HTTPFlow, state: BodyScanner, chunk: bytes) -> bytes:
+        gate = self._gates.get(flow.id)
         try:
             out = state.feed(chunk)
+            if gate is not None:
+                out = gate.feed(out)
+                if not chunk:
+                    out += gate.close()
         except Exception:  # noqa: BLE001 - fail closed on a scanner bug
             state.fail()
             out = b""
         host = flow.request.pretty_host
         for item in state.warnings:
             self._warn(flow, host, item)
-        hit = state.hit
+        if gate is not None:
+            for item in gate.warnings:
+                self._warn(flow, host, item)
+        hit = state.hit or (gate.hit if gate is not None else None)
         if hit is not None:
-            self._block(flow, host, hit, DIRECTION_RESPONSE, streaming=True)
+            if not flow.metadata.get("cheeseless_blocked"):
+                self._block(flow, host, hit, DIRECTION_RESPONSE, streaming=True)
             return b""
         return out
 
