@@ -35,6 +35,19 @@ _DECODED_FIELDS = {"text_delta": "text", "thinking_delta": "thinking"}
 _TOOL_DELTA = "input_json_delta"
 _TOOL_BLOCK = "tool_use"
 _BLOCK_KINDS = {"text": "text", "thinking": "thinking", _TOOL_BLOCK: "tool_use"}
+_PARTIAL_STOP = "sse-tool-json-partial"
+_PARTIAL_EOF = "sse-tool-json-partial-eof"
+_SIMPLE_ESCAPES = {
+    '"': '"',
+    "\\": "\\",
+    "/": "/",
+    "b": "\b",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+}
+_HEX = frozenset("0123456789abcdefABCDEF")
 
 
 def iter_leaves(value: Any, location: str) -> Iterator[tuple[str, str]]:
@@ -47,6 +60,59 @@ def iter_leaves(value: Any, location: str) -> Iterator[tuple[str, str]]:
     elif isinstance(value, list):
         for position, item in enumerate(value):
             yield from iter_leaves(item, f"{location}[{position}]")
+
+
+def _decode_literal(body: str) -> str:
+    """Decode the inside of one JSON string literal, one escape at a time.
+
+    Never fails open to the raw form: a malformed escape (``\\q``) keeps its character
+    and drops the backslash, as a lenient parser downstream would; a cut final escape is
+    dropped. Every valid escape around it is still decoded, and surrogate pairs are joined.
+    """
+    out: list[str] = []
+    position = 0
+    while position < len(body):
+        char = body[position]
+        if char != "\\" or position + 1 >= len(body):
+            if char != "\\":
+                out.append(char)
+            position += 1
+            continue
+        code = body[position + 1]
+        digits = body[position + 2 : position + 6]
+        if code == "u" and len(digits) == 4 and set(digits) <= _HEX:
+            out.append(chr(int(digits, 16)))
+            position += 6
+        elif code == "u" and set(digits) <= _HEX and position + 2 + len(digits) == len(body):
+            position = len(body)  # an escape cut off by the end of the input
+        else:
+            out.append(_SIMPLE_ESCAPES.get(code, code))
+            position += 2
+    text = "".join(out)
+    return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
+
+
+def partial_string_literals(document: str) -> Iterator[str]:
+    """Every string literal of a JSON text that may be cut off, decoded.
+
+    Outside a string a double quote always opens one, so the literals are found
+    without parsing the structure. A trailing unterminated literal is included.
+    """
+    start: int | None = None
+    escaped = False
+    for position, char in enumerate(document):
+        if start is None:
+            if char == '"':
+                start = position + 1
+        elif escaped:
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif char == '"':
+            yield _decode_literal(document[start:position])
+            start = None
+    if start is not None and start < len(document):
+        yield _decode_literal(document[start:])
 
 
 def _text_bytes(text: str) -> bytes:
@@ -155,7 +221,7 @@ class SseGate:
         if released:
             self._process(released)
         for index in list(self._blocks):
-            self._finish(self._blocks.pop(index))
+            self._finish(self._blocks.pop(index), at_eof=True)
         if self._hit is not None:
             return b""
         held = bytes(self._held)
@@ -254,21 +320,33 @@ class SseGate:
         state.tool_size = size
         state.tool_json.append(partial)
 
-    def _finish(self, state: _Block) -> None:
+    def _finish(self, state: _Block, *, at_eof: bool = False) -> None:
         """Decode a completed tool input and scan each of its string leaves."""
         if not state.tool or not state.tool_json:
             return
         document = "".join(state.tool_json)
         state.tool_json = []
+        if not document.strip():
+            return  # a tool call without arguments streams an empty input: it is {}
         try:
             value = json.loads(document)
         except ValueError:
-            # Fail closed: an undecodable tool input cannot be scanned as its decoded
-            # leaves, so it must never be released.
-            self._fatal("sse-tool-json")
+            # A truncated input (max_tokens, an aborted stream) does not decode. Its
+            # raw bytes were already scanned as they arrived; now scan every string
+            # literal it holds, decoded, so nothing is released unscanned.
+            self._scan_partial(document, state.kind, at_eof=at_eof)
             return
         for _location, text in iter_leaves(value, "tool_input"):
             self._scan(_text_bytes(text), state.kind)
+
+    def _scan_partial(self, document: str, kind: str, *, at_eof: bool) -> None:
+        for text in partial_string_literals(document):
+            self._scan(_text_bytes(text), kind)
+        if self._hit is not None:
+            return
+        notice = ScanHit("protocol", _PARTIAL_EOF if at_eof else _PARTIAL_STOP)
+        if all(seen.fingerprint_id != notice.fingerprint_id for seen in self._warnings):
+            self._warnings.append(notice)
 
     def _scan(self, data: bytes, kind: str) -> None:
         if self._hit is not None or not data:
@@ -297,4 +375,5 @@ __all__ = [
     "SSE_TOOL_INPUT_LIMIT",
     "SseGate",
     "iter_leaves",
+    "partial_string_literals",
 ]

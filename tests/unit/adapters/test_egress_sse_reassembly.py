@@ -16,7 +16,12 @@ from mitmproxy.test import tflow
 from cheeseless.adapters.outbound.egress.addon import EgressAddon
 from cheeseless.domain.dlp import KGRAM_SIZE, DlpScanner, build_fingerprints
 from cheeseless.domain.egress_policy import EgressPolicy
-from cheeseless.domain.sse_gate import SSE_EVENT_LIMIT, SSE_TOOL_INPUT_LIMIT, SseGate
+from cheeseless.domain.sse_gate import (
+    SSE_EVENT_LIMIT,
+    SSE_TOOL_INPUT_LIMIT,
+    SseGate,
+    partial_string_literals,
+)
 
 HOST = "api.example.test"
 
@@ -317,20 +322,129 @@ def _unterminated_tool_events(*, with_stop: bool) -> bytes:
     return payload
 
 
-def test_undecodable_tool_json_at_block_stop_kills_flow():
+@pytest.mark.parametrize(
+    ("with_stop", "notice"),
+    [(True, "sse-tool-json-partial"), (False, "sse-tool-json-partial-eof")],
+)
+def test_truncated_tool_json_is_scanned_decoded_not_killed(with_stop, notice):
+    """A cut-off tool input (max_tokens, aborted stream) is no protocol kill.
+
+    Its string literals are decoded and scanned, so the escaped k-gram is still seen.
+    """
     recorder = Recorder(SECRET)
     flow = _flow()
-    out = _stream_through(recorder, flow, _unterminated_tool_events(with_stop=True))
-    assert flow.kills == 1
-    assert b"zulu" not in out
+    _stream_through(recorder, flow, _unterminated_tool_events(with_stop=with_stop))
+    assert flow.kills == 0
+    assert recorder.hits == []
+    assert sorted((item[1], item[2]) for item in recorder.warnings)[1] == ("protocol", notice)
+    assert [item[1] for item in recorder.warnings].count("kgram") == 1
 
 
-def test_undecodable_tool_json_at_eof_kills_flow():
-    recorder = Recorder(SECRET)
+def _tool_events(parts: list[str], *, with_stop: bool, stop_reason: str | None = None) -> bytes:
+    payload = _event(
+        "message_start", {"type": "message_start", "message": {"id": "msg_1"}}
+    ) + _start_event(0, {"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {}})
+    for part in parts:
+        payload += _event(
+            "content_block_delta",
+            {
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {"type": "input_json_delta", "partial_json": part},
+            },
+        )
+    if with_stop:
+        payload += _event("content_block_stop", {"type": "content_block_stop", "index": 0})
+    if stop_reason is not None:
+        payload += _event(
+            "message_delta",
+            {"type": "message_delta", "delta": {"stop_reason": stop_reason}},
+        )
+        payload += _event("message_stop", {"type": "message_stop"})
+    return payload
+
+
+@pytest.mark.parametrize("parts", [[""], ["  "], []])
+def test_tool_call_without_arguments_passes_silently(parts):
+    recorder = Recorder(SENTINEL)
     flow = _flow()
-    out = _stream_through(recorder, flow, _unterminated_tool_events(with_stop=False))
+    payload = _tool_events(parts, with_stop=True, stop_reason="tool_use")
+    out = _stream_through(recorder, flow, payload)
+    assert out == payload
+    assert flow.kills == 0
+    assert recorder.hits == []
+    assert recorder.warnings == []
+
+
+def test_clean_max_tokens_truncated_tool_input_is_released():
+    recorder = Recorder(SENTINEL)
+    flow = _flow()
+    parts = ['{"command": "ls -la', ' /tmp", "descr']
+    payload = _tool_events(parts, with_stop=True, stop_reason="max_tokens")
+    out = _stream_through(recorder, flow, payload)
+    assert out == payload
+    assert flow.kills == 0
+    assert recorder.hits == []
+    assert [(item[1], item[2]) for item in recorder.warnings] == [
+        ("protocol", "sse-tool-json-partial")
+    ]
+
+
+def test_clean_tool_input_cut_at_eof_is_released():
+    recorder = Recorder(SENTINEL)
+    flow = _flow()
+    payload = _tool_events(['{"command": "echo hi\\'], with_stop=False)
+    out = _stream_through(recorder, flow, payload)
+    assert out == payload
+    assert flow.kills == 0
+    assert [(item[1], item[2]) for item in recorder.warnings] == [
+        ("protocol", "sse-tool-json-partial-eof")
+    ]
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        # complete literal, escaped, inside a document cut after it
+        ['{"command": "\\u0043HEESELESS-SENTINEL-abc', '123XYZ", "x": [1'],
+        # trailing unterminated literal, split across deltas, with a JSON escape
+        ['{"a": "q\\n", "command": "CHEESELESS-SENT', "INEL-abc123XYZ tail"],
+        # trailing literal cut inside a \\u escape after the sentinel
+        ['{"command": "CHEESELESS-SENTINEL-\\u0061bc123XYZ\\u00'],
+        # a malformed escape elsewhere in the literal never fails open to the raw form
+        ['{"command": "CHEESELESS-SENTI\\u004eEL-abc123XYZ \\q"}', ', "x": [1'],
+        # the sentinel inside a truncated key
+        ['{"ok": 1, "CHEESELESS-SENTI\\u004eEL-abc123XYZ'],
+    ],
+)
+@pytest.mark.parametrize("with_stop", [True, False])
+def test_literal_inside_truncated_tool_input_still_kills_flow(parts, with_stop):
+    recorder = Recorder(SENTINEL)
+    flow = _flow()
+    out = _stream_through(recorder, flow, _tool_events(parts, with_stop=with_stop))
     assert flow.kills == 1
-    assert b"zulu" not in out
+    assert [item[1] for item in recorder.hits] == ["literal"]
+    assert b"input_json_delta" not in out
+    assert all(item[1] != "protocol" for item in recorder.warnings)
+
+
+@pytest.mark.parametrize(
+    ("document", "expected"),
+    [
+        ("", []),
+        ('{"a": "x\\"y", "b": ["z"]}', ["a", 'x"y', "b", "z"]),
+        ('{"a": "line\\n', ["a", "line\n"]),
+        ('{"a": "cut\\', ["a", "cut"]),
+        ('{"a": "cut\\u00', ["a", "cut"]),
+        ('{"a": "bad\\q"}', ["a", "badq"]),
+        ('{"a": "\\u004e\\x\\u004f"}', ["a", "NxO"]),
+        ('{"a": "\\ud83d\\ude00"}', ["a", "\U0001f600"]),
+        ('{"a": "pair\\ud83d', ["a", "pair\ud83d"]),
+        ('{"a": "', ["a"]),
+    ],
+)
+def test_partial_string_literals(document, expected):
+    assert list(partial_string_literals(document)) == expected
 
 
 def test_text_split_between_block_start_and_first_delta_is_detected():
