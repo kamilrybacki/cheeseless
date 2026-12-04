@@ -64,6 +64,14 @@ output is admitted when the agent resubmits its own words, and is audited as a w
 never echoes and always kill, and raw non-SSE responses do not teach. The set is learned from
 each block's rolling decoded tail, which spans delta events within that block and also covers
 the block-start body and raw `partial_json` fragments.
+
+Convergence tolerance (ADR 0007): in a request, each `tool_result` block counts the distinct
+hidden k-grams in all its string leaves, echoes excluded. Below `TOOL_RESULT_KGRAM_THRESHOLD`
+(64) the block is admitted and audited as one warning, `direction=request`, with the block's
+location and the lowest matching hash as the id, never content. At the threshold, or on any
+literal sentinel, the request is blocked as before. The tolerated hashes are exempt from the
+raw-byte pass of the same request only. The threshold is per block, so a leak split across
+many small tool results is not caught by it; the k-gram warnings remain in the audit trail.
 The echo set is stored as hex hashes only in `<store>/echo/<dev lineage>/echo-hashes.txt` (0600),
 with no bytes. Concurrent proxies sharing the file serialise writes with `flock` on a `.lock`
 sibling and union their sets on write, so a learned hash is never dropped. The directory, data file

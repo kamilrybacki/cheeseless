@@ -33,7 +33,7 @@ from cheeseless.domain.dlp import (
 from cheeseless.domain.egress_policy import Decision, EgressPolicy, normalize_host
 from cheeseless.domain.errors import CATALOGUE, ErrorCode, ErrorDetails, docs_anchor
 from cheeseless.domain.hit_location import OTHER
-from cheeseless.domain.request_scan import scan_request_json
+from cheeseless.domain.request_scan import RequestScan, scan_request
 from cheeseless.domain.sse_gate import SseGate
 
 EVENT_STREAM_TYPE = "text/event-stream"
@@ -150,12 +150,19 @@ class EgressAddon:
             self._block(flow, host, hit, DIRECTION_REQUEST)
             return
         scanner = self._scanner.with_echo(self._echo)
+        raw = scanner
+        tolerated: frozenset[int] = frozenset()
+        decoded = RequestScan()
         if body:
-            decoded = scan_request_json(body, scanner)
-            if decoded is not None:
-                self._block(flow, host, decoded, DIRECTION_REQUEST)
+            decoded = scan_request(body, scanner)
+            if decoded.hit is not None:
+                self._block(flow, host, decoded.hit, DIRECTION_REQUEST)
                 return
-            inspection = inspect_archive(body, scanner)
+            tolerated = decoded.tolerated
+            if tolerated:
+                # The raw-byte pass must not block on what the decoded pass tolerated.
+                raw = self._scanner.with_echo(self._echo | tolerated)
+            inspection = inspect_archive(body, raw)
             if not inspection.clean:
                 self._block(
                     flow,
@@ -164,7 +171,11 @@ class EgressAddon:
                     DIRECTION_REQUEST,
                 )
                 return
-        for value in sorted(scanner.echoed):
+        for warning in decoded.warnings:
+            self._on_warning(
+                host, warning.rule, warning.fingerprint_id, DIRECTION_REQUEST, warning.location
+            )
+        for value in sorted(scanner.echoed | (raw.echoed - tolerated)):
             self._on_warning(host, "kgram", f"{value:016x}", DIRECTION_ECHO, "other")
         request.headers.pop("accept-encoding", None)
         request.headers["accept-encoding"] = "identity"

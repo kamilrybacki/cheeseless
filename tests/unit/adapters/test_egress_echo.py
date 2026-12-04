@@ -232,3 +232,49 @@ def test_echoed_kgram_is_admitted_but_reported_as_a_direction_echo_warning():
     assert calls.hits == []
     assert [(item[1], item[3]) for item in calls.warnings] == [("kgram", "echo")]
     assert calls.warnings[0][2] == f"{next(iter(_hash_of(scanner, SECRET))):016x}"
+
+
+def _tool_result(text: bytes) -> bytes:
+    block = {
+        "type": "tool_result",
+        "tool_use_id": "t1",
+        "content": [{"type": "text", "text": text.decode()}],
+    }
+    return json.dumps({"messages": [{"role": "user", "content": [block]}]}).encode()
+
+
+def test_a_convergent_window_read_back_in_a_tool_result_is_admitted_with_a_warning() -> None:
+    calls = Calls()
+    addon = calls.addon(_scanner(SECRET))
+    flow = _request_flow(_tool_result(b"def f():\n    " + SECRET + b"\n"))
+    addon.request(flow)
+    assert flow.response is None
+    assert calls.hits == []
+    request_warnings = [item for item in calls.warnings if item[3] == "request"]
+    assert len(request_warnings) == 1
+    assert request_warnings[0][1] == "kgram"
+    assert request_warnings[0][4] == "message=0 role=user block=tool_result"
+    assert not [item for item in calls.warnings if item[3] == "echo"]
+
+
+def test_a_hidden_file_read_back_in_a_tool_result_is_blocked() -> None:
+    leak = bytes(range(32, 127)) * 3
+    calls = Calls()
+    addon = calls.addon(_scanner(leak))
+    flow = _request_flow(_tool_result(leak))
+    addon.request(flow)
+    assert flow.response is not None
+    assert flow.response.status_code == 403
+    assert [item[1] for item in calls.hits] == ["kgram"]
+
+
+def test_the_raw_byte_pass_does_not_reblock_a_tolerated_window() -> None:
+    calls = Calls()
+    addon = calls.addon(_scanner(OTHER))
+    body = _tool_result(b"x = 1 " + OTHER + b" y = 2")
+    assert OTHER in body  # unescaped, so the raw-byte pass sees it too
+    flow = _request_flow(body)
+    addon.request(flow)
+    assert flow.response is None
+    assert calls.hits == []
+    assert [item[3] for item in calls.warnings] == ["request"]

@@ -25,6 +25,11 @@ Host-side MITM proxy (mitmproxy addon): only content inspection closes these pat
 - Echo exemption: a response k-gram learned from the agent's own clean output is admitted on the
   request side and logged as `direction=echo`. The set is learned from each block's rolling
   decoded tail; only exact 64-bit hashes count. Literal hits never echo and always kill.
+- Convergence tolerance: a request `tool_result` block (the agent's own files read back) with
+  fewer than 64 distinct non-echo hidden k-grams is admitted and logged as a `direction=request`
+  warning; at 64 or more, or on any literal, it blocks. Every other request block stays strict.
+  Code written to a spec shares short windows with the hidden tests; reading a hidden file
+  back crosses the threshold. The raw-byte pass does not re-block on tolerated hashes.
 - A hit stops forwarding and tears the sandbox down (`BLOCKED`, holdout rotates). The alert
   carries host, rule, id, direction and a structural location (`message=N role=R block=B`,
   `block=B` for a response, or `other`), never content.
