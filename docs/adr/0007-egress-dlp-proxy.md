@@ -27,7 +27,11 @@ Host-side MITM proxy (mitmproxy addon): only content inspection closes these pat
   the protected side (Q48, I7). SSE is reassembled before scanning: each complete event is decoded
   (`text_delta`, `thinking_delta`, `input_json_delta`), held until its block is scanned, and a rolling
   decoded tail spans events, so a fingerprint split across JSON-escaped deltas is seen (the raw-byte
-  scan could not see it). A literal hit withholds the completing event and kills once.
+  scan could not see it). A literal hit withholds the completing event and kills once. The SSE gate
+  fails closed: a second `content_block_start` at an open index, tool input whose JSON does not
+  decode at `content_block_stop` or EOF, an event over `SSE_EVENT_LIMIT` (checked on the complete
+  event before it is processed), held bytes over `SSE_HOLD_LIMIT` (checked as each event is held,
+  before any release), and the tool-input and block caps are all fatal. Nothing is released unscanned.
 - Echo: a response k-gram that was already seen in the agent's own earlier output (a clean, fully
   decoded SSE response) is admitted on the request side, not blocked, and is reported as a warning
   with `direction=echo` (logged and audited). The full fingerprint set stays in force; an echo is
@@ -35,7 +39,10 @@ Host-side MITM proxy (mitmproxy addon): only content inspection closes these pat
   canary) hits are never echoes and always kill; a raw non-SSE response never teaches the set; no
   window spanning two leaves or two events is scanned. The set is persisted as hex hashes only (16
   hex digits per line, no bytes, no fingerprint text) in `<store>/echo/<dev lineage>/echo-hashes.txt`,
-  mode 0600, and loaded at proxy start. Writes take an exclusive `flock` on a sibling `.lock` file,
+  mode 0600, and loaded at proxy start. Every store path is opened with `O_NOFOLLOW` and checked with
+  `lstat`/`fstat`: the directory, the data file and the `.lock` file must be owned by this user and
+  must not be group- or other-writable. A load that fails these checks yields no exemptions (fail
+  closed); a save raises `EchoStoreUnsafe` and never writes through a symlink. Writes take an exclusive `flock` on a sibling `.lock` file,
   merge the on-disk set with the writer's set (union, so a learned hash from one proxy is never
   lost to another), and replace the file atomically from a unique `mkstemp` temp file (fsync
   before `os.replace`). Memory only outside a dev session. The store root is a protected root,

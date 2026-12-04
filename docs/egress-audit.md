@@ -64,7 +64,10 @@ output is admitted when the agent resubmits its own words, and is audited as a w
 echoes and always kill, raw non-SSE responses do not teach, and no cross-leaf window is scanned.
 The echo set is stored as hex hashes only in `<store>/echo/<dev lineage>/echo-hashes.txt` (0600),
 with no bytes. Concurrent proxies sharing the file serialise writes with `flock` on a `.lock`
-sibling and union their sets on write, so a learned hash is never dropped.
+sibling and union their sets on write, so a learned hash is never dropped. The directory, data file
+and lock file are opened without following symlinks and must be owned by this user and not
+group- or other-writable: an unsafe store loads as empty (no exemptions), and a save into it fails
+with `EchoStoreUnsafe` instead of writing through a link.
 
 A `kgram` hit in a response is a warning, not a kill (amends Q49). A model cannot leak hidden
 bytes it never received, and the request scan already guards the path towards the model.

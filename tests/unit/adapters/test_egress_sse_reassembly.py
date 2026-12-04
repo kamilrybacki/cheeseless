@@ -16,7 +16,7 @@ from mitmproxy.test import tflow
 from cheeseless.adapters.outbound.egress.addon import EgressAddon
 from cheeseless.domain.dlp import KGRAM_SIZE, DlpScanner, build_fingerprints
 from cheeseless.domain.egress_policy import EgressPolicy
-from cheeseless.domain.sse_gate import SSE_TOOL_INPUT_LIMIT
+from cheeseless.domain.sse_gate import SSE_EVENT_LIMIT, SSE_TOOL_INPUT_LIMIT, SseGate
 
 HOST = "api.example.test"
 
@@ -253,3 +253,144 @@ def test_literal_split_across_two_thinking_deltas_kills_flow():
     assert flow.kills == 1
     assert [item[1] for item in recorder.hits] == ["literal"]
     assert SENTINEL[12:] not in out
+
+
+def _start_event(index: int, block: dict) -> bytes:
+    return _event(
+        "content_block_start",
+        {"type": "content_block_start", "index": index, "content_block": block},
+    )
+
+
+def test_duplicate_block_start_over_held_tool_input_kills_flow():
+    # Finding 1: a second content_block_start at an open index must not drop the
+    # held tool input unscanned and release it. The flow must die instead.
+    recorder = Recorder(SECRET)
+    flow = _flow()
+    head_part, _tail_part = _tool_document_parts()
+    payload = (
+        _event("message_start", {"type": "message_start", "message": {"id": "msg_1"}})
+        + _start_event(0, {"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {}})
+        + _event(
+            "content_block_delta",
+            {
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {"type": "input_json_delta", "partial_json": head_part},
+            },
+        )
+        + _start_event(0, {"type": "text", "text": ""})
+        + _event(
+            "content_block_delta",
+            {
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {"type": "text_delta", "text": "plain"},
+            },
+        )
+        + _event("content_block_stop", {"type": "content_block_stop", "index": 0})
+        + _event("message_stop", {"type": "message_stop"})
+    )
+    out = _stream_through(recorder, flow, payload)
+    assert flow.kills == 1
+    assert b"zulu" not in out
+
+
+def _unterminated_tool_events(*, with_stop: bool) -> bytes:
+    # Finding 2: the escaped secret sits inside a JSON document that never closes,
+    # so json.loads fails. The held input must never be released unscanned.
+    document = '{"command": "emit(\\"zulu-yankee-tang\\")"'
+    payload = (
+        _event("message_start", {"type": "message_start", "message": {"id": "msg_1"}})
+        + _start_event(0, {"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {}})
+        + _event(
+            "content_block_delta",
+            {
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {"type": "input_json_delta", "partial_json": document},
+            },
+        )
+    )
+    if with_stop:
+        payload += _event("content_block_stop", {"type": "content_block_stop", "index": 0})
+    return payload
+
+
+def test_undecodable_tool_json_at_block_stop_kills_flow():
+    recorder = Recorder(SECRET)
+    flow = _flow()
+    out = _stream_through(recorder, flow, _unterminated_tool_events(with_stop=True))
+    assert flow.kills == 1
+    assert b"zulu" not in out
+
+
+def test_undecodable_tool_json_at_eof_kills_flow():
+    recorder = Recorder(SECRET)
+    flow = _flow()
+    out = _stream_through(recorder, flow, _unterminated_tool_events(with_stop=False))
+    assert flow.kills == 1
+    assert b"zulu" not in out
+
+
+def test_text_split_between_block_start_and_first_delta_is_detected():
+    # Finding 3: the block-start content must seed the rolling tail.
+    recorder = Recorder(SECRET)
+    flow = _flow()
+    payload = (
+        _start_event(0, {"type": "text", "text": SECRET[:10].decode()})
+        + _event(
+            "content_block_delta",
+            {
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {"type": "text_delta", "text": SECRET[10:].decode()},
+            },
+        )
+        + _event("content_block_stop", {"type": "content_block_stop", "index": 0})
+    )
+    _assert_detected(recorder, flow, payload)
+
+
+def test_thinking_split_between_block_start_and_first_delta_is_detected():
+    recorder = Recorder(SECRET)
+    flow = _flow()
+    payload = (
+        _start_event(0, {"type": "thinking", "thinking": SECRET[:10].decode(), "signature": ""})
+        + _event(
+            "content_block_delta",
+            {
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {"type": "thinking_delta", "thinking": SECRET[10:].decode()},
+            },
+        )
+        + _event("content_block_stop", {"type": "content_block_stop", "index": 0})
+    )
+    _assert_detected(recorder, flow, payload)
+
+
+def test_complete_event_over_event_cap_in_one_feed_is_fatal():
+    # Finding 4: the event cap must apply to a complete event in a single feed.
+    gate = SseGate(_scanner(SECRET))
+    oversized = b"event: ping\ndata: " + b"x" * (SSE_EVENT_LIMIT + 4) + b"\n\n"
+    out = gate.feed(oversized)
+    assert gate.hit is not None
+    assert gate.hit.fingerprint_id == "sse-event-cap"
+    assert out == b""
+
+
+def test_hold_cap_is_enforced_before_a_stop_event_releases_the_held_bytes():
+    # Finding 4: 9 MiB held while a tool block is open, then the stop event arrives
+    # in the same feed and would drain them. The hold cap must trip before release.
+    gate = SseGate(_scanner(SECRET))
+    padding = "p" * (1024 * 1024)
+    payload = _event(
+        "message_start", {"type": "message_start", "message": {"id": "msg_1"}}
+    ) + _start_event(0, {"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {}})
+    payload += b"".join(_event("ping", {"type": "ping", "pad": padding}) for _ in range(9))
+    payload += _event("content_block_stop", {"type": "content_block_stop", "index": 0})
+    out = gate.feed(payload)
+    assert gate.hit is not None
+    assert gate.hit.fingerprint_id == "sse-hold-cap"
+    assert b'"pad"' not in out

@@ -118,6 +118,10 @@ class SseGate:
             match = _BLANK_LINE.search(self._pending)
             if match is None:
                 break
+            if match.end() > SSE_EVENT_LIMIT:
+                # Checked before the event is copied or processed (finding 4).
+                self._fatal("sse-event-cap")
+                return b""
             event = bytes(self._pending[: match.end()])
             del self._pending[: match.end()]
             self._process(event)
@@ -125,15 +129,17 @@ class SseGate:
                 return b""
             if self._tool_open():
                 self._held.extend(event)
+                if len(self._held) > SSE_HOLD_LIMIT:
+                    # Checked before any release, so a stop event in this same
+                    # feed cannot drain an over-limit hold (finding 4).
+                    self._fatal("sse-hold-cap")
+                    return b""
             else:
                 released.extend(self._held)
                 self._held.clear()
                 released.extend(event)
         if len(self._pending) > SSE_EVENT_LIMIT:
             self._fatal("sse-event-cap")
-            return b""
-        if len(self._held) > SSE_HOLD_LIMIT:
-            self._fatal("sse-hold-cap")
             return b""
         return bytes(released)
 
@@ -184,7 +190,10 @@ class SseGate:
     def _start(self, index: int, block: object) -> None:
         if not isinstance(block, dict):
             return
-        self._blocks.pop(index, None)
+        if index in self._blocks:
+            # Fail closed: replacing an open block would drop its unscanned input.
+            self._fatal("sse-block-restart")
+            return
         state = self._open(index)
         if state is None:
             return
@@ -192,7 +201,7 @@ class SseGate:
         state.kind = _BLOCK_KINDS.get(str(block.get("type")), OTHER)
         body = {key: value for key, value in block.items() if key != "type"}
         for _location, text in iter_leaves(body, "content_block"):
-            self._scan(_text_bytes(text), state.kind)
+            self._feed_tail(state, _text_bytes(text))
 
     def _delta(self, index: int, delta: object) -> None:
         if not isinstance(delta, dict):
@@ -254,7 +263,9 @@ class SseGate:
         try:
             value = json.loads(document)
         except ValueError:
-            self._scan(_text_bytes(document), state.kind)
+            # Fail closed: an undecodable tool input cannot be scanned as its decoded
+            # leaves, so it must never be released.
+            self._fatal("sse-tool-json")
             return
         for _location, text in iter_leaves(value, "tool_input"):
             self._scan(_text_bytes(text), state.kind)

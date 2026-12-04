@@ -7,6 +7,8 @@ import stat
 import threading
 from pathlib import Path
 
+import pytest
+
 from cheeseless.adapters.outbound.egress.echo_store import load_echo_hashes, save_echo_hashes
 
 
@@ -91,3 +93,44 @@ def test_save_creates_missing_parent_directories(tmp_path: Path):
     path = tmp_path / "nested" / "lineage" / "echo-hashes.txt"
     save_echo_hashes(path, frozenset({7}))
     assert load_echo_hashes(path) == frozenset({7})
+
+
+def test_symlinked_data_file_is_ignored_on_load(tmp_path: Path):
+    # Finding 5: reads must not follow a symlink into someone else's file.
+    real = tmp_path / "elsewhere.txt"
+    real.write_text(f"{42:016x}\n")
+    store = tmp_path / "store"
+    store.mkdir(mode=0o700)
+    link = store / "echo-hashes.txt"
+    link.symlink_to(real)
+    assert load_echo_hashes(link) == frozenset()
+
+
+def test_group_writable_store_directory_loads_as_empty(tmp_path: Path):
+    path = tmp_path / "store" / "echo-hashes.txt"
+    save_echo_hashes(path, frozenset({42}))
+    os.chmod(path.parent, 0o770)  # noqa: S103 - deliberately group-writable fixture
+    assert load_echo_hashes(path) == frozenset()
+
+
+def test_group_writable_store_directory_refuses_save(tmp_path: Path):
+    from cheeseless.adapters.outbound.egress.echo_store import EchoStoreUnsafe
+
+    path = tmp_path / "store" / "echo-hashes.txt"
+    save_echo_hashes(path, frozenset({42}))
+    os.chmod(path.parent, 0o770)  # noqa: S103 - deliberately group-writable fixture
+    with pytest.raises(EchoStoreUnsafe):
+        save_echo_hashes(path, frozenset({7}))
+
+
+def test_symlinked_lock_file_refuses_save_and_never_writes_through(tmp_path: Path):
+    from cheeseless.adapters.outbound.egress.echo_store import EchoStoreUnsafe
+
+    victim = tmp_path / "victim.txt"
+    victim.write_bytes(b"")
+    store = tmp_path / "store"
+    store.mkdir(mode=0o700)
+    (store / "echo-hashes.txt.lock").symlink_to(victim)
+    with pytest.raises(EchoStoreUnsafe):
+        save_echo_hashes(store / "echo-hashes.txt", frozenset({42}))
+    assert victim.read_bytes() == b""
