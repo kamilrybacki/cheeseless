@@ -1,5 +1,6 @@
 """Fingerprint persistence, holdout rotation and BLOCKED signalling (Q48, Q49)."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -191,6 +192,7 @@ def test_egress_block_rejects_unknown_direction():
         "message=12 role=assistant block=tool_use",
         "block=thinking",
         "other",
+        "message=4 role=user block=tool_result kgrams=12",
     ],
 )
 def test_egress_block_accepts_structural_locations(location):
@@ -206,6 +208,10 @@ def test_egress_block_accepts_structural_locations(location):
         "block=text AKIA1234secret",
         "message=1234567 role=user block=text",
         "CHEESELESS-SENTINEL-ab12",
+        "message=4 role=user block=tool_result kgrams=",
+        "message=4 role=user block=tool_result kgrams=1234567",
+        "message=4 role=user block=tool_result kgrams=12 extra",
+        "block=text kgrams=3",
     ],
 )
 def test_egress_block_rejects_free_form_locations(location):
@@ -224,3 +230,29 @@ def test_warn_and_block_log_the_structural_location_only(tmp_path):
         f"dlp_warning direction=response host=h.test rule=kgram id=abc location={location}" in log
     )
     assert f"dlp_blocked direction=request host=h.test rule=kgram id=abc location={location}" in log
+
+
+def test_a_tolerated_tool_result_warning_is_recorded(tmp_path):
+    """The location ``scan_request`` gives a tolerated tool_result must be loggable."""
+    from cheeseless.domain.dlp import DlpScanner
+    from cheeseless.domain.request_scan import scan_request
+
+    window = b'emit("zulu-yankee-tang")'
+    scanner = DlpScanner(
+        build_fingerprints("a" * 64, [("acceptance/hidden/0.py", window)], [b"public"])
+    )
+    block = {
+        "type": "tool_result",
+        "tool_use_id": "t",
+        "content": [{"type": "text", "text": f"x {window.decode()} y"}],
+    }
+    body = json.dumps({"messages": [{"role": "user", "content": [block]}]}).encode()
+    warning = scan_request(body, scanner).warnings[0]
+    calls: dict[str, list] = {"torn": [], "alerts": []}
+    store, _task_id, supervisor = _supervisor(tmp_path, calls)
+    supervisor.warn(
+        EgressBlock("h.test", warning.rule, warning.fingerprint_id, "request", warning.location)
+    )
+    log = (store.root / "events.jsonl").read_text()
+    assert "location=message=0 role=user block=tool_result kgrams=1" in log
+    assert calls == {"torn": [], "alerts": []}
