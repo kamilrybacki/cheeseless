@@ -33,26 +33,26 @@ def test_kgram_hits_is_empty_when_no_fingerprint_window_occurs():
     assert _scanner(SECRET).kgram_hits(b"nothing hidden in this text at all") == frozenset()
 
 
-def test_exempting_removes_only_the_exact_hashes():
+def test_with_echo_removes_only_the_exact_hashes():
     scanner = _scanner(SECRET, OTHER)
-    exempt = scanner.exempting(scanner.kgram_hits(SECRET))
+    exempt = scanner.with_echo(scanner.kgram_hits(SECRET))
     assert exempt.scan(SECRET) is None
     other_id = next(iter(scanner.kgram_hits(OTHER)))
     assert exempt.scan(OTHER) == ScanHit("kgram", f"{other_id:016x}")
 
 
-def test_exempting_never_exempts_literal_sentinels():
+def test_with_echo_never_exempts_literal_sentinels():
     scanner = _scanner(SENTINEL)
     everything = scanner.kgram_hits(SENTINEL)
     assert everything, "the sentinel must have k-grams for this test to mean anything"
-    hit = scanner.exempting(everything).scan(SENTINEL)
+    hit = scanner.with_echo(everything).scan(SENTINEL)
     assert hit is not None
     assert hit.rule == "literal"
 
 
-def test_exempting_with_nothing_returns_an_equivalent_scanner():
+def test_with_echo_with_nothing_returns_an_equivalent_scanner():
     scanner = _scanner(SECRET)
-    assert scanner.exempting(frozenset()).scan(SECRET) == scanner.scan(SECRET)
+    assert scanner.with_echo(frozenset()).scan(SECRET) == scanner.scan(SECRET)
 
 
 def test_request_json_scan_matches_decoded_text_not_raw_escapes():

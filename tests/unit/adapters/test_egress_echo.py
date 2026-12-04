@@ -219,3 +219,16 @@ def test_response_warning_carries_the_block_type_location():
     addon = calls.addon(scanner)
     _stream_through(addon, _response_flow(), _text_stream([SECRET[:10], SECRET[10:]]))
     assert [item[4] for item in calls.warnings] == ["block=text"]
+
+
+def test_echoed_kgram_is_admitted_but_reported_as_a_direction_echo_warning():
+    """Review item 3: an echo is never silent. It is admitted and logged/audited."""
+    scanner = _scanner(SECRET)
+    calls = Calls()
+    addon = calls.addon(scanner, echo=_hash_of(scanner, SECRET))
+    flow = _request_flow(_messages(SECRET))
+    addon.request(flow)
+    assert flow.response is None
+    assert calls.hits == []
+    assert [(item[1], item[3]) for item in calls.warnings] == [("kgram", "echo")]
+    assert calls.warnings[0][2] == f"{next(iter(_hash_of(scanner, SECRET))):016x}"

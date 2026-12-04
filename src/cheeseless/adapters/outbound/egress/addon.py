@@ -22,6 +22,7 @@ from cheeseless.domain.audit import (
     AuditEvent,
 )
 from cheeseless.domain.dlp import (
+    DIRECTION_ECHO,
     DIRECTION_REQUEST,
     DIRECTION_RESPONSE,
     BodyScanner,
@@ -103,7 +104,6 @@ class EgressAddon:
         self._on_audit = on_audit or (lambda event: None)
         self._on_echo = on_echo or (lambda hashes: None)
         self._echo: frozenset[int] = frozenset(echo)
-        self._request_scanner = scanner.exempting(self._echo)
         self._states: dict[str, BodyScanner] = {}
         self._gates: dict[str, SseGate] = {}
 
@@ -149,12 +149,13 @@ class EgressAddon:
         if hit is not None:
             self._block(flow, host, hit, DIRECTION_REQUEST)
             return
+        scanner = self._scanner.with_echo(self._echo)
         if body:
-            decoded = scan_request_json(body, self._request_scanner)
+            decoded = scan_request_json(body, scanner)
             if decoded is not None:
                 self._block(flow, host, decoded, DIRECTION_REQUEST)
                 return
-            inspection = inspect_archive(body, self._request_scanner)
+            inspection = inspect_archive(body, scanner)
             if not inspection.clean:
                 self._block(
                     flow,
@@ -163,6 +164,8 @@ class EgressAddon:
                     DIRECTION_REQUEST,
                 )
                 return
+        for value in sorted(scanner.echoed):
+            self._on_warning(host, "kgram", f"{value:016x}", DIRECTION_ECHO, "other")
         request.headers.pop("accept-encoding", None)
         request.headers["accept-encoding"] = "identity"
         self._admit(flow, host, request.method)
@@ -345,7 +348,6 @@ class EgressAddon:
         if not fresh:
             return
         self._echo = self._echo | fresh
-        self._request_scanner = self._scanner.exempting(self._echo)
         try:
             self._on_echo(self._echo)
         except Exception:  # noqa: BLE001 - a lost echo save only costs a later re-block

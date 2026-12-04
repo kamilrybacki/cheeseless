@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import stat
+import threading
 from pathlib import Path
 
 from cheeseless.adapters.outbound.egress.echo_store import load_echo_hashes, save_echo_hashes
@@ -48,13 +49,42 @@ def test_malformed_lines_are_ignored_on_load(tmp_path: Path):
     assert load_echo_hashes(path) == frozenset({0xABC})
 
 
-def test_save_replaces_an_existing_file_and_restores_mode_0600(tmp_path: Path):
+def test_save_unions_with_existing_file_and_restores_mode_0600(tmp_path: Path):
     path = tmp_path / "echo-hashes.txt"
     path.write_text("0000000000000001\n", encoding="ascii")
     os.chmod(path, 0o644)
     save_echo_hashes(path, frozenset({2}))
     assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
-    assert load_echo_hashes(path) == frozenset({2})
+    assert load_echo_hashes(path) == frozenset({1, 2})
+
+
+def test_two_proxies_with_stale_sets_keep_both_learned_hashes(tmp_path: Path):
+    # Both proxies load before either saves, so each in-memory set is stale.
+    path = tmp_path / "echo-hashes.txt"
+    first_seed = load_echo_hashes(path)
+    second_seed = load_echo_hashes(path)
+    save_echo_hashes(path, first_seed | {1})
+    save_echo_hashes(path, second_seed | {2})
+    assert load_echo_hashes(path) == frozenset({1, 2})
+
+
+def test_concurrent_writers_never_lose_a_learned_hash(tmp_path: Path):
+    path = tmp_path / "echo-hashes.txt"
+    writers, rounds = 8, 25
+
+    def write(worker: int) -> None:
+        for step in range(rounds):
+            save_echo_hashes(path, frozenset({worker * 1000 + step}))
+
+    threads = [threading.Thread(target=write, args=(worker,)) for worker in range(writers)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    expected = frozenset(
+        worker * 1000 + step for worker in range(writers) for step in range(rounds)
+    )
+    assert load_echo_hashes(path) == expected
 
 
 def test_save_creates_missing_parent_directories(tmp_path: Path):

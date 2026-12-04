@@ -28,14 +28,18 @@ Host-side MITM proxy (mitmproxy addon): only content inspection closes these pat
   (`text_delta`, `thinking_delta`, `input_json_delta`), held until its block is scanned, and a rolling
   decoded tail spans events, so a fingerprint split across JSON-escaped deltas is seen (the raw-byte
   scan could not see it). A literal hit withholds the completing event and kills once.
-- Echo exemption: a response k-gram that was already seen in the agent's own earlier output (a clean,
-  fully decoded SSE response) is exempt from the request scan. Scope is tight: only the exact 64-bit
-  k-gram hash counts; literal (sentinel or canary) hits are never exempted; a raw non-SSE response
-  never teaches the set; no window spanning two leaves or two events is scanned. The set is persisted
-  as hex hashes only (16 hex digits per line, no bytes, no fingerprint text) in
-  `<store>/echo/<dev lineage>/echo-hashes.txt`, mode 0600, written atomically and loaded at proxy
-  start. Memory only outside a dev session. The store root is a protected root, never mounted into
-  a sandbox.
+- Echo: a response k-gram that was already seen in the agent's own earlier output (a clean, fully
+  decoded SSE response) is admitted on the request side, not blocked, and is reported as a warning
+  with `direction=echo` (logged and audited). The full fingerprint set stays in force; an echo is
+  never silenced. Scope is tight: only the exact 64-bit k-gram hash counts; literal (sentinel or
+  canary) hits are never echoes and always kill; a raw non-SSE response never teaches the set; no
+  window spanning two leaves or two events is scanned. The set is persisted as hex hashes only (16
+  hex digits per line, no bytes, no fingerprint text) in `<store>/echo/<dev lineage>/echo-hashes.txt`,
+  mode 0600, and loaded at proxy start. Writes take an exclusive `flock` on a sibling `.lock` file,
+  merge the on-disk set with the writer's set (union, so a learned hash from one proxy is never
+  lost to another), and replace the file atomically from a unique `mkstemp` temp file (fsync
+  before `os.replace`). Memory only outside a dev session. The store root is a protected root,
+  never mounted into a sandbox.
 - The request side also scans decoded JSON leaves (`messages` strings and blocks, then the other
   top-level keys), so JSON-escaped content in a prompt is caught as well as raw bytes. Archives (by magic bytes) are buffered and forwarded only after a
   clean recursive inspection; over-cap, encrypted or uninspectable content is blocked (D9, D16).

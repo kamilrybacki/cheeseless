@@ -16,6 +16,7 @@ from mitmproxy.test import tflow
 from cheeseless.adapters.outbound.egress.addon import EgressAddon
 from cheeseless.domain.dlp import KGRAM_SIZE, DlpScanner, build_fingerprints
 from cheeseless.domain.egress_policy import EgressPolicy
+from cheeseless.domain.sse_gate import SSE_TOOL_INPUT_LIMIT
 
 HOST = "api.example.test"
 
@@ -211,3 +212,44 @@ def test_non_event_stream_response_bypasses_sse_gate():
     assert flow.kills == 0
     assert recorder.hits == []
     assert recorder.warnings == []
+
+
+def _over_cap_tool_parts(pad_chars: int) -> list[str]:
+    """Tool input larger than SSE_TOOL_INPUT_LIMIT whose literal is JSON-escaped."""
+    head = '{"command": "' + "a" * pad_chars
+    tail = '\\u0043HEESELESS-SENTINEL-abc123XYZ"}'
+    pieces = [head[index : index + 65536] for index in range(0, len(head), 65536)]
+    return [*pieces, tail]
+
+
+def test_tool_input_over_cap_is_fatal_not_silently_released():
+    """Review item 1: an oversized tool input must fail closed, never fail open."""
+    recorder = Recorder(SENTINEL)
+    flow = _flow()
+    payload = _tool_stream(_over_cap_tool_parts(SSE_TOOL_INPUT_LIMIT + 4096))
+    out = _stream_through(recorder, flow, payload, size=4096)
+    assert flow.kills == 1
+    assert [item[1] for item in recorder.hits] == ["protocol"]
+    assert b"abc123XYZ" not in out
+
+
+def test_tool_input_literal_completed_at_stop_withholds_tool_deltas():
+    """Review item 2: tool input deltas are not forwarded before the block is scanned."""
+    recorder = Recorder(SENTINEL)
+    flow = _flow()
+    parts = ['{"command": "\\u0043HEESELESS-SENTINEL-abc', '123XYZ"}']
+    out = _stream_through(recorder, flow, _tool_stream(parts), size=4096)
+    assert flow.kills == 1
+    assert [item[1] for item in recorder.hits] == ["literal"]
+    assert b"input_json_delta" not in out
+    assert b"abc123XYZ" not in out
+
+
+def test_literal_split_across_two_thinking_deltas_kills_flow():
+    recorder = Recorder(SENTINEL)
+    flow = _flow()
+    payload = _thinking_stream([SENTINEL[:12], SENTINEL[12:]])
+    out = _stream_through(recorder, flow, payload, size=7)
+    assert flow.kills == 1
+    assert [item[1] for item in recorder.hits] == ["literal"]
+    assert SENTINEL[12:] not in out

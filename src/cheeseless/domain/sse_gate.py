@@ -6,10 +6,11 @@ This gate decodes every complete SSE event, scans the decoded text per content
 block, and only then releases the event's bytes. A decoded literal hit withholds
 the event that completes it, so a match never reaches the agent.
 
-Memory is bounded: one event (``SSE_EVENT_LIMIT`` bytes), one tool-input buffer per
-block (``SSE_TOOL_INPUT_LIMIT`` characters) and ``SSE_BLOCK_LIMIT`` live block
-indices. Past the tool-input cap that block's JSON is not decoded; its raw wire
-bytes are still scanned by the raw path and the rolling decoded tail continues.
+Events that arrive while a ``tool_use`` block is open are held, not released, until
+that block's decoded input has been scanned at ``content_block_stop``. Memory is
+bounded: one event (``SSE_EVENT_LIMIT`` bytes), one tool-input buffer per block
+(``SSE_TOOL_INPUT_LIMIT`` characters, overflow is fatal), held bytes
+(``SSE_HOLD_LIMIT``, overflow is fatal) and ``SSE_BLOCK_LIMIT`` live block indices.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from cheeseless.domain.hit_location import OTHER, response_location
 SSE_EVENT_LIMIT = 4 * 1024 * 1024
 SSE_TOOL_INPUT_LIMIT = 1024 * 1024
 SSE_BLOCK_LIMIT = 64
+SSE_HOLD_LIMIT = 8 * 1024 * 1024
 
 _BLANK_LINE = re.compile(rb"\r?\n\r?\n")
 _LINE_END = re.compile(rb"\r?\n")
@@ -70,7 +72,6 @@ class _Block:
     tool: bool = False
     tool_json: list[str] = field(default_factory=list)
     tool_size: int = 0
-    tool_overflow: bool = False
 
 
 class SseGate:
@@ -84,6 +85,7 @@ class SseGate:
         self._hit: ScanHit | None = None
         self._closed = False
         self._echo: set[int] = set()
+        self._held = bytearray()
 
     @property
     def hit(self) -> ScanHit | None:
@@ -121,9 +123,17 @@ class SseGate:
             self._process(event)
             if self._hit is not None:
                 return b""
-            released.extend(event)
+            if self._tool_open():
+                self._held.extend(event)
+            else:
+                released.extend(self._held)
+                self._held.clear()
+                released.extend(event)
         if len(self._pending) > SSE_EVENT_LIMIT:
             self._fatal("sse-event-cap")
+            return b""
+        if len(self._held) > SSE_HOLD_LIMIT:
+            self._fatal("sse-hold-cap")
             return b""
         return bytes(released)
 
@@ -142,7 +152,9 @@ class SseGate:
             self._finish(self._blocks.pop(index))
         if self._hit is not None:
             return b""
-        return released
+        held = bytes(self._held)
+        self._held.clear()
+        return held + released
 
     # -- event dispatch -------------------------------------------------------
 
@@ -221,20 +233,21 @@ class SseGate:
         keep = self._scanner.holdback
         state.tail = window[-keep:] if keep > 0 else b""
 
+    def _tool_open(self) -> bool:
+        return any(state.tool for state in self._blocks.values())
+
     def _buffer_tool(self, state: _Block, partial: str) -> None:
-        if state.tool_overflow:
-            return
         size = state.tool_size + len(partial)
         if size > SSE_TOOL_INPUT_LIMIT:
-            state.tool_overflow = True
-            state.tool_json = []
+            # Fail closed: an undecodable tool input is never released unscanned.
+            self._fatal("sse-tool-input-cap")
             return
         state.tool_size = size
         state.tool_json.append(partial)
 
     def _finish(self, state: _Block) -> None:
         """Decode a completed tool input and scan each of its string leaves."""
-        if not state.tool or state.tool_overflow or not state.tool_json:
+        if not state.tool or not state.tool_json:
             return
         document = "".join(state.tool_json)
         state.tool_json = []
@@ -269,6 +282,7 @@ class SseGate:
 __all__ = [
     "SSE_BLOCK_LIMIT",
     "SSE_EVENT_LIMIT",
+    "SSE_HOLD_LIMIT",
     "SSE_TOOL_INPUT_LIMIT",
     "SseGate",
     "iter_leaves",

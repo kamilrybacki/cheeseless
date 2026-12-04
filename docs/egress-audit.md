@@ -58,11 +58,13 @@ The location is the request message index, role and block type (`message=N role=
 or `block=B` for a response, or `other`. Values are validated against that shape; anything else
 is refused and never logged.
 
-Echo exemption (ADR 0007): a response k-gram already present in the agent's own clean, fully
-decoded SSE output is exempt from the request scan, so the agent can resubmit its own words
-without a kill. Only the exact hash is exempt, literal hits are never exempt, raw non-SSE
-responses do not teach, and no cross-leaf window is scanned. The exempt set is stored as hex
-hashes only in `<store>/echo/<dev lineage>/echo-hashes.txt` (0600), with no bytes.
+Echo (ADR 0007): a response k-gram already present in the agent's own clean, fully decoded SSE
+output is admitted when the agent resubmits its own words, and is audited as a warning with
+`direction=echo` (not a kill, not silenced). Only the exact hash counts, literal hits are never
+echoes and always kill, raw non-SSE responses do not teach, and no cross-leaf window is scanned.
+The echo set is stored as hex hashes only in `<store>/echo/<dev lineage>/echo-hashes.txt` (0600),
+with no bytes. Concurrent proxies sharing the file serialise writes with `flock` on a `.lock`
+sibling and union their sets on write, so a learned hash is never dropped.
 
 A `kgram` hit in a response is a warning, not a kill (amends Q49). A model cannot leak hidden
 bytes it never received, and the request scan already guards the path towards the model.
