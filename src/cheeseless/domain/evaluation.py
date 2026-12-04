@@ -8,6 +8,7 @@ import enum
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
+from cheeseless.domain import ids
 from cheeseless.domain.holdout import MIN_TESTS_PER_CRITERION
 from cheeseless.domain.status import Status
 
@@ -77,6 +78,29 @@ def smoke_passed(run: SuiteRun) -> bool:
         and bool(outcomes)
         and all(o is TestOutcome.PASSED for o in outcomes.values())
     )
+
+
+def smoke_failed_criteria(run: SuiteRun) -> tuple[str, ...]:
+    """Sorted public criterion ids of the collected tests that did not pass.
+
+    A test fails when its outcome is anything but PASSED, or is missing. Only well-formed
+    ids are returned, never test names, sources or output. A collection error or an infra
+    cause names none: tests left unrun by an aborted collection are not the fault, and
+    naming one would point the agent at the wrong criterion.
+    """
+    if run.collection_errors or run.infra_cause:
+        return ()
+    outcomes = run.outcome_map
+    failed: set[str] = set()
+    for test in run.collected:
+        if outcomes.get(test.node_id) is TestOutcome.PASSED:
+            continue
+        for cid in test.criteria:
+            try:
+                failed.add(ids.criterion_id(cid))
+            except ValueError:
+                continue
+    return tuple(sorted(failed))
 
 
 def freeze_problems(criterion_ids: Sequence[str], run: SuiteRun) -> list[str]:
