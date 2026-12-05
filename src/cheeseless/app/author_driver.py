@@ -11,7 +11,14 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from cheeseless.domain.evaluation import CollectedTest, SuiteRun, TestOutcome
+from cheeseless.domain.evaluation import (
+    CANDIDATE_FIXTURE,
+    CRITERION_MARKER,
+    HIDDEN_SUITE_SUBDIR,
+    CollectedTest,
+    SuiteRun,
+    TestOutcome,
+)
 from cheeseless.ports.sandbox import AuthorOutcome, AuthorSandbox
 
 RESULT_MARK = "CHEESELESS-AUTHOR "
@@ -23,7 +30,7 @@ CHECK_TIMEOUT = 1200.0
 # Runs inside the author-runner sandbox as ``python -I -B -c DRIVER collect|run``.
 # It collects and (in run mode) executes the hidden suite against the host candidate broker and
 # prints one result line. It never imports the host package.
-DRIVER = r"""
+_DRIVER_TEMPLATE = r"""
 import base64, json, os, socket, struct, sys, types
 import pytest
 
@@ -36,12 +43,12 @@ class Rec:
         self.collected, self.outcomes, self.errors = [], {}, []
 
     def pytest_configure(self, config):
-        config.addinivalue_line("markers", "criterion(id): the acceptance criterion tested")
+        config.addinivalue_line("markers", "@@MARKER@@(id): the acceptance criterion tested")
 
     def pytest_collection_modifyitems(self, items):
         for item in items:
             crit = []
-            for m in item.iter_markers("criterion"):
+            for m in item.iter_markers("@@MARKER@@"):
                 ok = len(m.args) == 1 and not m.kwargs and isinstance(m.args[0], str)
                 crit.append(m.args[0] if ok else "<invalid criterion marker>")
             self.collected.append({"node_id": item.nodeid, "criteria": crit})
@@ -69,7 +76,7 @@ class Rec:
 
 
 class Runner:
-    @pytest.fixture
+    @pytest.fixture(name="@@FIXTURE@@")
     def candidate(self):
         sock = os.environ.get("CHEESELESS_AUTHOR_BROKER")
 
@@ -112,7 +119,7 @@ class Runner:
 
 
 rec = Rec()
-args = ["hidden", "-p", "no:cacheprovider", "--import-mode=importlib", "-c", os.devnull,
+args = ["@@HIDDEN@@", "-p", "no:cacheprovider", "--import-mode=importlib", "-c", os.devnull,
         "--rootdir", os.getcwd(), "-q"]
 if mode == "collect":
     args.append("--collect-only")
@@ -120,6 +127,13 @@ code = pytest.main(args, plugins=[rec] + ([Runner()] if mode == "run" else []))
 print(MARK + json.dumps({"exitstatus": int(code), "collected": rec.collected,
                          "outcomes": rec.outcomes, "collection_errors": rec.errors}))
 """
+
+# The conventions come from the shared constants so the driver cannot drift from the gate.
+DRIVER = (
+    _DRIVER_TEMPLATE.replace("@@MARKER@@", CRITERION_MARKER)
+    .replace("@@FIXTURE@@", CANDIDATE_FIXTURE)
+    .replace("@@HIDDEN@@", HIDDEN_SUITE_SUBDIR)
+)
 
 
 def parse_outcome(outcome: AuthorOutcome) -> dict[str, object] | None:

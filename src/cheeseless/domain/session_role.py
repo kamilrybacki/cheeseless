@@ -5,6 +5,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 
+from cheeseless.domain.dlp import (
+    ARTIFACT_CLASSES,
+    MIN_SENTINELS_PER_CLASS,
+    SENTINEL_SHAPES,
+)
+from cheeseless.domain.evaluation import CANDIDATE_FIXTURE, CRITERION_MARKER, HIDDEN_SUITE_DIR
+from cheeseless.domain.holdout import MIN_TESTS_PER_CRITERION
+
 
 class SessionRole(StrEnum):
     AUTHOR = "author"
@@ -69,13 +77,32 @@ def tool_names(role: SessionRole, *, disputes: bool = False, dev: bool = False) 
 
 
 SPEC_DONE_COMMAND = ".claude/commands/spec-done.md"
-_SPEC_DONE_TEXT = b"""---
+_SPEC_DONE_TEXT = f"""---
 description: Close the spec phase of this cheeseless dev session
 ---
 Call this only once the user has agreed to the spec in spec.md. Then call the MCP tool
 spec_done. It binds this session to the spec as it is now in the worktree and moves the
 session to the tests phase. Write the acceptance tests only after it succeeds.
-"""
+
+Hidden-test conventions (the gate collects and runs them, so follow them exactly):
+- Put the hidden tests under `{HIDDEN_SUITE_DIR}/`; they are plain pytest files.
+- Mark every test with exactly one criterion id from criteria.yaml:
+  `@pytest.mark.{CRITERION_MARKER}("<criterion-id>")`. Unmarked tests, several ids, or
+  an unknown id fail the freeze. Each criterion needs at least {MIN_TESTS_PER_CRITERION} tests
+  and must fail on the baseline; skip and xfail are not allowed.
+- Test the built candidate only through the `{CANDIDATE_FIXTURE}` fixture the runner
+  provides. This is an authoring rule, not something the runner enforces. Its
+  `candidate.run(args, stdin, timeout)` launches the contract's run command in a
+  separate process and returns the return code, stdout and stderr.
+- Plant sentinels in the hidden files, in either form: {" or ".join(SENTINEL_SHAPES)}.
+  Every hidden artifact under acceptance/ outside acceptance/contract/ counts, and is
+  classed by the words in its path: {", ".join(ARTIFACT_CLASSES)}. Each class you use needs
+  at least {MIN_SENTINELS_PER_CLASS} distinct sentinels. The freeze is refused if a
+  sentinel also appears in any public file's contents or in any projected file path.
+  That check matches by substring, in the raw, reversed and hex forms (case-insensitive)
+  and base64 at any byte alignment (case-sensitive). For all four forms, each public file's
+  contents and each projected path are checked both as-is and with ASCII whitespace removed.
+""".encode()
 
 
 def dev_home_entries(role: SessionRole, *, dev: bool) -> tuple[tuple[str, bytes], ...]:

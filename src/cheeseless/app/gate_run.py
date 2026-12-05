@@ -14,7 +14,12 @@ from cheeseless.domain.budget import Pool
 from cheeseless.domain.disclosure import RunReport, Verdict, decide
 from cheeseless.domain.dlp import DlpScanner
 from cheeseless.domain.errors import ErrorCode, ErrorDetails, gate_error
-from cheeseless.domain.evaluation import criteria_statuses, smoke_failed_criteria, smoke_passed
+from cheeseless.domain.evaluation import (
+    HIDDEN_SUITE_SUBDIR,
+    criteria_statuses,
+    smoke_failed_criteria,
+    smoke_passed,
+)
 from cheeseless.domain.result import Result, sign
 from cheeseless.ports.repository import Repository
 from cheeseless.ports.runner import SuiteRunner
@@ -190,7 +195,7 @@ def gate_run(
                     launcher = sandbox.launcher(cand_root, env, scratch)
                     out = runner.run(
                         root=acc_root,
-                        paths=["hidden"],
+                        paths=[HIDDEN_SUITE_SUBDIR],
                         selected=selected,
                         launcher=launcher,
                         run=frozen.contract.run,
