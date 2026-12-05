@@ -290,3 +290,20 @@ def test_finders_ignore_symlinks(tmp_path: Path) -> None:
     link_dir.mkdir(parents=True)
     (link_dir / "x.jsonl").symlink_to(real)
     assert FORMATS["claude-jsonl"].find(tmp_path) is None
+
+
+def test_finders_refuse_symlinked_directory_components(tmp_path: Path) -> None:
+    from cheeseless.adapters.outbound.transcripts.common import find_claude, find_codex
+
+    outside = tmp_path / "outside"
+    (outside / "projects" / "p").mkdir(parents=True)
+    (outside / "projects" / "p" / "s.jsonl").write_text("{}\n")
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".claude").symlink_to(outside)
+    assert find_claude(home) is None
+    day = tmp_path / "cx" / "sessions" / "2026" / "01" / "02"
+    day.mkdir(parents=True)
+    (day / "rollout-1.jsonl").write_text("{}\n")
+    (home / ".codex").symlink_to(tmp_path / "cx")
+    assert find_codex(home) is None

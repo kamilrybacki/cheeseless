@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -84,18 +85,33 @@ def newest(paths: Iterator[Path]) -> Path | None:
     return best[1] if best else None
 
 
+def _real_dirs(home: Path, *parts: str) -> Path | None:
+    """``home/<parts...>`` only when every component is a real directory, never a symlink."""
+    current = home
+    for part in parts:
+        current = current / part
+        try:
+            mode = current.lstat().st_mode
+        except OSError:
+            return None
+        if not stat.S_ISDIR(mode):
+            return None
+    return current
+
+
 def find_claude(home: Path) -> Path | None:
     """Newest ``<home>/.claude/projects/<project>/*.jsonl`` regular file."""
-    return newest(
-        f
-        for project in _subdirs(home / ".claude" / "projects")
-        for f in _regular_files(project, ".jsonl")
-    )
+    root = _real_dirs(home, ".claude", "projects")
+    if root is None:
+        return None
+    return newest(f for project in _subdirs(root) for f in _regular_files(project, ".jsonl"))
 
 
 def find_codex(home: Path) -> Path | None:
     """Newest ``<home>/.codex/sessions/Y/M/D/rollout-*.jsonl`` regular file."""
-    root = home / ".codex" / "sessions"
+    root = _real_dirs(home, ".codex", "sessions")
+    if root is None:
+        return None
     return newest(
         f
         for year in _subdirs(root)
