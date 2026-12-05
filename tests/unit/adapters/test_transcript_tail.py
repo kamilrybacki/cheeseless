@@ -122,7 +122,9 @@ def test_replaced_transcript_with_a_larger_file_is_read_from_the_start(tmp_path:
     path.write_text('{"a":1}\n')
     source = tail(tmp_path)
     assert source.poll() == ['{"a":1}']
-    path.unlink()
+    # Rename (not unlink) so the old inode stays allocated: ext4 may otherwise hand the same
+    # inode number to the new file, and inode reuse is indistinguishable from appending.
+    path.rename(path.with_name("previous.jsonl.old"))
     path.write_text('{"b":2}\n{"c":3}\n{"d":4}\n')  # new inode, larger than the old offset
     assert drain(source) == ['{"b":2}', '{"c":3}', '{"d":4}']
 
