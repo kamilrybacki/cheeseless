@@ -27,8 +27,8 @@ Harness transcript, normalised per launcher: it is complete and not an agent dut
 - **No persistence in T3**: the server only forwards the stream to the browser, never to its
   projection or DB. `t3_thread_read` and every MCP or agent-facing tool refuse `cheeseless:` ids.
 - **Gate panel**: read-only `cheeseless gate-report --lineage L` prints criterion ids with PASS or
-  FAIL from HMAC-verified results (ADR 0004); unverified shows as unverified. No failure text,
-  details or stderr (ADR 0005, 0008). T3 shows it as a tab next to the "cheeseless" tab.
+  FAIL from HMAC-verified results (ADR 0004); one that cannot be authenticated prints
+  `verdict: UNVERIFIED`, no criteria, exit 0. No failure text, details or stderr (ADR 0005, 0008). T3 shows it as a tab next to the "cheeseless" tab.
 - **Bounds**: about 2000 events and 4 MiB per role log, oldest dropped first. One line is at most
   12 KiB: tool input cut at 4000 chars, output at 8000, with `truncated: true`. A non-follow call
   prints at most `--limit` (default 500). The viewer cannot raise them. Local only, no ADR 0007 hop.

@@ -10,14 +10,13 @@ from __future__ import annotations
 import json
 from typing import TextIO
 
-from cheeseless.app.gate_report import ResultUnverifiable, read_gate_report
+from cheeseless.app.gate_report import read_gate_report
 from cheeseless.domain.gate_report import encode_gate_report
 from cheeseless.ports.gate_observe import GateObservation
 from cheeseless.ports.store import StoreError
 
 EXIT_OK = 0
 EXIT_ERROR_LINE = 1
-EXIT_UNVERIFIABLE = 4
 EXIT_INTERRUPTED = 130
 STORE_ERROR_CODE = "store_unreadable"
 
@@ -25,26 +24,15 @@ STORE_ERROR_CODE = "store_unreadable"
 def run_gate_report(port: GateObservation, lineage: str, *, out: TextIO, err: TextIO) -> int:
     """Print the lineage's verified gate report and return the exit code.
 
-    0 for a report line (NONE included); 4 with a typed ``result_unverifiable`` error on
-    stderr when the stored result fails HMAC verification; 1 with a fixed error line for
-    an unreadable store. A closed pipe exits 0 and an interrupt 130, both silently.
+    0 for a report line (NONE and UNVERIFIED included, the latter when the stored result
+    cannot be authenticated); 1 with a fixed error line for an unreadable store.
+    A closed pipe exits 0 and an interrupt 130, both silently.
     """
     try:
         line = encode_gate_report(lineage, read_gate_report(port, lineage))
         out.write(line + "\n")
         out.flush()
         return EXIT_OK
-    except ResultUnverifiable as exc:
-        return _error_line(
-            err,
-            {
-                "error": exc.error.code.value,
-                "reason": exc.error.reason,
-                "hint": exc.error.hint,
-                "docs": exc.error.docs,
-            },
-            EXIT_UNVERIFIABLE,
-        )
     except BrokenPipeError:
         return EXIT_OK
     except KeyboardInterrupt:

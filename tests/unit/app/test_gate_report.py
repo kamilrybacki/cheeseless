@@ -2,9 +2,9 @@
 
 import pytest
 
-from cheeseless.app.gate_report import NONE_REPORT, ResultUnverifiable, read_gate_report
+from cheeseless.app.gate_report import NONE_REPORT, read_gate_report
 from cheeseless.domain.dev_session import DevPhase, DevState
-from cheeseless.domain.gate_report import Verdict
+from cheeseless.domain.gate_report import GateReport, Verdict
 from cheeseless.domain.result import CriterionResult, Result, sign
 from cheeseless.domain.status import Status
 from cheeseless.ports.store import StoreError
@@ -80,7 +80,6 @@ def test_unusable_timestamp_is_omitted(epoch: float | None) -> None:
     ],
     ids=["unsigned", "no-key", "short-key", "wrong-key", "task-mismatch", "corrupt"],
 )
-def test_anything_unauthenticated_raises(port: FakePort) -> None:
-    with pytest.raises(ResultUnverifiable) as caught:
-        read_gate_report(port, "demo")
-    assert caught.value.error.code.name == "RESULT_UNVERIFIABLE"
+def test_anything_unauthenticated_reports_unverified(port: FakePort) -> None:
+    report = read_gate_report(port, "demo")
+    assert report == GateReport(TASK, Verdict.UNVERIFIED, None, ())

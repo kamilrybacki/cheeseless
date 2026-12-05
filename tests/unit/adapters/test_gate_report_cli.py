@@ -17,6 +17,11 @@ from cheeseless.ports.store import StoreError
 from tests.schema_check import violations
 
 TASK = "a" * 64
+UNVERIFIED_LINE = (
+    '{"schema":"gate-report-v1","lineage":"demo","task":"'
+    + TASK
+    + '","verdict":"UNVERIFIED","at":null,"criteria":[]}'
+)
 SCHEMA: dict[str, Any] = json.loads(
     (Path(__file__).resolve().parents[3] / "docs" / "schemas" / "gate-report-v1.json").read_text()
 )
@@ -115,24 +120,22 @@ def test_tampered_result_is_unverifiable_and_never_shown_as_pass(store: FileStor
     path = store.root / "results" / f"{TASK}.json"
     path.write_text(path.read_text().replace("FAIL", "PASS").replace("fail", "pass"))
     code, out, err = _run(_observe(store))
-    assert code == 4
-    assert out == ""
-    error = json.loads(err)
-    assert error["error"] == "result_unverifiable"
-    assert "pass" not in err.lower() or "unverif" in err.lower()
+    assert (code, err) == (0, "")
+    assert out.strip() == UNVERIFIED_LINE
+    assert "pass" not in out.lower() and "c-1" not in out
 
 
 def test_unsigned_result_is_unverifiable(store: FileStore) -> None:
     store.save_result(_result(Status.PASS, CriterionResult("c-1", Status.PASS)), "")
-    code, out, _ = _run(_observe(store))
-    assert (code, out) == (4, "")
+    code, out, err = _run(_observe(store))
+    assert (code, out.strip(), err) == (0, UNVERIFIED_LINE, "")
 
 
 def test_result_signed_with_another_key_is_unverifiable(store: FileStore) -> None:
     other = sign(_result(Status.PASS, CriterionResult("c-1", Status.PASS)), bytes(range(32)))
     store.save_result(other, "")
-    code, out, _ = _run(_observe(store))
-    assert (code, out) == (4, "")
+    code, out, err = _run(_observe(store))
+    assert (code, out.strip(), err) == (0, UNVERIFIED_LINE, "")
 
 
 def test_missing_key_is_unverifiable_and_not_created(store: FileStore) -> None:
@@ -140,16 +143,16 @@ def test_missing_key_is_unverifiable_and_not_created(store: FileStore) -> None:
         sign(_result(Status.PASS, CriterionResult("c-1", Status.PASS)), store.hmac_key()), ""
     )
     (store.root / "hmac.key").unlink()
-    code, out, _ = _run(_observe(store))
-    assert (code, out) == (4, "")
+    code, out, err = _run(_observe(store))
+    assert (code, out.strip(), err) == (0, UNVERIFIED_LINE, "")
     assert not (store.root / "hmac.key").exists()
 
 
 def test_corrupt_result_file_is_unverifiable(store: FileStore) -> None:
     (store.root / "results").mkdir(exist_ok=True)
     (store.root / "results" / f"{TASK}.json").write_text("{not json")
-    code, out, _ = _run(_observe(store))
-    assert (code, out) == (4, "")
+    code, out, err = _run(_observe(store))
+    assert (code, out.strip(), err) == (0, UNVERIFIED_LINE, "")
 
 
 class _Boom:

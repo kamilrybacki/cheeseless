@@ -100,14 +100,14 @@ One line, [`schemas/gate-report-v1.json`](schemas/gate-report-v1.json), read-onl
 {"schema":"gate-report-v1","lineage":"demo","task":"<proposal id>","verdict":"FAIL","at":"2026-12-05T10:00:00Z","criteria":[{"id":"c-1","result":"pass"},{"id":"c-2","result":"fail"}]}
 ```
 
-`verdict` is `PASS`, `FAIL` or `NONE` (no result yet; `task` and `at` are null). BLOCKED and any
+`verdict` is `PASS`, `FAIL`, `NONE` (no result yet; `task` and `at` are null) or `UNVERIFIED`. BLOCKED and any
 other non-PASS result report as `FAIL`. Criterion ids and pass/fail come only from a stored
 result whose HMAC verifies. A missing key, a tampered, unsigned or corrupt result, or one for
-another task prints nothing on stdout: a fixed `{"error":"result_unverifiable",...}` line goes
-to stderr and the exit code is 4, so an unverified result is never shown as a pass. No failure
+another task reports `UNVERIFIED` (exit 0, `task` set, `at` null, `criteria` empty), so an
+unverified result is never shown as a pass. No failure
 text, detail or stderr of the gate is ever included. `at` is informational (outside the HMAC).
-Exit codes: 0 report (NONE included), 1 unreadable store, 2 usage or no repository, 4
-unverifiable result, 130 interrupted.
+Exit codes: 0 report (NONE and UNVERIFIED included), 1 unreadable store, 2 usage or no
+repository, 130 interrupted.
 
 ## Role events
 
