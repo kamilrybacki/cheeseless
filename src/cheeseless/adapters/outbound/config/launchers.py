@@ -14,7 +14,12 @@ from pathlib import Path
 from typing import Any
 
 from cheeseless.adapters.outbound.config.trusted_file import read_trusted
-from cheeseless.domain.launch_delivery import PERMISSION_PROFILES, PROMPT_MODES, TRUST_PROFILES
+from cheeseless.domain.launch_delivery import (
+    PERMISSION_PROFILES,
+    PROMPT_MODES,
+    TRANSCRIPT_FORMATS,
+    TRUST_PROFILES,
+)
 from cheeseless.domain.launcher import (
     Launcher,
     LauncherError,
@@ -35,6 +40,7 @@ _KEYS = frozenset(
         "initial_prompt",
         "trust",
         "permissions",
+        "transcript",
     }
 )
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -135,6 +141,7 @@ def _profile(name: str, entry: dict[str, Any]) -> LaunchProfile:
         initial_prompt=initial_prompt,
         trust=_choice(name, entry, "trust", TRUST_PROFILES),
         permissions=permissions,
+        transcript=_choice(name, entry, "transcript", TRANSCRIPT_FORMATS),
         egress_policy=_path(name, "egress_policy", policy) if policy else None,
         ro=tuple(_path(name, "ro", p) for p in _strings(name, entry, "ro")),
         home_seed=_strings(name, entry, "home_seed"),

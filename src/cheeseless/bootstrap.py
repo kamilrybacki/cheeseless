@@ -21,6 +21,7 @@ import types
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
@@ -62,6 +63,9 @@ from cheeseless.adapters.outbound.sandbox import profiles, pty_launch, seccomp
 from cheeseless.adapters.outbound.sandbox.bwrap import BwrapSandbox
 from cheeseless.adapters.outbound.sandbox.launch import force_remove
 from cheeseless.adapters.outbound.store.file_store import FileStore, store_root
+from cheeseless.adapters.outbound.store.role_log import FileRoleLog
+from cheeseless.adapters.outbound.transcripts import format_for
+from cheeseless.adapters.outbound.transcripts.tail import FileTail
 from cheeseless.app.audit import StoreAuditSink
 from cheeseless.app.authoring import read_review_verdict
 from cheeseless.app.dev_flow import DevFlowError, require_credential
@@ -70,6 +74,7 @@ from cheeseless.app.egress_supervisor import EgressBlock, EgressSupervisor
 from cheeseless.app.launching import resolve_launch
 from cheeseless.app.preserve import preserve_projection
 from cheeseless.app.reference_view import reference_tree, reviewer_tree_of
+from cheeseless.app.role_events import RoleTailer, TailRunner
 from cheeseless.domain import ids
 from cheeseless.domain.budget import Pool
 from cheeseless.domain.dlp import Fingerprints
@@ -82,6 +87,7 @@ from cheeseless.domain.reference_attempt import (
     ReferenceMode,
     ReferenceState,
 )
+from cheeseless.domain.role_events import Role as RoleEventRole
 from cheeseless.domain.session_role import (
     SessionRole,
     acceptance_mount,
@@ -125,6 +131,15 @@ def _state_home(state_dir: Path | None) -> Path:
     if env:
         return Path(env)
     return Path.home() / ".local" / "state"
+
+
+ROLE_LOG_DIR = "role-events"
+ROLE_TAIL_INTERVAL_SECONDS = 0.5
+
+
+def role_log_root(state_home: Path) -> Path:
+    """Where per-role event logs live: shared by the host tailer and the viewer (ADR 0031)."""
+    return state_home / "cheeseless" / ROLE_LOG_DIR
 
 
 ECHO_FILE_NAME = "echo-hashes.txt"
@@ -936,6 +951,7 @@ class LaunchOptions:
     initial_prompt: str | None = None
     trust: str | None = None
     permissions: str | None = None
+    transcript: str | None = None
 
     @property
     def given(self) -> bool:
@@ -948,6 +964,7 @@ class LaunchOptions:
             or self.initial_prompt
             or self.trust
             or self.permissions
+            or self.transcript
         )
 
     def host_kwargs(self) -> dict[str, Any]:
@@ -967,6 +984,8 @@ class LaunchOptions:
             kwargs["trust_profile"] = self.trust
         if self.permissions:
             kwargs["permission_profile"] = self.permissions
+        if self.transcript:
+            kwargs["transcript_format"] = self.transcript
         return kwargs
 
 
@@ -1035,6 +1054,7 @@ def launcher_options(
         initial_prompt=profile.initial_prompt,
         trust=profile.trust,
         permissions=profile.permissions,
+        transcript=profile.transcript,
     )
     if check_credentials:
         check_launch_credentials(launcher.name, options, source)
@@ -1072,6 +1092,7 @@ def merge_launch_options(profile: LaunchOptions, cli: LaunchOptions) -> LaunchOp
         initial_prompt=profile.initial_prompt,
         trust=profile.trust,
         permissions=profile.permissions,
+        transcript=profile.transcript,
     )
 
 
@@ -1228,6 +1249,14 @@ def _main(argv: list[str] | None) -> int:
         from cheeseless.bootstrap_dev_lineages import run_dev_lineages_command  # noqa: PLC0415
 
         return run_dev_lineages_command(args)
+    if args.command == "gate-report":
+        from cheeseless.bootstrap_gate_report import run_gate_report_command  # noqa: PLC0415
+
+        return run_gate_report_command(args)
+    if args.command == "role-events":
+        from cheeseless.bootstrap_role_events import run_role_events_command  # noqa: PLC0415
+
+        return run_role_events_command(args)
     if args.command == "serve-uds":
         return serve_uds(
             socket_path=getattr(args, "socket", None),
@@ -1383,6 +1412,44 @@ def _pane_role(role: SessionRole) -> pane_layout.PaneRole:
     return _PANE_ROLES[role]
 
 
+def _start_role_tailer(
+    *,
+    transcript_format: str | None,
+    pane_lineage: str | None,
+    bound: SessionRole,
+    home: Path,
+    state_home: Path,
+) -> TailRunner | None:
+    """Start the host-side role-event tailer, or None when this session has no view (ADR 0031).
+
+    Only the test-writer and the coder have a view, and only when the launcher profile names
+    a transcript format and the pane lineage is known.
+    """
+    if transcript_format is None or pane_lineage is None:
+        return None
+    try:
+        role = RoleEventRole(_pane_role(bound).value)
+    except ValueError:
+        return None  # the reference pane has no role-event view
+    fmt = format_for(transcript_format)
+    if fmt is None:
+        return None
+    try:
+        tailer = RoleTailer(
+            FileTail(home, fmt.find),
+            fmt.parse,
+            FileRoleLog(role_log_root(state_home)),
+            ids.lineage_id(pane_lineage),
+            role,
+            lambda: datetime.now(UTC),
+        )
+    except StoreError:
+        return None  # an unreadable role log costs the view, never the session
+    runner = TailRunner(tailer, interval=ROLE_TAIL_INTERVAL_SECONDS)
+    runner.start()
+    return runner
+
+
 def _check_pane_session(
     role: SessionRole, dev_lineage: str | None, pane_lineage: str | None, agent_stdio: bool
 ) -> None:
@@ -1447,6 +1514,7 @@ def host_session(
     prompt_delivery: str | None = None,
     trust_profile: str | None = None,
     permission_profile: str | None = None,
+    transcript_format: str | None = None,
 ) -> Iterator[dict[str, Any]]:
     """Run one isolated agent session with authenticated verifier and DLP egress.
 
@@ -1569,6 +1637,7 @@ def host_session(
     thread: threading.Thread | None = None
     proc: subprocess.Popen[Any] | None = None
     relay: PaneRelay | None = None
+    role_tail: TailRunner | None = None
     reference_attempt: ReferenceAttempt | None = None
     pty_master: int | None = None
     pty_slave: int | None = None
@@ -1960,6 +2029,13 @@ def host_session(
             )
             relay.start()
             pty_master = None  # the relay owns the master now
+        role_tail = _start_role_tailer(
+            transcript_format=transcript_format,
+            pane_lineage=pane_lineage,
+            bound=bound,
+            home=home_dir,
+            state_home=_state_home(state_dir),
+        )
 
         yield {
             "socket_path": socket_path,
@@ -1993,6 +2069,9 @@ def host_session(
         if relay is not None:
             relay.close()
             relay = None
+        if role_tail is not None:
+            role_tail.stop()  # final drain and closing status, before the home is removed
+            role_tail = None
         for leftover_fd in (pty_slave, pty_master, log_fd):
             if leftover_fd is not None:
                 try:

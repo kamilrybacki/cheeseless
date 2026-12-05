@@ -434,6 +434,35 @@ def build_parser() -> argparse.ArgumentParser:
     )
     lineages.add_argument("--state-dir", type=Path, default=argparse.SUPPRESS)
 
+    gate = sub.add_parser(
+        "gate-report",
+        help="Host only: read-only gate-report-v1 JSON line for a dev lineage (no writes).",
+        description="Print exactly one gate-report-v1 JSON line: the lineage's latest gate "
+        "verdict (PASS, FAIL or NONE) as criterion ids and pass/fail only. The stored result's "
+        "HMAC is verified first; BLOCKED and any non-PASS result report as FAIL. Exit 0 for a "
+        "report line (NONE included), 4 with a typed result_unverifiable error on stderr when "
+        "verification fails, 1 with a fixed error line when the store cannot be read, 2 for "
+        "bad usage or outside a git repository.",
+    )
+    gate.add_argument("--state-dir", type=Path, default=argparse.SUPPRESS)
+    gate.add_argument("--lineage", required=True, help="The dev lineage to report on.")
+
+    rev = sub.add_parser(
+        "role-events",
+        help="Host only: read-only role-event-v1 NDJSON view of one role's transcript (no writes).",
+        description="Print the stored role-event-v1 lines of a lineage's test-writer or coder "
+        "(message, tool_call, tool_result and status events; redacted and bounded when stored). "
+        "Without --follow it prints the newest --limit events and exits 0, or 3 (no output) when "
+        "no log exists yet. --follow waits for the log, replays the newest --limit events, then "
+        "streams new ones until the role exits (0) or the log cannot be read (1).",
+    )
+    rev.add_argument("--state-dir", type=Path, default=argparse.SUPPRESS)
+    rev.add_argument("--lineage", required=True, help="The dev lineage to observe.")
+    rev.add_argument("--role", required=True, choices=("test-writer", "coder"))
+    rev.add_argument("--follow", action="store_true", help="Stream new events as they arrive.")
+    rev.add_argument("--interval", type=float, default=1.0, help="Seconds between polls.")
+    rev.add_argument("--limit", type=int, default=500, help="Newest events to print first.")
+
     uds = sub.add_parser("serve-uds", help="Run the verifier UDS server for one session.")
     uds.add_argument("--socket", type=Path, default=None)
     uds.add_argument("--state-dir", type=Path, default=argparse.SUPPRESS)

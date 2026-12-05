@@ -19,6 +19,7 @@ class LaunchDeliveryError(ValueError):
 PROMPT_MODES = frozenset({"argv"})
 TRUST_PROFILES = frozenset({"claude-json"})
 PERMISSION_PROFILES = frozenset({"claude-bypass"})
+TRANSCRIPT_FORMATS = frozenset({"claude-jsonl", "codex-rollout"})
 
 PROMPT_ARGV_LIMIT = 2000
 STAGED_PROMPT_REL = ".cheeseless/first-prompt.md"

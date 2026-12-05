@@ -10,7 +10,16 @@ from cheeseless.adapters.outbound.store.observe_store import ObserveStore
 
 _WRITE_PREFIXES = ("save_", "transition_", "bind_", "file_")
 # lineage_stamps (LineageListing port) only lists and stats state files.
-_READ_API = {"dev_state", "reference_attempt", "reference_attempts", "disputes", "lineage_stamps"}
+_READ_API = {
+    "dev_state",
+    "reference_attempt",
+    "reference_attempts",
+    "disputes",
+    "lineage_stamps",
+    "latest_result",
+    "read_hmac_key",
+    "result_time",
+}
 
 
 def _own(cls: type) -> set[str]:

@@ -448,3 +448,28 @@ def test_merge_keeps_the_launcher_only_delivery_keys() -> None:
         "claude-bypass",
     )
     assert merged.host_kwargs()["permission_profile"] == "claude-bypass"
+
+
+def test_transcript_key_is_a_known_format(tmp_path: Path) -> None:
+    catalog = _write(
+        tmp_path, '[launchers.bad]\ncommand=["x"]\nmodel="m"\ntranscript="claude-jsonl"'
+    )
+    assert catalog.get("bad").profile.transcript == "claude-jsonl"
+    options = bootstrap.launcher_options(catalog.get("bad"), check_credentials=False)
+    assert options.transcript == "claude-jsonl"
+    assert options.host_kwargs()["transcript_format"] == "claude-jsonl"
+
+
+def test_transcript_key_defaults_off_and_rejects_unknown(tmp_path: Path) -> None:
+    catalog = _write(tmp_path, '[launchers.bad]\ncommand=["x"]\nmodel="m"')
+    assert catalog.get("bad").profile.transcript is None
+    assert "transcript_format" not in bootstrap.LaunchOptions().host_kwargs()
+    bad = _write(tmp_path, '[launchers.bad]\ncommand=["x"]\nmodel="m"\ntranscript="vim-undo"')
+    assert "transcript" in (bad.get("bad").profile_error or "")
+
+
+def test_merge_keeps_the_transcript_key() -> None:
+    merged = bootstrap.merge_launch_options(
+        bootstrap.LaunchOptions(transcript="codex-rollout"), bootstrap.LaunchOptions()
+    )
+    assert merged.transcript == "codex-rollout"

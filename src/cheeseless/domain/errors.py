@@ -39,6 +39,7 @@ class ErrorCode(enum.Enum):
     REFERENCE_BLOCKED = "reference_blocked"
     AUTHOR_REFUSED = "author_refused"
     REFERENCE_REFUSED = "reference_refused"
+    RESULT_UNVERIFIABLE = "result_unverifiable"
 
 
 # Stages before the first hidden input that may carry a stderr tail (Q51).
@@ -177,6 +178,11 @@ CATALOGUE: dict[ErrorCode, CatalogueEntry] = {
     ErrorCode.REFERENCE_REFUSED: CatalogueEntry(
         "The reference attempt is no longer running, so reference_done changed nothing.",
         "Nothing to do: the attempt was already asked to stop, or it has ended.",
+        False,
+    ),
+    ErrorCode.RESULT_UNVERIFIABLE: CatalogueEntry(
+        "The stored gate result failed its integrity check, so it was not reported.",
+        "Treat the result as untrusted and re-run the gate; do not rely on the stored file.",
         False,
     ),
 }

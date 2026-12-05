@@ -163,6 +163,7 @@ def test_author_error_codes_round_trip_and_rpcs_are_declared():
         ErrorCode.REFERENCE_BLOCKED,
         ErrorCode.AUTHOR_REFUSED,
         ErrorCode.REFERENCE_REFUSED,
+        ErrorCode.RESULT_UNVERIFIABLE,
     ):
         error = gate_error(code)
         assert gate_error_from_proto(gate_error_to_proto(error)).code is code

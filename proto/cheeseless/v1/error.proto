@@ -32,6 +32,7 @@ enum ErrorCode {
   ERROR_CODE_REFERENCE_BLOCKED = 21;
   ERROR_CODE_AUTHOR_REFUSED = 22;
   ERROR_CODE_REFERENCE_REFUSED = 23;
+  ERROR_CODE_RESULT_UNVERIFIABLE = 24;
 }
 
 // Run budget as the agent may see it. Explicit presence: an unset count must not
