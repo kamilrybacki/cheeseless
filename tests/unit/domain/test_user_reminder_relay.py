@@ -236,3 +236,26 @@ def test_a_json_escaped_tag_still_marks_a_reminder(shape: Shape) -> None:
     result = scan_request(body, _scanner(WINDOW))
     assert result.hit is None
     assert len(result.tolerated) == 1
+
+
+@SHAPES
+def test_non_ascii_reminder_text_keeps_its_raw_tolerance(shape: Shape) -> None:
+    scanner = _scanner(ESCAPED_SOURCE)
+    body = _encode([shape(_wrap("zażółć\n" + CORRECT_OUTPUT))])
+    assert scan_request(body, scanner).hit is None
+    assert _raw_pass(body, scanner)
+
+
+@SHAPES
+def test_an_empty_reminder_tolerates_nothing(shape: Shape) -> None:
+    result = scan_request(_encode([shape(_wrap("") + " " + WINDOW.decode())]), _scanner(WINDOW))
+    assert result.hit is not None and result.hit.rule == "kgram"
+    assert result.tolerated == frozenset()
+
+
+@SHAPES
+def test_adjacent_reminders_are_each_relays(shape: Shape) -> None:
+    text = _wrap("x = 1\n" + WINDOW.decode()) + _wrap("y = 2\n")
+    result = scan_request(_encode([shape(text)]), _scanner(WINDOW))
+    assert result.hit is None
+    assert len(result.tolerated) == 1
