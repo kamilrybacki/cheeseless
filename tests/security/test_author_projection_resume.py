@@ -4,6 +4,7 @@ The projection is a throwaway directory, so without a host-side snapshot an unco
 contract file written by the author is lost on restart. Fixtures are synthetic.
 """
 
+import argparse
 import os
 from pathlib import Path
 
@@ -14,9 +15,13 @@ from cheeseless.adapters.outbound.runner.pytest_runner import PytestRunner
 from cheeseless.adapters.outbound.sandbox.bwrap import BwrapSandbox
 from cheeseless.adapters.outbound.store.file_store import FileStore, store_root
 from cheeseless.app.author_snapshot import save_author_tree, snapshot_path
+from cheeseless.app.dev_flow import author_tree_open
 from cheeseless.app.freeze import commit, prepare
 from cheeseless.bootstrap import host_session
+from cheeseless.bootstrap_dev import _preflight
+from cheeseless.domain.authoring import AuthoringState, Proposal
 from cheeseless.domain.dev_session import DevPhase, DevState
+from tests.factories import ACCEPTANCE, BASELINE
 from tests.requirements import needs
 from tests.toy import CANARY, make_repo
 
@@ -26,6 +31,9 @@ pytestmark = needs(
 )
 
 LINEAGE = "toy"
+GEN = "c" * 32
+SPEC = "1" * 64
+AUTHOR = "0b7d4c1e-2f3a-4b5c-8d9e-0f1a2b3c4d5e"
 DRAFT = "acceptance/contract/draft_contract.yaml"
 BODY = "synthetic: draft\nnot_committed: true\n"
 
@@ -33,7 +41,9 @@ BODY = "synthetic: draft\nnot_committed: true\n"
 @pytest.fixture
 def repo(tmp_path) -> GitRepository:
     repo = GitRepository.discover(make_repo(tmp_path / "repo"))
-    FileStore(store_root(repo.common_dir(), tmp_path / "state")).save_dev_state(DevState(LINEAGE))
+    FileStore(store_root(repo.common_dir(), tmp_path / "state")).save_dev_state(
+        DevState(LINEAGE, generation=GEN)
+    )
     return repo
 
 
@@ -140,8 +150,8 @@ def test_a_store_error_fails_closed(repo, tmp_path):
         def dev_state(self, lineage):
             raise StoreError("unreadable")
 
-    assert author_tree_open(_state_dir_store(repo, tmp_path), LINEAGE)
-    assert not author_tree_open(Broken(), LINEAGE)  # type: ignore[arg-type]
+    assert author_tree_open(_state_dir_store(repo, tmp_path), LINEAGE, GEN)
+    assert not author_tree_open(Broken(), LINEAGE, GEN)  # type: ignore[arg-type]
 
 
 def test_a_failed_setup_does_not_overwrite_a_good_snapshot(repo, tmp_path):
@@ -156,31 +166,66 @@ def test_a_lineage_named_like_a_staging_path_does_not_collide(repo, tmp_path):
     src = tmp_path / "src"
     src.mkdir()
     (src / "f").write_text("one")
-    save_author_tree(src, Path(store.root), "toy.new")
-    save_author_tree(src, Path(store.root), "toy")
-    assert (snapshot_path(store.root, "toy.new") / "f").read_text() == "one"
-    assert (snapshot_path(store.root, "toy") / "f").read_text() == "one"
+    save_author_tree(src, Path(store.root), "toy.new", GEN)
+    save_author_tree(src, Path(store.root), "toy", GEN)
+    assert (snapshot_path(store.root, "toy.new") / "tree" / "f").read_text() == "one"
+    assert (snapshot_path(store.root, "toy") / "tree" / "f").read_text() == "one"
 
 
-def test_the_coder_after_a_freeze_never_sees_a_saved_draft_or_a_hidden_canary(tmp_path):
-    repo = GitRepository.discover(make_repo(tmp_path / "repo"))
-    store = FileStore(store_root(repo.common_dir(), tmp_path / "state"))
+def test_the_coder_after_a_real_freeze_never_sees_the_draft_or_a_hidden_canary(
+    repo, tmp_path, monkeypatch
+):
+    """Save a draft while authoring, approve the freeze, then `dev --resume` adopts it."""
+    store = _state_dir_store(repo, tmp_path)
+    state = store.dev_state(LINEAGE)
+    store.save_dev_state(state.author_started(AUTHOR).spec_done(SPEC))
+    authoring = store.save_authoring_state(AuthoringState(LINEAGE, SPEC))
+    # The author writes a draft carrying a marker; it is saved while the lineage is open.
+    _run(
+        repo,
+        tmp_path,
+        "first",
+        f"mkdir -p acceptance && printf SYNTHETIC-AUTHOR-DRAFT-MARK > acceptance/d.yaml; {WRITE}",
+    )
+    assert (snapshot_path(store.root, LINEAGE) / "tree" / "acceptance" / "d.yaml").exists()
+    # The freeze is approved on the authoring side only.
     commit(prepare(repo, PytestRunner(), BwrapSandbox()), store)
-    draft = tmp_path / "draft"
-    (draft / "acceptance").mkdir(parents=True)
-    (draft / "acceptance" / "d.yaml").write_text("SYNTHETIC-AUTHOR-DRAFT-MARK\n")
-    save_author_tree(draft, Path(store.root), LINEAGE)
+    task_id = store.active_task_id()
+    store.save_proposal(Proposal(task_id, LINEAGE, BASELINE, ACCEPTANCE, SPEC))
+    proposed = store.save_authoring_state(authoring.proposed())
+    store.save_authoring_state(store.save_authoring_state(proposed.approving()).frozen())
+    # A save that arrives after the freeze is refused.
+    late = tmp_path / "late"
+    (late / "acceptance").mkdir(parents=True)
+    (late / "acceptance" / "late.yaml").write_text("late")
+    assert (
+        save_author_tree(
+            late,
+            Path(store.root),
+            LINEAGE,
+            GEN,
+            allowed=lambda: author_tree_open(store, LINEAGE, GEN),
+        )
+        is None
+    )
+    # `dev --resume` adopts the freeze and drops the saved draft.
+    monkeypatch.chdir(repo.root)
+    args = argparse.Namespace(
+        lineage=LINEAGE, state_dir=tmp_path / "state", resume=True, launcher=None
+    )
+    _lineage, adopted, _start, _store = _preflight(args, ["/bin/true"])
+    assert adopted.phase is DevPhase.IMPLEMENT
+    assert not snapshot_path(store.root, LINEAGE).exists()
     probe = (
         "grep -rIl -e SYNTHETIC-AUTHOR-DRAFT-MARK -e " + CANARY + " / "
         "--exclude-dir=proc --exclude-dir=sys --exclude-dir=dev > hits.txt 2>/dev/null; "
         "find / -name d.yaml -path '*acceptance*' > files.txt 2>/dev/null; true"
     )
-    projection = tmp_path / "coder"
     with host_session(
         state_dir=tmp_path / "state",
         cwd=repo.root,
-        task_id=store.active_task_id(),
-        projection_dir=projection,
+        task_id=task_id,
+        projection_dir=tmp_path / "coder",
         socket_dir=tmp_path / "coder-sockets",
         agent_command=["/bin/sh", "-c", probe],
         role="implementer",
@@ -189,6 +234,17 @@ def test_the_coder_after_a_freeze_never_sees_a_saved_draft_or_a_hidden_canary(tm
         info["agent_proc"].wait()
         hits = (Path(info["projection_dir"]) / "hits.txt").read_text()
         files = (Path(info["projection_dir"]) / "files.txt").read_text()
-    # The only hit allowed is the probe's own output file naming nothing sensitive.
     assert "d.yaml" not in files
     assert [line for line in hits.splitlines() if not line.endswith("hits.txt")] == []
+
+
+def test_the_gate_reads_only_its_own_lineage_even_with_another_active_task(repo, tmp_path):
+    store = _state_dir_store(repo, tmp_path)
+    store.save_dev_state(store.dev_state(LINEAGE).author_started(AUTHOR).spec_done(SPEC))
+    authoring = store.save_authoring_state(AuthoringState(LINEAGE, SPEC))
+    assert author_tree_open(store, LINEAGE, GEN)
+    assert not author_tree_open(store, LINEAGE, "d" * 32)  # another generation
+    sealed = store.save_authoring_state(authoring.proposed().approving())
+    assert not author_tree_open(store, LINEAGE, GEN)  # APPROVING is already sealed
+    store.save_authoring_state(sealed.frozen())
+    assert not author_tree_open(store, LINEAGE, GEN)

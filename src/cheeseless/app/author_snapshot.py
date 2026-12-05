@@ -2,14 +2,17 @@
 
 The author projection is a throwaway directory, so work the author had not yet committed
 (a half-written contract above all) vanished with it. ``save_author_tree`` copies the
-agent-visible tree to ``<store root>/dev/author/<lineage>/`` when the author stops, and
+agent-visible tree to ``<store root>/dev/author/<lineage>/tree/`` when the author stops, and
 ``restore_author_tree`` lays it over the fresh projection of an explicit ``--resume`` of the
 same lineage (ADR 0013).
 
 Only the author's own tree is ever stored here, in the trusted store that no sandbox mounts.
 Nothing reads it back for an implementer: the coder's projection is built from the frozen
 tree alone. The caller says when a snapshot may be saved or restored (``allowed``, checked
-while holding the lock) and clears it on a fresh start and once a freeze is adopted.
+while holding the lock) and clears it on a fresh start and when a freeze is approved.
+
+A snapshot records the session generation it was saved under (``generation``) and is
+restored only for the same one, so a draft of an earlier session can never come back.
 
 Every operation holds one advisory lock, so a save, a restore and a clear never interleave.
 A save builds the tree in a unique ``mkdtemp`` directory outside the lineage namespace and
@@ -24,6 +27,7 @@ from __future__ import annotations
 
 import fcntl
 import os
+import re
 import secrets
 import shutil
 import stat
@@ -44,6 +48,9 @@ from cheeseless.app.preserve import (
 AUTHOR_DIR = "author"
 _STAGE_DIR = "author-stage"  # outside AUTHOR_DIR, so no lineage id can name a staging path
 _LOCK_NAME = "author.lock"
+_TREE = "tree"
+_GENERATION_FILE = "generation"
+_GENERATION = re.compile(r"[0-9a-f]{32}")
 _MAX_DEPTH = 64
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _CHUNK = 1 << 16
@@ -86,6 +93,8 @@ def _copy_file(src_dir: int, dst_dir: int, name: str, budget: list[int]) -> bool
         info = os.fstat(src)
         if not stat.S_ISREG(info.st_mode) or info.st_size > FILE_BYTES_LIMIT:
             return False
+        if info.st_nlink > 1:
+            return False  # another name for an inode that may live outside the projection
         if budget[0] + info.st_size > TOTAL_BYTES_LIMIT:
             return False
         out = os.open(
@@ -168,14 +177,53 @@ def _open_chain(root: Path, *names: str) -> int:
     return fd
 
 
+def _read_generation(snapshot_fd: int) -> str | None:
+    try:
+        fd = os.open(
+            _GENERATION_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=snapshot_fd
+        )
+    except OSError:
+        return None
+    try:
+        return os.read(fd, 64).decode("ascii", "replace").strip()
+    finally:
+        os.close(fd)
+
+
+def _publish(stage: Path, final: Path, trash: Path) -> None:
+    """Rename ``stage`` over ``final``; if that fails, put the previous snapshot back.
+
+    Raises ``_KeepTrash`` when even that fails, so the caller leaves the old snapshot on disk."""
+    moved = False
+    try:
+        if os.path.lexists(final):
+            os.rename(final, trash / "old")
+            moved = True
+        os.rename(stage, final)
+    except OSError:
+        if moved:
+            try:
+                os.rename(trash / "old", final)
+            except OSError as exc:
+                raise _KeepTrash from exc
+        raise
+
+
+class _KeepTrash(OSError):
+    """The previous snapshot could not be put back and must not be deleted."""
+
+
 def save_author_tree(
     projection: Path,
     store_root: Path,
     lineage: str,
+    generation: str,
     *,
     allowed: Callable[[], bool] = lambda: True,
 ) -> int | None:
     """Replace the stored snapshot of ``lineage``; the file count, or ``None`` if not saved."""
+    if not _GENERATION.fullmatch(generation):
+        return None
     with _locked(store_root):
         if not allowed():
             return None
@@ -183,51 +231,65 @@ def save_author_tree(
             src_fd = os.open(projection, _DIR_FLAGS)
         except OSError:
             return None
-        dev = store_root / DEV_DIR
-        stage_root = _private_dir(dev / _STAGE_DIR)
+        stage_root = _private_dir(store_root / DEV_DIR / _STAGE_DIR)
         stage = Path(tempfile.mkdtemp(prefix="s-", dir=stage_root))
         trash = Path(tempfile.mkdtemp(prefix="t-", dir=stage_root))
+        discard_trash = True
         try:
-            dst_fd = os.open(stage, _DIR_FLAGS)
+            (stage / _TREE).mkdir(mode=_DIR_MODE)
+            dst_fd = os.open(stage / _TREE, _DIR_FLAGS)
             try:
                 files = _copy_dir(src_fd, dst_fd, [0])
             finally:
                 os.close(dst_fd)
+            (stage / _GENERATION_FILE).write_text(generation, encoding="ascii")
             final = snapshot_path(store_root, lineage)
             _private_dir(final.parent)
-            if os.path.lexists(final):
-                os.rename(final, trash / "old")
-            os.rename(stage, final)
+            _publish(stage, final, trash)
             return files
+        except _KeepTrash:
+            discard_trash = False
+            raise
         finally:
             os.close(src_fd)
             shutil.rmtree(stage, ignore_errors=True)
-            shutil.rmtree(trash, ignore_errors=True)
+            if discard_trash:
+                shutil.rmtree(trash, ignore_errors=True)
 
 
 def restore_author_tree(
     store_root: Path,
     lineage: str,
+    generation: str,
     projection: Path,
     *,
     allowed: Callable[[], bool] = lambda: True,
 ) -> int:
-    """Lay the stored snapshot over ``projection``; the number of files restored."""
+    """Lay the snapshot over ``projection`` if it belongs to ``generation``; the file count."""
     with _locked(store_root):
         if not allowed():
             return 0
         try:
-            src_fd = _open_chain(store_root, DEV_DIR, AUTHOR_DIR, _segment(lineage))
+            snap_fd = _open_chain(store_root, DEV_DIR, AUTHOR_DIR, _segment(lineage))
         except OSError:
             return 0
         try:
-            dst_fd = os.open(projection, _DIR_FLAGS)
+            if _read_generation(snap_fd) != generation:
+                return 0  # fail closed: a draft of another session is never restored
             try:
-                return _copy_dir(src_fd, dst_fd, [0])
+                src_fd = os.open(_TREE, _DIR_FLAGS, dir_fd=snap_fd)
+            except OSError:
+                return 0
+            try:
+                dst_fd = os.open(projection, _DIR_FLAGS)
+                try:
+                    return _copy_dir(src_fd, dst_fd, [0])
+                finally:
+                    os.close(dst_fd)
             finally:
-                os.close(dst_fd)
+                os.close(src_fd)
         finally:
-            os.close(src_fd)
+            os.close(snap_fd)
 
 
 def clear_author_tree(store_root: Path, lineage: str) -> None:

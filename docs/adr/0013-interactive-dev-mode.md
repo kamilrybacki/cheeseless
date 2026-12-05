@@ -1,5 +1,5 @@
 ---
-status: accepted; point 2 superseded by ADR-0014
+status: accepted; point 2 superseded by ADR-0014; author-draft resume amended by ADR-0032
 date: 2026-11-17
 reviewers: [gpt-6.1-sol, gpt-6.1-terra]
 ---
@@ -33,7 +33,6 @@ it. The host store binds phase, spec digest, proposal, session ids; `--resume` i
 Clean tree only. Each agent sandbox gets only its own CLI credential, never runners/candidates.
 
 ## Consequences
-- ✅ An explicit `--resume` also restores the author's uncommitted tree, only while the lineage is still authoring: the host snapshots it under the store's `dev/author/<lineage>` when the author stops (locked, atomic, no symlink or hard-link write-through). A fresh start, a published freeze or a store error clears or refuses it. No sandbox mounts it and the coder's projection never reads it.
 - ✅ One flow with ADR 0009/0010 isolation and freeze rules; the implementer is a fresh process.
 - ⚠️ Accepted risk: the agent may call `spec_done` unprompted; the user watches and can stop it.
 - ⚠️ Auto-freeze has no human approval (actor `cheeseless-dev`); it and `spec_done` exist only

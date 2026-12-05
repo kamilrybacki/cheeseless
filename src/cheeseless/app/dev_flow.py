@@ -162,22 +162,38 @@ def adopt_freeze(store: FreezeRecords, lineage_id: str) -> DevState:
     return store.save_dev_state(adopted)
 
 
-def author_tree_open(store: FreezeRecords, lineage_id: str) -> bool:
-    """True only while ``lineage_id`` is authoring with no live freeze; False on any doubt.
+def author_tree_open(store: FreezeRecords, lineage_id: str, generation: str) -> bool:
+    """True only while this session generation of ``lineage_id`` is authoring, unsealed.
 
-    The gate for saving or restoring the author's uncommitted tree: a store error, a missing
-    record, another phase or a published freeze all mean no.
+    The gate for saving or restoring the author's uncommitted tree. It reads only this
+    lineage's own records, never the repo-wide active task, and answers False on any doubt:
+    another generation, another phase, a sealed or frozen lifecycle, or a read error.
     """
     try:
         state = store.dev_state(lineage_id)
-        if state is None or state.phase not in (DevPhase.SPEC, DevPhase.TESTS):
+        if state is None or not generation or state.generation != generation:
+            return False
+        if state.phase not in (DevPhase.SPEC, DevPhase.TESTS):
             return False
         if state.spec_digest is None:
             return True
-        task_id = _approved_task(store, lineage_id, state.spec_digest)
+        if not store.authoring_state(lineage_id, state.spec_digest).sealed:
+            return True
+        return _sealed_by_retired(store, lineage_id, state)
     except (StoreError, DevSessionError, ValueError, OSError):
         return False
-    return task_id is None or task_id == state.retired_proposal
+
+
+def _sealed_by_retired(store: FreezeRecords, lineage_id: str, state: DevState) -> bool:
+    """A sealed lifecycle belongs to the freeze the author was sent back from, not a new one."""
+    if state.proposal_id is not None or state.retired_proposal is None:
+        return False
+    retired = store.load_proposal(state.retired_proposal)
+    return (
+        retired is not None
+        and retired.lineage_id == lineage_id
+        and retired.spec_digest == state.spec_digest
+    )
 
 
 def _approved_task(store: FreezeRecords, lineage_id: str, spec_digest: str) -> str | None:

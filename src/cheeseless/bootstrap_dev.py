@@ -84,13 +84,13 @@ def _next_instruction(start: PhaseStart, lineage: str) -> str:
     return "the implementer works against the frozen gate; it never sees the tests"
 
 
-def _drop_stale_author_tree(store: Any, lineage: str, *, resume: bool) -> None:
+def _drop_stale_author_tree(store: Any, lineage: str, generation: str, *, resume: bool) -> None:
     """Keep the saved author tree only for a `--resume` of a lineage that is still authoring.
 
     A fresh start, an abort followed by a new start, and an adopted freeze all invalidate it;
     an error here stops the start rather than risk restoring a stale draft.
     """
-    if resume and author_tree_open(cast(FreezeRecords, store), lineage):
+    if resume and author_tree_open(cast(FreezeRecords, store), lineage, generation):
         return
     try:
         clear_author_tree(Path(store.root), lineage)
@@ -112,7 +112,7 @@ def _preflight(
     # A freeze approved through `freeze --approve` is recorded on the authoring side only;
     # adopt it here so a resumed lineage leaves the tests phase (ADR 0009, ADR 0013).
     state = adopt_freeze(cast(FreezeRecords, ctx.store), lineage)
-    _drop_stale_author_tree(ctx.store, lineage, resume=bool(args.resume))
+    _drop_stale_author_tree(ctx.store, lineage, state.generation, resume=bool(args.resume))
     start = start_phase(store, lineage)
     if start.role == _AUTHOR_ROLE and getattr(args, "launcher", None) is None:
         # A bare `-- cmd` launch keeps the historical credential: the author's token comes

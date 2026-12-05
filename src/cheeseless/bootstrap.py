@@ -1555,12 +1555,15 @@ def host_session(
     """
     bound = parse_role(role) if isinstance(role, str) else role
     ctx = build_context(state_dir, cwd)
+    author_generation = ""  # the dev session generation this author belongs to
     if dev_lineage is not None:
         dev_lineage = ids.lineage_id(dev_lineage)
         if bound is not SessionRole.AUTHOR:
             raise SessionOptionError("only an author session can belong to a dev session")
-        if cast(DevSessionStore, ctx.store).dev_state(dev_lineage) is None:
+        opened = cast(DevSessionStore, ctx.store).dev_state(dev_lineage)
+        if opened is None:
             raise SessionOptionError(f"no dev session is open for {dev_lineage}")
+        author_generation = opened.generation
     if new_reference is not None:
         if bound is not SessionRole.REFERENCE:
             raise SessionOptionError("only a reference session can run a reference attempt")
@@ -1753,7 +1756,7 @@ def host_session(
         if resume_author and bound is SessionRole.AUTHOR and dev_lineage is not None:
             # An explicit `dev --resume`: the author's uncommitted tree comes back (ADR 0013),
             # only while this lineage is still authoring. The stray check below still runs.
-            _restore_author_tree(ctx.store, projection_dir, dev_lineage)
+            _restore_author_tree(ctx.store, projection_dir, dev_lineage, author_generation)
         # ADR 0015: the reviewer is the one session *meant* to hold the hidden tests, so the
         # leak check that protects every other projection would abort it before it launched.
         # It gets the exact-tree check instead, which catches a stray blob just as firmly.
@@ -2111,7 +2114,7 @@ def host_session(
         if dir_owned and socket_dir_path is not None:
             force_remove(socket_dir_path)
         if author_started and bound is SessionRole.AUTHOR and dev_lineage and projection_dir:
-            _save_author_tree(ctx.store, projection_dir, dev_lineage)
+            _save_author_tree(ctx.store, projection_dir, dev_lineage, author_generation)
         if projection_owned and projection_dir is not None:
             force_remove(projection_dir)
         for mount in extras.read_only:
@@ -2121,26 +2124,28 @@ def host_session(
                 pass
 
 
-def _restore_author_tree(store: Any, projection: Path, dev_lineage: str) -> None:
+def _restore_author_tree(store: Any, projection: Path, dev_lineage: str, generation: str) -> None:
     try:
         restore_author_tree(
             Path(store.root),
             dev_lineage,
+            generation,
             projection,
-            allowed=lambda: author_tree_open(store, dev_lineage),
+            allowed=lambda: author_tree_open(store, dev_lineage, generation),
         )
     except OSError as exc:
         raise RuntimeError(f"could not restore the author tree: {type(exc).__name__}") from exc
 
 
-def _save_author_tree(store: Any, projection: Path, dev_lineage: str) -> None:
+def _save_author_tree(store: Any, projection: Path, dev_lineage: str, generation: str) -> None:
     """Best-effort snapshot of the author's tree so `dev --resume` can restore it."""
     try:
         save_author_tree(
             projection,
             Path(store.root),
             dev_lineage,
-            allowed=lambda: author_tree_open(store, dev_lineage),
+            generation,
+            allowed=lambda: author_tree_open(store, dev_lineage, generation),
         )
     except OSError as exc:
         print(f"cheeseless: could not keep the author tree: {type(exc).__name__}", file=sys.stderr)
