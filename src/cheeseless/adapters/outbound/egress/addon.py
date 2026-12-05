@@ -34,7 +34,7 @@ from cheeseless.domain.dlp import (
 from cheeseless.domain.egress_policy import Decision, EgressPolicy, normalize_host
 from cheeseless.domain.errors import CATALOGUE, ErrorCode, ErrorDetails, docs_anchor
 from cheeseless.domain.hit_location import OTHER, RAW
-from cheeseless.domain.request_scan import RequestScan, scan_request
+from cheeseless.domain.request_scan import RequestScan, novel_tolerated_hit, scan_request
 from cheeseless.domain.sse_gate import SseGate
 
 EVENT_STREAM_TYPE = "text/event-stream"
@@ -97,6 +97,8 @@ class EgressAddon:
         on_warning: WarningCallback | None = None,
         echo: frozenset[int] = frozenset(),
         on_echo: EchoCallback | None = None,
+        relayed: frozenset[int] = frozenset(),
+        on_relayed: EchoCallback | None = None,
     ) -> None:
         self._policy = policy
         self._scanner = scanner
@@ -105,6 +107,10 @@ class EgressAddon:
         self._on_audit = on_audit or (lambda event: None)
         self._on_echo = on_echo or (lambda hashes: None)
         self._echo: frozenset[int] = frozenset(echo)
+        # Hashes tolerated in earlier admitted requests (ADR 0029). Never an exemption:
+        # it only decides which tolerated hashes count as new against the request cap.
+        self._on_relayed = on_relayed or (lambda hashes: None)
+        self._relayed: frozenset[int] = frozenset(relayed)
         self._states: dict[str, BodyScanner] = {}
         self._gates: dict[str, SseGate] = {}
 
@@ -160,6 +166,10 @@ class EgressAddon:
                 self._block(flow, host, decoded.hit, DIRECTION_REQUEST)
                 return
             tolerated = decoded.tolerated
+            aggregate = novel_tolerated_hit(tolerated, self._relayed)
+            if aggregate is not None:
+                self._block(flow, host, aggregate, DIRECTION_REQUEST)
+                return
             if tolerated:
                 # The raw-byte pass must not block on what the decoded pass tolerated.
                 raw = self._scanner.with_echo(self._echo | tolerated)
@@ -181,6 +191,8 @@ class EgressAddon:
         request.headers.pop("accept-encoding", None)
         request.headers["accept-encoding"] = "identity"
         self._admit(flow, host, request.method)
+        if flow.response is None and flow.metadata.get("cheeseless_admitted"):
+            self._remember_relayed(tolerated)
 
     # -- response side --------------------------------------------------------
 
@@ -349,6 +361,17 @@ class EgressAddon:
         if gate is not None and not chunk and not flow.metadata.get("cheeseless_blocked"):
             self._learn_echoes(gate.echo_hashes)
         return out
+
+    def _remember_relayed(self, hashes: frozenset[int]) -> None:
+        """Record what an admitted request tolerated, so a re-sent history is not new."""
+        fresh = hashes - self._relayed
+        if not fresh:
+            return
+        self._relayed = self._relayed | fresh
+        try:
+            self._on_relayed(self._relayed)
+        except Exception:  # noqa: BLE001 - a lost save only makes a later request stricter
+            return
 
     def _learn_echoes(self, hashes: frozenset[int]) -> None:
         """Exempt provider-emitted k-grams that were seen in a clean SSE response.

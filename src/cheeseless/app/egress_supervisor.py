@@ -33,9 +33,10 @@ Alert = Callable[[str, str, str, str, str], None]
 
 # Location is structural only (message index, role, block type) and never matched
 # bytes. A tolerated request warning adds the count of distinct k-grams it matched
-# (``kgrams=N``), still an integer. Anything outside this shape is refused, not logged.
+# (``kgrams=N``), still an integer; a request over the aggregate relay cap is
+# ``relay kgrams=N`` (ADR 0029). Anything outside this shape is refused, not logged.
 _LOCATION_PATTERN = re.compile(
-    r"other|raw|key|top=[a-z_]{1,32}|block=[a-z_]{1,32}"
+    r"other|raw|key|top=[a-z_]{1,32}|block=[a-z_]{1,32}|relay kgrams=[0-9]{1,6}"
     r"|message=[0-9]{1,6} role=[a-z_]{1,16} block=[a-z_]{1,32}(?: kgrams=[0-9]{1,6})?"
 )
 
