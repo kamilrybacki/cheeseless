@@ -15,7 +15,13 @@ from pathlib import Path
 from cheeseless.app.contract import has_public_tests
 from cheeseless.domain.budget import Pool
 from cheeseless.domain.disclosure import RunReport, decide
-from cheeseless.domain.evaluation import SuiteRun, TestOutcome, criteria_statuses, smoke_passed
+from cheeseless.domain.evaluation import (
+    HIDDEN_SUITE_SUBDIR,
+    SuiteRun,
+    TestOutcome,
+    criteria_statuses,
+    smoke_passed,
+)
 from cheeseless.domain.freeze import FrozenTask
 from cheeseless.domain.promote_policy import is_protected
 from cheeseless.domain.result import CriterionResult, Result, sign
@@ -159,7 +165,7 @@ def judge(
                         launcher = sandbox.launcher(cand_root, env, scratch)
                         out = runner.run(
                             root=acc_root,
-                            paths=["hidden"],
+                            paths=[HIDDEN_SUITE_SUBDIR],
                             selected=selected,
                             launcher=launcher,
                             run=frozen.contract.run,

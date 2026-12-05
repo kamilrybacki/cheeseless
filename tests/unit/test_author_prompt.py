@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
-from cheeseless.domain.dlp import ARTIFACT_CLASSES, MIN_SENTINELS_PER_CLASS, SENTINEL_SHAPE
+from cheeseless.domain.dlp import (
+    _SENTINEL,
+    ARTIFACT_CLASSES,
+    MIN_SENTINELS_PER_CLASS,
+    SENTINEL_SHAPES,
+)
 from cheeseless.domain.evaluation import CANDIDATE_FIXTURE, CRITERION_MARKER, HIDDEN_SUITE_DIR
 from cheeseless.domain.holdout import MIN_TESTS_PER_CRITERION
 from cheeseless.domain.session_role import SessionRole, dev_home_entries
@@ -30,7 +35,8 @@ def test_the_constants_are_the_ones_the_gate_uses() -> None:
 
 def test_prompt_states_the_sentinel_format_and_minimum() -> None:
     text = _author_text()
-    assert SENTINEL_SHAPE in text
+    for shape in SENTINEL_SHAPES:
+        assert shape in text
     assert "CANARY" in text
     assert f"at least {MIN_SENTINELS_PER_CLASS}" in text
     for cls in ARTIFACT_CLASSES:
@@ -39,3 +45,20 @@ def test_prompt_states_the_sentinel_format_and_minimum() -> None:
 
 def test_prompt_states_the_per_criterion_test_minimum() -> None:
     assert f"at least {MIN_TESTS_PER_CRITERION} tests" in _author_text()
+
+
+def test_both_sentinel_forms_are_shown_in_full() -> None:
+    assert SENTINEL_SHAPES == (
+        "CHEESELESS-SENTINEL-<6-64 chars of [A-Za-z0-9_-]>",
+        "CHEESELESS-CANARY-<6-64 chars of [A-Za-z0-9_-]>",
+    )
+
+
+def test_the_compiled_sentinel_pattern_is_pinned() -> None:
+    assert _SENTINEL.pattern == rb"CHEESELESS-(?:SENTINEL|CANARY)-[A-Za-z0-9_-]{6,64}"
+
+
+def test_the_prompt_says_the_fixture_rule_is_not_enforced_and_names_run() -> None:
+    text = _author_text()
+    assert "not something the runner enforces" in text
+    assert "candidate.run(" in text

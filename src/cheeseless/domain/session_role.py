@@ -8,7 +8,7 @@ from enum import StrEnum
 from cheeseless.domain.dlp import (
     ARTIFACT_CLASSES,
     MIN_SENTINELS_PER_CLASS,
-    SENTINEL_SHAPE,
+    SENTINEL_SHAPES,
 )
 from cheeseless.domain.evaluation import CANDIDATE_FIXTURE, CRITERION_MARKER, HIDDEN_SUITE_DIR
 from cheeseless.domain.holdout import MIN_TESTS_PER_CRITERION
@@ -90,11 +90,17 @@ Hidden-test conventions (the gate collects and runs them, so follow them exactly
   `@pytest.mark.{CRITERION_MARKER}("<criterion-id>")`. Unmarked tests, several ids, or
   an unknown id fail the freeze. Each criterion needs at least {MIN_TESTS_PER_CRITERION} tests
   and must fail on the baseline; skip and xfail are not allowed.
-- Reach the built candidate only through the `{CANDIDATE_FIXTURE}` fixture (a pytest
-  fixture the runner provides): it runs the contract's run command in a separate process.
-- Plant sentinels in the hidden files: {SENTINEL_SHAPE}. Each artifact class you use
-  ({", ".join(ARTIFACT_CLASSES)}) needs at least {MIN_SENTINELS_PER_CLASS} distinct sentinels,
-  and none may appear in spec.md, criteria.yaml or any public file.
+- Test the built candidate only through the `{CANDIDATE_FIXTURE}` fixture the runner
+  provides. This is an authoring rule, not something the runner enforces. Its
+  `candidate.run(args, stdin, timeout)` launches the contract's run command in a
+  separate process and returns the return code, stdout and stderr.
+- Plant sentinels in the hidden files, in either form: {" or ".join(SENTINEL_SHAPES)}.
+  Every hidden artifact under acceptance/ outside acceptance/contract/ counts, and is
+  classed by the words in its path: {", ".join(ARTIFACT_CLASSES)}. Each class you use needs
+  at least {MIN_SENTINELS_PER_CLASS} distinct sentinels. The freeze is refused if a
+  sentinel also appears in any public file's contents or in any projected file path.
+  That check matches by substring, raw, reversed, hex (all case-insensitive) and base64
+  at any byte alignment (case-sensitive, also with whitespace removed).
 """.encode()
 
 

@@ -21,7 +21,12 @@ from cheeseless.domain.dlp import (
     redact_sentinels,
     sentinel_problems,
 )
-from cheeseless.domain.evaluation import SuiteRun, criterion_by_test, freeze_problems
+from cheeseless.domain.evaluation import (
+    HIDDEN_SUITE_SUBDIR,
+    SuiteRun,
+    criterion_by_test,
+    freeze_problems,
+)
 from cheeseless.domain.freeze import FrozenTask, HiddenBlob, freeze_digest
 from cheeseless.domain.holdout import split as holdout_split
 from cheeseless.domain.limits import DEFAULT, ContractLimits
@@ -151,7 +156,7 @@ def _host_run(
 ) -> SuiteRun:
     return runner.run(
         root=acc_root,
-        paths=["hidden"],
+        paths=[HIDDEN_SUITE_SUBDIR],
         selected=None,
         launcher=launcher,
         run=contract.run,

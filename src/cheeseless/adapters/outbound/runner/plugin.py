@@ -24,7 +24,7 @@ from typing import IO, Any
 import pytest
 
 from cheeseless.adapters.outbound.runner.report import REPORT_VERSION
-from cheeseless.domain.evaluation import CRITERION_MARKER, TestOutcome
+from cheeseless.domain.evaluation import CANDIDATE_FIXTURE, CRITERION_MARKER, TestOutcome
 
 ENV_REPORT = "CHEESELESS_RUNNER_REPORT"
 ENV_SELECT = "CHEESELESS_RUNNER_SELECT"
@@ -249,7 +249,7 @@ def _candidate_argv(raw: str | None) -> list[str]:
     return argv
 
 
-@pytest.fixture
+@pytest.fixture(name=CANDIDATE_FIXTURE)
 def candidate(request: pytest.FixtureRequest) -> Iterator[Candidate]:
     settings = request.config.stash[_RECORDER].settings
     yield Candidate(_candidate_argv(os.environ.get(ENV_CANDIDATE)), settings.call_timeout)

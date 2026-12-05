@@ -50,10 +50,11 @@ SENTINEL_KINDS = ("SENTINEL", "CANARY")
 SENTINEL_BODY_CHARS = "A-Za-z0-9_-"
 SENTINEL_BODY_MIN = 6
 SENTINEL_BODY_MAX = 64
-# Human-readable shape of a marker, for instructions to the test author.
-SENTINEL_SHAPE = (
-    f"{SENTINEL_PREFIX}-{'|'.join(SENTINEL_KINDS)}-"
-    f"<{SENTINEL_BODY_MIN}-{SENTINEL_BODY_MAX} chars of [{SENTINEL_BODY_CHARS}]>"
+# Human-readable shapes of the two marker kinds, for instructions to the test author.
+SENTINEL_SHAPES = tuple(
+    f"{SENTINEL_PREFIX}-{kind}-<{SENTINEL_BODY_MIN}-{SENTINEL_BODY_MAX} chars of "
+    f"[{SENTINEL_BODY_CHARS}]>"
+    for kind in SENTINEL_KINDS
 )
 _SENTINEL = re.compile(
     f"{SENTINEL_PREFIX}-(?:{'|'.join(SENTINEL_KINDS)})-"
@@ -903,7 +904,7 @@ __all__ = [
     "KGRAM_SIZE",
     "LiteralForm",
     "MIN_SENTINELS_PER_CLASS",
-    "SENTINEL_SHAPE",
+    "SENTINEL_SHAPES",
     "ScanHit",
     "StreamScanner",
     "artifact_class",

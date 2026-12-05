@@ -13,7 +13,9 @@ from cheeseless.domain.holdout import MIN_TESTS_PER_CRITERION
 from cheeseless.domain.status import Status
 
 # Hidden-test conventions the collector enforces (also stated to the test author).
-HIDDEN_SUITE_DIR = "acceptance/hidden"
+ACCEPTANCE_DIR = "acceptance"
+HIDDEN_SUITE_SUBDIR = "hidden"  # relative to the acceptance root the runner is given
+HIDDEN_SUITE_DIR = f"{ACCEPTANCE_DIR}/{HIDDEN_SUITE_SUBDIR}"
 CRITERION_MARKER = "criterion"
 CANDIDATE_FIXTURE = "candidate"
 
