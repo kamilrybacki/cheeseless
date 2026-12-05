@@ -33,6 +33,7 @@ it. The host store binds phase, spec digest, proposal, session ids; `--resume` i
 Clean tree only. Each agent sandbox gets only its own CLI credential, never runners/candidates.
 
 ## Consequences
+- ✅ `--resume` also restores the author's uncommitted tree (pre-freeze only): the host snapshots it under the store's `dev/author/<lineage>` when the author stops. No sandbox mounts it and the coder's projection never reads it.
 - ✅ One flow with ADR 0009/0010 isolation and freeze rules; the implementer is a fresh process.
 - ⚠️ Accepted risk: the agent may call `spec_done` unprompted; the user watches and can stop it.
 - ⚠️ Auto-freeze has no human approval (actor `cheeseless-dev`); it and `spec_done` exist only

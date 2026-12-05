@@ -67,6 +67,7 @@ from cheeseless.adapters.outbound.store.role_log import FileRoleLog
 from cheeseless.adapters.outbound.transcripts import format_for
 from cheeseless.adapters.outbound.transcripts.tail import FileTail
 from cheeseless.app.audit import StoreAuditSink
+from cheeseless.app.author_snapshot import restore_author_tree, save_author_tree
 from cheeseless.app.authoring import read_review_verdict
 from cheeseless.app.dev_flow import DevFlowError, require_credential
 from cheeseless.app.dlp import scanner_for
@@ -1747,6 +1748,10 @@ def host_session(
 
         tree = _projection_tree(ctx.repo, frozen, bound)
         ctx.repo.create_projection(tree, projection_dir)
+        if bound is SessionRole.AUTHOR and dev_lineage is not None and frozen is None:
+            # `dev --resume`: the author's uncommitted tree comes back (ADR 0013). Pre-freeze
+            # only, so no hidden test can be restored; the stray check below still runs.
+            restore_author_tree(Path(ctx.store.root), dev_lineage, projection_dir)
         # ADR 0015: the reviewer is the one session *meant* to hold the hidden tests, so the
         # leak check that protects every other projection would abort it before it launched.
         # It gets the exact-tree check instead, which catches a stray blob just as firmly.
@@ -2102,6 +2107,8 @@ def host_session(
             force_remove(runtime.root)
         if dir_owned and socket_dir_path is not None:
             force_remove(socket_dir_path)
+        if bound is SessionRole.AUTHOR and dev_lineage is not None and projection_dir is not None:
+            _save_author_tree(ctx.store, projection_dir, dev_lineage)
         if projection_owned and projection_dir is not None:
             force_remove(projection_dir)
         for mount in extras.read_only:
@@ -2109,6 +2116,14 @@ def host_session(
                 os.close(mount.fd)
             except OSError:
                 pass
+
+
+def _save_author_tree(store: Any, projection: Path, dev_lineage: str) -> None:
+    """Best-effort snapshot of the author's tree so `dev --resume` can restore it."""
+    try:
+        save_author_tree(projection, Path(store.root), dev_lineage)
+    except OSError as exc:
+        print(f"cheeseless: could not keep the author tree: {type(exc).__name__}", file=sys.stderr)
 
 
 def _preserve_work(
