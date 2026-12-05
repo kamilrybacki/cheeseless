@@ -2,112 +2,242 @@
 
 The author projection is a throwaway directory, so work the author had not yet committed
 (a half-written contract above all) vanished with it. ``save_author_tree`` copies the
-agent-visible tree to ``<store root>/dev/author/<lineage>/`` when the session ends, and
-``restore_author_tree`` lays it over the fresh projection of the next author session of the
+agent-visible tree to ``<store root>/dev/author/<lineage>/`` when the author stops, and
+``restore_author_tree`` lays it over the fresh projection of an explicit ``--resume`` of the
 same lineage (ADR 0013).
 
-Only the author's own tree is ever stored here, keyed by lineage, in the trusted store that
-no sandbox mounts. Nothing reads it back for an implementer: the coder's projection is built
-from the frozen tree alone, so it can never see this directory or the author's drafts. The copy
-follows the rules of ``preserve`` (no symlinks, regular files only, private modes, size caps),
-and the restore re-checks every path so a planted symlink cannot redirect a write out of the
-projection. Content is never read into memory, logged or returned. Deletions are not replayed:
-a file the author removed from the baseline tree reappears with the baseline.
+Only the author's own tree is ever stored here, in the trusted store that no sandbox mounts.
+Nothing reads it back for an implementer: the coder's projection is built from the frozen
+tree alone. The caller says when a snapshot may be saved or restored (``allowed``, checked
+while holding the lock) and clears it on a fresh start and once a freeze is adopted.
+
+Every operation holds one advisory lock, so a save, a restore and a clear never interleave.
+A save builds the tree in a unique ``mkdtemp`` directory outside the lineage namespace and
+publishes it with a rename. All traversal goes through directory file descriptors opened with
+``O_NOFOLLOW | O_DIRECTORY``, only regular files are read (size capped), and every file is
+written to a fresh ``O_EXCL`` temporary and renamed into place, so a planted symlink or hard
+link is replaced and never written through. Content is never logged or returned. Deletions
+are not replayed: a file the author removed from the baseline reappears with the baseline.
 """
 
 from __future__ import annotations
 
+import fcntl
 import os
+import secrets
 import shutil
 import stat
+import tempfile
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
-from cheeseless.app.preserve import _DIR_MODE, DEV_DIR, _copy_tree, _segment
+from cheeseless.app.preserve import (
+    _DIR_MODE,
+    DEV_DIR,
+    EXCLUDED_DIRS,
+    FILE_BYTES_LIMIT,
+    TOTAL_BYTES_LIMIT,
+    _segment,
+)
 
 AUTHOR_DIR = "author"
+_STAGE_DIR = "author-stage"  # outside AUTHOR_DIR, so no lineage id can name a staging path
+_LOCK_NAME = "author.lock"
+_MAX_DEPTH = 64
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+_CHUNK = 1 << 16
 
 
 def snapshot_path(store_root: Path, lineage: str) -> Path:
     return store_root / DEV_DIR / AUTHOR_DIR / _segment(lineage)
 
 
-def _mkdirs(*paths: Path) -> None:
-    for path in paths:
-        try:
-            path.mkdir(mode=_DIR_MODE)
-        except FileExistsError:
-            pass
-
-
-def save_author_tree(projection: Path, store_root: Path, lineage: str) -> int | None:
-    """Replace the stored snapshot of ``lineage``; the file count, or ``None`` if no tree."""
-    if projection.is_symlink() or not projection.is_dir():
-        return None
-    final = snapshot_path(store_root, lineage)
-    _mkdirs(store_root / DEV_DIR, final.parent)
-    fresh = final.with_name(final.name + ".new")
-    shutil.rmtree(fresh, ignore_errors=True)
-    fresh.mkdir(mode=_DIR_MODE)
+def _private_dir(path: Path) -> Path:
     try:
-        files, _skipped = _copy_tree(projection, fresh)
-        old = final.with_name(final.name + ".old")
-        shutil.rmtree(old, ignore_errors=True)
-        if os.path.lexists(final):
-            os.rename(final, old)
-        os.rename(fresh, final)
-        shutil.rmtree(old, ignore_errors=True)
-    except OSError:
-        shutil.rmtree(fresh, ignore_errors=True)
-        raise
-    return files
+        path.mkdir(mode=_DIR_MODE)
+    except FileExistsError:
+        pass
+    if not stat.S_ISDIR(path.lstat().st_mode):
+        raise NotADirectoryError(path.name)
+    return path
 
 
-def _real_dir(path: Path) -> bool:
+@contextmanager
+def _locked(store_root: Path) -> Iterator[None]:
+    dev = _private_dir(store_root / DEV_DIR)
+    fd = os.open(dev / _LOCK_NAME, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:
-        return stat.S_ISDIR(path.lstat().st_mode)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)  # closing drops the lock
+
+
+def _copy_file(src_dir: int, dst_dir: int, name: str, budget: list[int]) -> bool:
+    try:
+        src = os.open(
+            name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=src_dir
+        )
     except OSError:
         return False
-
-
-def _write_file(source: Path, target: Path, mode: int) -> None:
+    tmp = f".chz-{secrets.token_hex(8)}"
     try:
-        if stat.S_ISLNK(target.lstat().st_mode):
-            target.unlink()
-    except FileNotFoundError:
-        pass
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
-    fd = os.open(target, flags, 0o600)
-    with os.fdopen(fd, "wb") as out, source.open("rb") as src:
-        shutil.copyfileobj(src, out)
-    os.chmod(target, mode & 0o700 | 0o600)
+        info = os.fstat(src)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > FILE_BYTES_LIMIT:
+            return False
+        if budget[0] + info.st_size > TOTAL_BYTES_LIMIT:
+            return False
+        out = os.open(
+            tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dst_dir
+        )
+        try:
+            copied = 0
+            while chunk := os.read(src, _CHUNK):
+                copied += len(chunk)
+                if copied > FILE_BYTES_LIMIT:
+                    raise OSError("file grew past the size limit")
+                os.write(out, chunk)
+            os.fchmod(out, stat.S_IMODE(info.st_mode) & 0o700 | 0o600)
+        finally:
+            os.close(out)
+        os.rename(tmp, name, src_dir_fd=dst_dir, dst_dir_fd=dst_dir)
+        budget[0] += copied
+        return True
+    except OSError:
+        try:
+            os.unlink(tmp, dir_fd=dst_dir)
+        except OSError:
+            pass
+        return False
+    finally:
+        os.close(src)
 
 
-def restore_author_tree(store_root: Path, lineage: str, projection: Path) -> int:
-    """Lay the stored snapshot over ``projection``; the number of files restored."""
-    source = snapshot_path(store_root, lineage)
-    if not _real_dir(source) or not _real_dir(projection):
+def _copy_dir(src_fd: int, dst_fd: int, budget: list[int], depth: int = 0) -> int:
+    """Copy regular files and real directories from ``src_fd`` into ``dst_fd``."""
+    if depth > _MAX_DEPTH:
         return 0
-    restored = 0
-    for current, dirs, names in os.walk(source, followlinks=False):
-        here = Path(current)
-        dest = projection / here.relative_to(source)
-        if not _real_dir(dest):
-            # A symlink or a file where a directory belongs: skip the whole subtree.
-            dirs[:] = []
+    count = 0
+    for name in sorted(os.listdir(src_fd)):
+        try:
+            mode = os.stat(name, dir_fd=src_fd, follow_symlinks=False).st_mode
+        except OSError:
             continue
-        for name in sorted(dirs):
-            if (here / name).is_symlink():
-                continue
-            if not os.path.lexists(dest / name):
-                (dest / name).mkdir(mode=_DIR_MODE)
-        dirs[:] = [d for d in sorted(dirs) if not (here / d).is_symlink()]
-        for name in sorted(names):
-            info = (here / name).lstat()
-            if not stat.S_ISREG(info.st_mode):
-                continue
-            _write_file(here / name, dest / name, stat.S_IMODE(info.st_mode))
-            restored += 1
-    return restored
+        if stat.S_ISDIR(mode):
+            if name not in EXCLUDED_DIRS:
+                count += _copy_subdir(src_fd, dst_fd, name, budget, depth)
+        elif stat.S_ISREG(mode):
+            count += _copy_file(src_fd, dst_fd, name, budget)
+    return count
 
 
-__all__ = ["restore_author_tree", "save_author_tree", "snapshot_path"]
+def _copy_subdir(src_fd: int, dst_fd: int, name: str, budget: list[int], depth: int) -> int:
+    try:
+        sub_src = os.open(name, _DIR_FLAGS, dir_fd=src_fd)
+    except OSError:
+        return 0  # swapped for a symlink or a file since the stat
+    try:
+        try:
+            os.mkdir(name, _DIR_MODE, dir_fd=dst_fd)
+        except FileExistsError:
+            pass
+        try:
+            sub_dst = os.open(name, _DIR_FLAGS, dir_fd=dst_fd)
+        except OSError:
+            return 0  # a symlink or a file sits where the directory belongs
+        try:
+            return _copy_dir(sub_src, sub_dst, budget, depth + 1)
+        finally:
+            os.close(sub_dst)
+    finally:
+        os.close(sub_src)
+
+
+def _open_chain(root: Path, *names: str) -> int:
+    """A directory fd for ``root/names...``, never following a symlink below ``root``."""
+    fd = os.open(root, _DIR_FLAGS)
+    try:
+        for name in names:
+            nxt = os.open(name, _DIR_FLAGS, dir_fd=fd)
+            os.close(fd)
+            fd = nxt
+    except OSError:
+        os.close(fd)
+        raise
+    return fd
+
+
+def save_author_tree(
+    projection: Path,
+    store_root: Path,
+    lineage: str,
+    *,
+    allowed: Callable[[], bool] = lambda: True,
+) -> int | None:
+    """Replace the stored snapshot of ``lineage``; the file count, or ``None`` if not saved."""
+    with _locked(store_root):
+        if not allowed():
+            return None
+        try:
+            src_fd = os.open(projection, _DIR_FLAGS)
+        except OSError:
+            return None
+        dev = store_root / DEV_DIR
+        stage_root = _private_dir(dev / _STAGE_DIR)
+        stage = Path(tempfile.mkdtemp(prefix="s-", dir=stage_root))
+        trash = Path(tempfile.mkdtemp(prefix="t-", dir=stage_root))
+        try:
+            dst_fd = os.open(stage, _DIR_FLAGS)
+            try:
+                files = _copy_dir(src_fd, dst_fd, [0])
+            finally:
+                os.close(dst_fd)
+            final = snapshot_path(store_root, lineage)
+            _private_dir(final.parent)
+            if os.path.lexists(final):
+                os.rename(final, trash / "old")
+            os.rename(stage, final)
+            return files
+        finally:
+            os.close(src_fd)
+            shutil.rmtree(stage, ignore_errors=True)
+            shutil.rmtree(trash, ignore_errors=True)
+
+
+def restore_author_tree(
+    store_root: Path,
+    lineage: str,
+    projection: Path,
+    *,
+    allowed: Callable[[], bool] = lambda: True,
+) -> int:
+    """Lay the stored snapshot over ``projection``; the number of files restored."""
+    with _locked(store_root):
+        if not allowed():
+            return 0
+        try:
+            src_fd = _open_chain(store_root, DEV_DIR, AUTHOR_DIR, _segment(lineage))
+        except OSError:
+            return 0
+        try:
+            dst_fd = os.open(projection, _DIR_FLAGS)
+            try:
+                return _copy_dir(src_fd, dst_fd, [0])
+            finally:
+                os.close(dst_fd)
+        finally:
+            os.close(src_fd)
+
+
+def clear_author_tree(store_root: Path, lineage: str) -> None:
+    """Drop the snapshot of ``lineage``; raises ``OSError`` if it cannot be removed."""
+    with _locked(store_root):
+        final = snapshot_path(store_root, lineage)
+        if final.is_symlink():
+            final.unlink()
+        elif os.path.lexists(final):
+            shutil.rmtree(final)
+
+
+__all__ = ["clear_author_tree", "restore_author_tree", "save_author_tree", "snapshot_path"]

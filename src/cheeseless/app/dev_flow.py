@@ -162,6 +162,24 @@ def adopt_freeze(store: FreezeRecords, lineage_id: str) -> DevState:
     return store.save_dev_state(adopted)
 
 
+def author_tree_open(store: FreezeRecords, lineage_id: str) -> bool:
+    """True only while ``lineage_id`` is authoring with no live freeze; False on any doubt.
+
+    The gate for saving or restoring the author's uncommitted tree: a store error, a missing
+    record, another phase or a published freeze all mean no.
+    """
+    try:
+        state = store.dev_state(lineage_id)
+        if state is None or state.phase not in (DevPhase.SPEC, DevPhase.TESTS):
+            return False
+        if state.spec_digest is None:
+            return True
+        task_id = _approved_task(store, lineage_id, state.spec_digest)
+    except (StoreError, DevSessionError, ValueError, OSError):
+        return False
+    return task_id is None or task_id == state.retired_proposal
+
+
 def _approved_task(store: FreezeRecords, lineage_id: str, spec_digest: str) -> str | None:
     """The active task, if it is this lineage's proposal for ``spec_digest`` and frozen."""
     task_id = store.active_task_id()

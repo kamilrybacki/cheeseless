@@ -25,14 +25,17 @@ import json
 import os
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any, cast
 
+from cheeseless.app.author_snapshot import clear_author_tree
 from cheeseless.app.dev_flow import (
     CREDENTIAL_VAR,
     DevFlowError,
     FreezeRecords,
     PhaseStart,
     adopt_freeze,
+    author_tree_open,
     reference_ready,
     require_clean_tree,
     require_token,
@@ -81,6 +84,20 @@ def _next_instruction(start: PhaseStart, lineage: str) -> str:
     return "the implementer works against the frozen gate; it never sees the tests"
 
 
+def _drop_stale_author_tree(store: Any, lineage: str, *, resume: bool) -> None:
+    """Keep the saved author tree only for a `--resume` of a lineage that is still authoring.
+
+    A fresh start, an abort followed by a new start, and an adopted freeze all invalidate it;
+    an error here stops the start rather than risk restoring a stale draft.
+    """
+    if resume and author_tree_open(cast(FreezeRecords, store), lineage):
+        return
+    try:
+        clear_author_tree(Path(store.root), lineage)
+    except OSError as exc:
+        raise DevFlowError(f"could not clear the saved author tree: {type(exc).__name__}") from exc
+
+
 def _preflight(
     args: argparse.Namespace, agent: Sequence[str] | None
 ) -> tuple[str, DevState, PhaseStart, DevSessionStore]:
@@ -95,6 +112,7 @@ def _preflight(
     # A freeze approved through `freeze --approve` is recorded on the authoring side only;
     # adopt it here so a resumed lineage leaves the tests phase (ADR 0009, ADR 0013).
     state = adopt_freeze(cast(FreezeRecords, ctx.store), lineage)
+    _drop_stale_author_tree(ctx.store, lineage, resume=bool(args.resume))
     start = start_phase(store, lineage)
     if start.role == _AUTHOR_ROLE and getattr(args, "launcher", None) is None:
         # A bare `-- cmd` launch keeps the historical credential: the author's token comes
@@ -224,6 +242,7 @@ def _run_paned_session(
         agent_command=list(agent),
         role=start.role,
         dev_lineage=start.dev_lineage,
+        resume_author=bool(getattr(args, "resume", False)),
         agent_model=agent_model,
         agent_pty=(_PANE_ROWS, _PANE_COLS),
         pane_lineage=lineage,
@@ -290,6 +309,7 @@ def _run_session_inner(
                 agent_command=list(agent),
                 role=start.role,
                 dev_lineage=start.dev_lineage,
+                resume_author=bool(getattr(args, "resume", False)),
                 agent_model=agent_model,
                 **options.host_kwargs(),
             ) as info:
