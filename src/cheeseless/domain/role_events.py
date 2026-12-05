@@ -15,6 +15,9 @@ from cheeseless.domain.redact import redact_text
 
 SCHEMA = "role-event-v1"
 MAX_LINE_BYTES = 12 * 1024
+# DEL, C1 controls, bidi marks/overrides/isolates, line/paragraph separators: JSON leaves
+# them raw, but a terminal acts on them. They only occur inside strings, so escaping is safe.
+_UNSAFE_CHARS = re.compile("[\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]")
 MAX_INPUT_CHARS = 4000
 MAX_OUTPUT_CHARS = 8000
 MAX_TEXT_CHARS = 8000
@@ -134,9 +137,26 @@ def _body(draft: Draft, cuts: list[bool]) -> dict[str, object]:
     return {"status": draft.status, "detail": _clean(draft.text, MAX_DETAIL_CHARS, cuts)}
 
 
+_SCAN_FACTOR = 4  # redaction sees at most this many field limits of input
+_EDGE_MARGIN = 256  # a cut input is pulled back to whitespace within this margin
+
+
+def _bound_input(text: str, limit: int) -> tuple[str, bool]:
+    """Cap what the redactor sees; cut back to whitespace so a secret is never split at the edge."""
+    cap = limit * _SCAN_FACTOR + _EDGE_MARGIN
+    if len(text) <= cap:
+        return text, False
+    head = text[:cap]
+    edge = max(head.rfind(" ", cap - _EDGE_MARGIN), head.rfind("\n", cap - _EDGE_MARGIN))
+    return (head[:edge] if edge > 0 else head), True
+
+
 def _clean(text: str, limit: int, cuts: list[bool]) -> str:
-    """Redact first, then truncate, so a secret cannot survive as a cut prefix."""
-    out = redact_text(_scrub(text))
+    """Bound, redact, then truncate, so a secret cannot survive as a cut prefix."""
+    bounded, capped = _bound_input(text, limit)
+    out = redact_text(_scrub(bounded))
+    if capped:
+        cuts.append(True)
     if len(out) > limit:
         cuts.append(True)
         return out[:limit]
@@ -153,7 +173,8 @@ def _coerce(value: object) -> str:
 
 def _dumps(event: dict[str, object], truncated: bool) -> str:
     payload = {**event, "truncated": True} if truncated else event
-    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    return _UNSAFE_CHARS.sub(lambda m: f"\\u{ord(m.group(0)):04x}", encoded)
 
 
 def _largest_text_field(event: dict[str, object]) -> str:

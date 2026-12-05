@@ -22,16 +22,18 @@ _TOKEN_SHAPES = re.compile(
             r"sk-[A-Za-z0-9_-]{16,}",
             r"A[KS]IA[0-9A-Z]{16}",
             r"xox[abprs]-[A-Za-z0-9-]{10,}",
-            r"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
+            r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
             r"AIza[0-9A-Za-z_-]{35}",
             r"glpat-[A-Za-z0-9_-]{20,}",
         )
     )
 )
 _BEARER = re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{16,}")
+# Anchored on the keyword, with a bounded name suffix: a free-running ``[A-Za-z0-9_.-]*``
+# prefix made every start position rescan the whole run (quadratic on "a.a.a.").
 _ASSIGNMENT = re.compile(
-    r"(?i)(\b[A-Za-z0-9_.-]*(?:token|secret|passw(?:or)?d|passwd|api[_-]?key|credential"
-    r"|private[_-]?key)[A-Za-z0-9_.-]*[\"']?\s*[:=]\s*[\"']?)([^\s\"',;]{6,})"
+    r"(?i)((?:token|secret|passw(?:or)?d|passwd|api[_-]?key|credential|private[_-]?key)"
+    r"[A-Za-z0-9_.-]{0,64}+[\"']?\s*[:=]\s*[\"']?)([^\s\"',;]{6,})"
 )
 _URL_CREDENTIALS = re.compile(r"(://[^\s/:@]+:)[^\s/@]+(@)")
 

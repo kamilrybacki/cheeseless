@@ -73,3 +73,21 @@ def test_empty_text() -> None:
 def test_redaction_is_idempotent() -> None:
     once = redact_text("k=" + GH + " API_KEY=" + "q" * 20)
     assert redact_text(once) == once
+
+
+@pytest.mark.parametrize(
+    "unit",
+    ["a.", "token", "eyJ", "://a:", "password=", "-----BEGIN PRIVATE KEY-----", "bearer ", "sk-"],
+)
+def test_one_mebibyte_of_adversarial_input_redacts_in_under_a_second(unit: str) -> None:
+    import time  # noqa: PLC0415
+
+    text = unit * ((1024 * 1024) // len(unit))
+    started = time.perf_counter()
+    redact_text(text)
+    assert time.perf_counter() - started < 1.0
+
+
+def test_assignment_still_redacts_with_prefix_and_suffix_in_the_name() -> None:
+    out = redact_text("my_app.db_password_v2 = hunter2hunter2")
+    assert "hunter2hunter2" not in out and "my_app.db_password_v2" in out

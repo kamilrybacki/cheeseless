@@ -141,3 +141,33 @@ def test_invalid_ts_is_refused() -> None:
 def test_negative_seq_is_refused() -> None:
     with pytest.raises(ValueError, match="seq"):
         encode_event(re_.message("user", "x"), seq=0, ts=TS, role=Role.CODER)
+
+
+def test_huge_adversarial_text_is_encoded_fast_and_bounded() -> None:
+    import time  # noqa: PLC0415
+
+    started = time.perf_counter()
+    parsed = _encode(re_.message("assistant", "a." * 524288))
+    assert time.perf_counter() - started < 1.0
+    assert parsed["truncated"] is True
+
+
+def test_secret_at_the_input_cap_edge_is_not_left_as_a_partial_token() -> None:
+    cap = MAX_INPUT_CHARS * 4 + 256
+    text = "x " * ((cap - 20) // 2) + GH + " tail"
+    out = str(_encode(re_.tool_call("i", "t", text))["input"])
+    assert "A" * 8 not in out
+
+
+@pytest.mark.parametrize(
+    "char", ["\x7f", "\x85", "\x9b", "‮", "⁦", "⁩", " ", " "]
+)
+def test_terminal_active_characters_are_escaped_on_the_wire(char: str) -> None:
+    line = encode_event(
+        re_.message("assistant", f"a{char}b"),
+        seq=1,
+        ts=TS,
+        role=Role.CODER,
+    )
+    assert char not in line
+    assert json.loads(line)["text"] == f"a{char}b"
