@@ -6,24 +6,25 @@ contract file written by the author is lost on restart. Fixtures are synthetic.
 
 import argparse
 import os
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from cheeseless.adapters.outbound.git.repository import GitRepository
-from cheeseless.adapters.outbound.runner.pytest_runner import PytestRunner
-from cheeseless.adapters.outbound.sandbox.bwrap import BwrapSandbox
 from cheeseless.adapters.outbound.store.file_store import FileStore, store_root
+from cheeseless.app import authoring as uc
 from cheeseless.app.author_snapshot import save_author_tree, snapshot_path
 from cheeseless.app.dev_flow import author_tree_open
-from cheeseless.app.freeze import commit, prepare
 from cheeseless.bootstrap import host_session
 from cheeseless.bootstrap_dev import _preflight
-from cheeseless.domain.authoring import AuthoringState, Proposal
+from cheeseless.domain.authoring import AuthoringState
 from cheeseless.domain.dev_session import DevPhase, DevState
-from tests.factories import ACCEPTANCE, BASELINE
+from tests.presence_fakes import Approving
 from tests.requirements import needs
 from tests.toy import CANARY, make_repo
+from tests.unit.app.test_authoring import _green, _record, _red_sandbox
+from tests.unit.app.test_freeze import _FakeSandbox
 
 pytestmark = needs(
     os.access("/usr/bin/bwrap", os.X_OK) and os.access("/usr/bin/git", os.X_OK),
@@ -177,9 +178,9 @@ def test_the_coder_after_a_real_freeze_never_sees_the_draft_or_a_hidden_canary(
 ):
     """Save a draft while authoring, approve the freeze, then `dev --resume` adopts it."""
     store = _state_dir_store(repo, tmp_path)
+    spec = uc.spec_of(uc.read_contract(repo, repo.tree_of(repo.head_commit())))
     state = store.dev_state(LINEAGE)
-    store.save_dev_state(state.author_started(AUTHOR).spec_done(SPEC))
-    authoring = store.save_authoring_state(AuthoringState(LINEAGE, SPEC))
+    store.save_dev_state(state.author_started(AUTHOR).spec_done(spec))
     # The author writes a draft carrying a marker; it is saved while the lineage is open.
     _run(
         repo,
@@ -188,12 +189,23 @@ def test_the_coder_after_a_real_freeze_never_sees_the_draft_or_a_hidden_canary(
         f"mkdir -p acceptance && printf SYNTHETIC-AUTHOR-DRAFT-MARK > acceptance/d.yaml; {WRITE}",
     )
     assert (snapshot_path(store.root, LINEAGE) / "tree" / "acceptance" / "d.yaml").exists()
-    # The freeze is approved on the authoring side only.
-    commit(prepare(repo, PytestRunner(), BwrapSandbox()), store)
-    task_id = store.active_task_id()
-    store.save_proposal(Proposal(task_id, LINEAGE, BASELINE, ACCEPTANCE, SPEC))
-    proposed = store.save_authoring_state(authoring.proposed())
-    store.save_authoring_state(store.save_authoring_state(proposed.approving()).frozen())
+    # The real approval path: propose, then `approve_freeze` seals the lineage and must
+    # itself invalidate the draft (no hand-made state transition, no hand-made task).
+    _record(repo, store)
+    _green(repo, store)
+    proposal = uc.freeze_propose(repo, store, repo.tree_of(repo.head_commit()))
+    result = uc.approve_freeze(
+        repo,
+        _FakeSandbox(tmp_path / "sb"),
+        _red_sandbox(),
+        store,
+        proposal.proposal_id,
+        actor="tester",
+        presence=Approving(),
+    )
+    task_id = result.task_id
+    assert store.authoring_state(LINEAGE, spec).closed
+    assert not snapshot_path(store.root, LINEAGE).exists()
     # A save that arrives after the freeze is refused.
     late = tmp_path / "late"
     (late / "acceptance").mkdir(parents=True)
@@ -248,3 +260,40 @@ def test_the_gate_reads_only_its_own_lineage_even_with_another_active_task(repo,
     assert not author_tree_open(store, LINEAGE, GEN)  # APPROVING is already sealed
     store.save_authoring_state(sealed.frozen())
     assert not author_tree_open(store, LINEAGE, GEN)
+
+
+def test_a_sealed_lineage_closes_the_gate_even_while_the_dev_phase_is_spec(repo, tmp_path):
+    store = _state_dir_store(repo, tmp_path)
+    assert store.dev_state(LINEAGE).phase is DevPhase.SPEC
+    assert store.dev_state(LINEAGE).spec_digest is None
+    assert author_tree_open(store, LINEAGE, GEN)
+    authoring = store.save_authoring_state(AuthoringState(LINEAGE, SPEC))
+    assert author_tree_open(store, LINEAGE, GEN)
+    sealed = store.save_authoring_state(authoring.proposed().approving())
+    assert not author_tree_open(store, LINEAGE, GEN)
+    store.save_authoring_state(sealed.frozen())
+    assert not author_tree_open(store, LINEAGE, GEN)
+
+
+def test_a_stale_preflight_does_not_clear_a_newer_generations_draft(repo, tmp_path):
+    from cheeseless.bootstrap_dev import _drop_stale_author_tree  # noqa: PLC0415
+
+    store = _state_dir_store(repo, tmp_path)
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "f").write_text("newer draft")
+    save_author_tree(src, Path(store.root), LINEAGE, GEN)
+    # The lineage was restarted under a new generation after this preflight read its own.
+    stale = "e" * 32
+    _drop_stale_author_tree(store, LINEAGE, stale, resume=False)
+    assert (snapshot_path(store.root, LINEAGE) / "tree" / "f").read_text() == "newer draft"
+    _drop_stale_author_tree(store, LINEAGE, GEN, resume=False)
+    assert not snapshot_path(store.root, LINEAGE).exists()
+
+
+def test_a_run_keeps_the_generation_its_preflight_captured(repo, tmp_path):
+    """An old invocation must not save into a lineage that was restarted under a new one."""
+    store = _state_dir_store(repo, tmp_path)
+    store.save_dev_state(replace(store.dev_state(LINEAGE), generation="f" * 32))
+    _run(repo, tmp_path, "old", WRITE, dev_generation=GEN)
+    assert not snapshot_path(store.root, LINEAGE).exists()

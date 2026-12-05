@@ -1,14 +1,15 @@
 ---
 status: accepted
 date: 2026-12-05
-reviewers: [gpt-6.1-sol]
+reviewers: [codex (gpt cross-vendor)]
 ---
 # 0032. An explicit `dev --resume` restores the author's draft, bound to a session generation
 
 ## Context
-ADR 0013 resumes the author session but the author's uncommitted projection files were lost on
-restart. Restoring them must not let a draft outlive its authoring session, reach the coder,
-or be saved or restored across sessions. This amends ADR 0013; it supersedes none.
+ADR 0013 resumes the author session but the author's uncommitted projection files were lost.
+Restoring them must not let a draft outlive its session or reach the coder. This supersedes the
+resume clause of ADR 0013's Decision ("`--resume` is author-only", implying an empty projection
+on every resume); the rest of ADR 0013 stands.
 
 ## Options
 - **Clear on fresh start only**: racy, a concurrent or later `--resume` can restore an old draft.
@@ -26,6 +27,12 @@ or be saved or restored across sessions. This amends ADR 0013; it supersedes non
 - Save and restore run only while the lineage's own freeze is open (phase SPEC or TESTS, and
   its own lifecycle not sealed), checked inside the snapshot lock. A freeze approval clears the
   draft under that lock before publishing, so an in-flight save cannot publish after approval.
+- A save aborts as a whole on any failure to write its copy and keeps the previous snapshot;
+  skipping a file is only for policy (non-regular, oversized, hard-linked, over budget). The
+  swap keeps the old snapshot aside until the new one is in place, and the next operation
+  puts it back if the process died in between.
+- The host reads the generation once, at preflight, and passes that value to the launch; a
+  clear checks the generation under the snapshot lock, so a stale invocation touches nothing.
 - A store or filesystem error clears or refuses the restore.
 
 ## Consequences

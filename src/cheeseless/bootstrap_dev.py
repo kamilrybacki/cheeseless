@@ -92,8 +92,14 @@ def _drop_stale_author_tree(store: Any, lineage: str, generation: str, *, resume
     """
     if resume and author_tree_open(cast(FreezeRecords, store), lineage, generation):
         return
+
+    def same_generation() -> bool:
+        # Under the snapshot lock: a stale preflight must not delete a newer generation's draft.
+        current = store.dev_state(lineage)
+        return current is not None and current.generation == generation
+
     try:
-        clear_author_tree(Path(store.root), lineage)
+        clear_author_tree(Path(store.root), lineage, allowed=same_generation)
     except OSError as exc:
         raise DevFlowError(f"could not clear the saved author tree: {type(exc).__name__}") from exc
 
@@ -114,6 +120,8 @@ def _preflight(
     state = adopt_freeze(cast(FreezeRecords, ctx.store), lineage)
     _drop_stale_author_tree(ctx.store, lineage, state.generation, resume=bool(args.resume))
     start = start_phase(store, lineage)
+    if start.generation != state.generation:
+        raise DevFlowError("the dev session was restarted while it was being prepared")
     if start.role == _AUTHOR_ROLE and getattr(args, "launcher", None) is None:
         # A bare `-- cmd` launch keeps the historical credential: the author's token comes
         # from the environment only (ADR 0013). A named launcher declares its own
@@ -242,6 +250,7 @@ def _run_paned_session(
         agent_command=list(agent),
         role=start.role,
         dev_lineage=start.dev_lineage,
+        dev_generation=start.generation,
         resume_author=bool(getattr(args, "resume", False)),
         agent_model=agent_model,
         agent_pty=(_PANE_ROWS, _PANE_COLS),
@@ -309,6 +318,7 @@ def _run_session_inner(
                 agent_command=list(agent),
                 role=start.role,
                 dev_lineage=start.dev_lineage,
+                dev_generation=start.generation,
                 resume_author=bool(getattr(args, "resume", False)),
                 agent_model=agent_model,
                 **options.host_kwargs(),

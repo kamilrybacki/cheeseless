@@ -172,3 +172,85 @@ def test_a_failed_publish_keeps_the_last_good_snapshot(tmp_path, monkeypatch):
     dest.mkdir()
     assert restore_author_tree(store, "lin", GEN, dest) == 1
     assert (dest / "f").read_text() == "old"
+
+
+def test_a_staging_write_failure_aborts_the_save_and_keeps_the_last_good_snapshot(
+    tmp_path, monkeypatch
+):
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "a").write_text("old-a")
+    (src / "b").write_text("old-b")
+    store = tmp_path / "store"
+    store.mkdir()
+    save_author_tree(src, store, "lin", GEN)
+    (src / "a").write_text("new-a")
+    (src / "b").write_text("new-b")
+    real = os.write
+    calls = []
+
+    def flaky(fd, data):
+        calls.append(fd)
+        if len(calls) == 2:  # the second staged file fails to write
+            raise OSError(28, "no space left")
+        return real(fd, data)
+
+    monkeypatch.setattr(os, "write", flaky)
+    with pytest.raises(OSError):
+        save_author_tree(src, store, "lin", GEN)
+    monkeypatch.setattr(os, "write", real)
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    assert restore_author_tree(store, "lin", GEN, dest) == 2
+    assert (dest / "a").read_text() == "old-a"
+    assert (dest / "b").read_text() == "old-b"
+
+
+def test_a_staging_rename_failure_aborts_the_save(tmp_path, monkeypatch):
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "a").write_text("x")
+    store = tmp_path / "store"
+    store.mkdir()
+    real = os.rename
+
+    def flaky(a, b, *args, **kw):
+        if str(a).startswith(".chz-"):
+            raise OSError(5, "io error")
+        return real(a, b, *args, **kw)
+
+    monkeypatch.setattr(os, "rename", flaky)
+    with pytest.raises(OSError):
+        save_author_tree(src, store, "lin", GEN)
+    assert not snapshot_path(store, "lin").exists()
+
+
+def test_a_swap_that_died_between_its_two_renames_is_recovered_by_restore(tmp_path):
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "f").write_text("kept")
+    store = tmp_path / "store"
+    store.mkdir()
+    save_author_tree(src, store, "lin", GEN)
+    # Simulate the crash: the live snapshot was moved aside and the new one never arrived.
+    final = snapshot_path(store, "lin")
+    aside = store / "dev" / "author-stage" / "old-lin"
+    os.rename(final, aside)
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    assert restore_author_tree(store, "lin", GEN, dest) == 1
+    assert (dest / "f").read_text() == "kept"
+    assert final.exists() and not aside.exists()
+
+
+def test_a_stale_view_clears_nothing(tmp_path):
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "f").write_text("newer")
+    store = tmp_path / "store"
+    store.mkdir()
+    save_author_tree(src, store, "lin", GEN)
+    clear_author_tree(store, "lin", allowed=lambda: False)
+    assert snapshot_path(store, "lin").exists()
+    clear_author_tree(store, "lin", allowed=lambda: True)
+    assert not snapshot_path(store, "lin").exists()

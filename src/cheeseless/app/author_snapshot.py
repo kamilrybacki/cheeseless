@@ -81,7 +81,12 @@ def _locked(store_root: Path) -> Iterator[None]:
         os.close(fd)  # closing drops the lock
 
 
+class _StageError(OSError):
+    """Writing the copy failed; the whole operation must abort, not skip the file."""
+
+
 def _copy_file(src_dir: int, dst_dir: int, name: str, budget: list[int]) -> bool:
+    """Copy one regular file; ``False`` for a policy skip, ``_StageError`` if writing failed."""
     try:
         src = os.open(
             name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=src_dir
@@ -97,30 +102,64 @@ def _copy_file(src_dir: int, dst_dir: int, name: str, budget: list[int]) -> bool
             return False  # another name for an inode that may live outside the projection
         if budget[0] + info.st_size > TOTAL_BYTES_LIMIT:
             return False
+        try:
+            copied = _write_temp(src, dst_dir, tmp, info)
+        except _StageError:
+            _unlink_quiet(tmp, dst_dir)
+            raise
+        if copied is None:
+            _unlink_quiet(tmp, dst_dir)
+            return False  # the source grew past the size limit
+        try:
+            os.rename(tmp, name, src_dir_fd=dst_dir, dst_dir_fd=dst_dir)
+        except OSError as exc:
+            _unlink_quiet(tmp, dst_dir)
+            raise _StageError(exc.errno, "rename failed") from exc
+        budget[0] += copied
+        return True
+    except OSError as exc:
+        if isinstance(exc, _StageError):
+            raise
+        _unlink_quiet(tmp, dst_dir)
+        return False  # the source could not be read
+    finally:
+        os.close(src)
+
+
+def _write_temp(src: int, dst_dir: int, tmp: str, info: os.stat_result) -> int | None:
+    try:
         out = os.open(
             tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dst_dir
         )
-        try:
-            copied = 0
-            while chunk := os.read(src, _CHUNK):
-                copied += len(chunk)
-                if copied > FILE_BYTES_LIMIT:
-                    raise OSError("file grew past the size limit")
+    except OSError as exc:
+        raise _StageError(exc.errno, "cannot create the copy") from exc
+    copied = 0
+    try:
+        while True:
+            chunk = os.read(src, _CHUNK)
+            if not chunk:
+                break
+            copied += len(chunk)
+            if copied > FILE_BYTES_LIMIT:
+                return None
+            try:
                 os.write(out, chunk)
-            os.fchmod(out, stat.S_IMODE(info.st_mode) & 0o700 | 0o600)
-        finally:
-            os.close(out)
-        os.rename(tmp, name, src_dir_fd=dst_dir, dst_dir_fd=dst_dir)
-        budget[0] += copied
-        return True
-    except OSError:
+            except OSError as exc:
+                raise _StageError(exc.errno, "write failed") from exc
         try:
-            os.unlink(tmp, dir_fd=dst_dir)
-        except OSError:
-            pass
-        return False
+            os.fchmod(out, stat.S_IMODE(info.st_mode) & 0o700 | 0o600)
+        except OSError as exc:
+            raise _StageError(exc.errno, "fchmod failed") from exc
+        return copied
     finally:
-        os.close(src)
+        os.close(out)
+
+
+def _unlink_quiet(name: str, dir_fd: int) -> None:
+    try:
+        os.unlink(name, dir_fd=dir_fd)
+    except OSError:
+        pass
 
 
 def _copy_dir(src_fd: int, dst_fd: int, budget: list[int], depth: int = 0) -> int:
@@ -190,27 +229,38 @@ def _read_generation(snapshot_fd: int) -> str | None:
         os.close(fd)
 
 
-def _publish(stage: Path, final: Path, trash: Path) -> None:
-    """Rename ``stage`` over ``final``; if that fails, put the previous snapshot back.
+def _aside(store_root: Path, lineage: str) -> Path:
+    """Where the previous snapshot waits during a swap; outside the lineage namespace."""
+    return store_root / DEV_DIR / _STAGE_DIR / f"old-{_segment(lineage)}"
 
-    Raises ``_KeepTrash`` when even that fails, so the caller leaves the old snapshot on disk."""
+
+def _recover(store_root: Path, lineage: str) -> None:
+    """Put the aside copy back if a swap died between its two renames. Hold the lock."""
+    final = snapshot_path(store_root, lineage)
+    aside = _aside(store_root, lineage)
+    if os.path.lexists(aside) and not os.path.lexists(final):
+        _private_dir(final.parent)
+        os.rename(aside, final)
+
+
+def _publish(stage: Path, final: Path, aside: Path) -> None:
+    """Swap ``stage`` in for ``final``, keeping the old one at ``aside`` until it is done.
+
+    A failure puts the previous snapshot back. If the process dies between the two renames,
+    ``_recover`` restores the aside copy on the next operation."""
+    if os.path.lexists(aside):
+        shutil.rmtree(aside)
     moved = False
     try:
         if os.path.lexists(final):
-            os.rename(final, trash / "old")
+            os.rename(final, aside)
             moved = True
         os.rename(stage, final)
     except OSError:
         if moved:
-            try:
-                os.rename(trash / "old", final)
-            except OSError as exc:
-                raise _KeepTrash from exc
+            os.rename(aside, final)  # if even this fails the aside copy stays for _recover
         raise
-
-
-class _KeepTrash(OSError):
-    """The previous snapshot could not be put back and must not be deleted."""
+    shutil.rmtree(aside, ignore_errors=True)
 
 
 def save_author_tree(
@@ -221,7 +271,9 @@ def save_author_tree(
     *,
     allowed: Callable[[], bool] = lambda: True,
 ) -> int | None:
-    """Replace the stored snapshot of ``lineage``; the file count, or ``None`` if not saved."""
+    """Replace the stored snapshot of ``lineage``; the file count, or ``None`` if not saved.
+
+    Any failure to write the copy aborts the save and leaves the previous snapshot."""
     if not _GENERATION.fullmatch(generation):
         return None
     with _locked(store_root):
@@ -233,9 +285,8 @@ def save_author_tree(
             return None
         stage_root = _private_dir(store_root / DEV_DIR / _STAGE_DIR)
         stage = Path(tempfile.mkdtemp(prefix="s-", dir=stage_root))
-        trash = Path(tempfile.mkdtemp(prefix="t-", dir=stage_root))
-        discard_trash = True
         try:
+            _recover(store_root, lineage)
             (stage / _TREE).mkdir(mode=_DIR_MODE)
             dst_fd = os.open(stage / _TREE, _DIR_FLAGS)
             try:
@@ -245,16 +296,11 @@ def save_author_tree(
             (stage / _GENERATION_FILE).write_text(generation, encoding="ascii")
             final = snapshot_path(store_root, lineage)
             _private_dir(final.parent)
-            _publish(stage, final, trash)
+            _publish(stage, final, _aside(store_root, lineage))
             return files
-        except _KeepTrash:
-            discard_trash = False
-            raise
         finally:
             os.close(src_fd)
             shutil.rmtree(stage, ignore_errors=True)
-            if discard_trash:
-                shutil.rmtree(trash, ignore_errors=True)
 
 
 def restore_author_tree(
@@ -269,6 +315,7 @@ def restore_author_tree(
     with _locked(store_root):
         if not allowed():
             return 0
+        _recover(store_root, lineage)
         try:
             snap_fd = _open_chain(store_root, DEV_DIR, AUTHOR_DIR, _segment(lineage))
         except OSError:
@@ -292,14 +339,21 @@ def restore_author_tree(
             os.close(snap_fd)
 
 
-def clear_author_tree(store_root: Path, lineage: str) -> None:
-    """Drop the snapshot of ``lineage``; raises ``OSError`` if it cannot be removed."""
+def clear_author_tree(
+    store_root: Path, lineage: str, *, allowed: Callable[[], bool] = lambda: True
+) -> None:
+    """Drop the snapshot of ``lineage``; raises ``OSError`` if it cannot be removed.
+
+    ``allowed`` is checked under the lock, so a caller holding a stale view of the lineage
+    (an older generation) clears nothing."""
     with _locked(store_root):
-        final = snapshot_path(store_root, lineage)
-        if final.is_symlink():
-            final.unlink()
-        elif os.path.lexists(final):
-            shutil.rmtree(final)
+        if not allowed():
+            return
+        for path in (snapshot_path(store_root, lineage), _aside(store_root, lineage)):
+            if path.is_symlink():
+                path.unlink()
+            elif os.path.lexists(path):
+                shutil.rmtree(path)
 
 
 __all__ = ["clear_author_tree", "restore_author_tree", "save_author_tree", "snapshot_path"]

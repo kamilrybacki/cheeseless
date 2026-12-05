@@ -1,5 +1,5 @@
 ---
-status: accepted; point 2 superseded by ADR-0014; author-draft resume amended by ADR-0032
+status: accepted; point 2 superseded by ADR-0014; resume clause superseded by ADR-0032
 date: 2026-11-17
 reviewers: [gpt-6.1-sol, gpt-6.1-terra]
 ---

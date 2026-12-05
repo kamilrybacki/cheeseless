@@ -1505,6 +1505,7 @@ def host_session(
     evidence_dir: Path | None = None,
     role: SessionRole | str = SessionRole.IMPLEMENTER,
     dev_lineage: str | None = None,
+    dev_generation: str | None = None,
     resume_author: bool = False,
     new_reference: NewReferenceAttempt | None = None,
     on_reference_stop: Callable[[str], None] | None = None,
@@ -1537,6 +1538,8 @@ def host_session(
     acceptance mount. An author or reference session works on the pre-freeze spec tree
     (HEAD): the author's acceptance tree stays writable, the reference's is hidden.
 
+    ``dev_generation`` is the generation the preflight saw; the author tree is saved and
+    restored only while the lineage still has it.
     ``dev_lineage`` marks an author session of an open ``cheeseless dev`` session
     (ADR 0013): only then does the agent get the ``spec_done`` tool and command.
 
@@ -1563,7 +1566,9 @@ def host_session(
         opened = cast(DevSessionStore, ctx.store).dev_state(dev_lineage)
         if opened is None:
             raise SessionOptionError(f"no dev session is open for {dev_lineage}")
-        author_generation = opened.generation
+        # The caller's preflight generation wins: a second read here could name a lineage
+        # that was aborted and restarted in between, and then the old run would touch the new draft.
+        author_generation = opened.generation if dev_generation is None else dev_generation
     if new_reference is not None:
         if bound is not SessionRole.REFERENCE:
             raise SessionOptionError("only a reference session can run a reference attempt")

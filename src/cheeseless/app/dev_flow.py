@@ -95,6 +95,7 @@ class PhaseStart:
     session: str | None
     spec_digest: str | None
     reference: bool
+    generation: str = ""
 
 
 def start_phase(store: DevSessionStore, lineage_id: str) -> PhaseStart:
@@ -118,6 +119,7 @@ def start_phase(store: DevSessionStore, lineage_id: str) -> PhaseStart:
         # A reference attempt belongs to the tests phase only: the spec phase has no
         # digest yet, and the implement phase must not see the reference at all.
         reference=state.phase is DevPhase.TESTS,
+        generation=state.generation,
     )
 
 
@@ -162,6 +164,9 @@ def adopt_freeze(store: FreezeRecords, lineage_id: str) -> DevState:
     return store.save_dev_state(adopted)
 
 
+_NO_DIGEST = "0" * 64
+
+
 def author_tree_open(store: FreezeRecords, lineage_id: str, generation: str) -> bool:
     """True only while this session generation of ``lineage_id`` is authoring, unsealed.
 
@@ -175,11 +180,13 @@ def author_tree_open(store: FreezeRecords, lineage_id: str, generation: str) -> 
             return False
         if state.phase not in (DevPhase.SPEC, DevPhase.TESTS):
             return False
-        if state.spec_digest is None:
+        # The lineage's own seal decides, whatever the dev phase says: freeze approval can
+        # seal it before the dev state moves. With no digest yet a stand-in is used; a sealed
+        # lineage refuses a different digest (a StoreError, so False), an open one does not.
+        digest = state.spec_digest or _NO_DIGEST
+        if not store.authoring_state(lineage_id, digest).sealed:
             return True
-        if not store.authoring_state(lineage_id, state.spec_digest).sealed:
-            return True
-        return _sealed_by_retired(store, lineage_id, state)
+        return state.spec_digest is not None and _sealed_by_retired(store, lineage_id, state)
     except (StoreError, DevSessionError, ValueError, OSError):
         return False
 
