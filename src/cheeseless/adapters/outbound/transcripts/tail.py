@@ -1,8 +1,9 @@
 """Incremental reader of one transcript file (ADR 0031).
 
-Each poll re-finds the transcript (a harness may start a new session file), opens it one component at a time with
-``O_NOFOLLOW`` (no symlink at any level) and checks it is a regular file, then reads at most ``MAX_READ_BYTES`` of new
-data. Only complete lines are returned. A record larger than ``MAX_RECORD_BYTES`` is never
+Each poll re-finds the transcript (a harness may start a new session file), opens it one
+component at a time with ``O_NOFOLLOW`` (no symlink at any level) and checks it is a regular
+file, then reads at most ``MAX_READ_BYTES`` of new data. Only complete lines are returned.
+A record larger than ``MAX_RECORD_BYTES`` is never
 buffered: it is skipped and reported by size only, so a hostile or runaway transcript cannot
 grow host memory.
 """

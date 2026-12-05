@@ -159,9 +159,7 @@ def test_secret_at_the_input_cap_edge_is_not_left_as_a_partial_token() -> None:
     assert "A" * 8 not in out
 
 
-@pytest.mark.parametrize(
-    "char", ["\x7f", "\x85", "\x9b", "‮", "⁦", "⁩", " ", " "]
-)
+@pytest.mark.parametrize("char", ["\x7f", "\x85", "\x9b", "‮", "⁦", "⁩", " ", " "])
 def test_terminal_active_characters_are_escaped_on_the_wire(char: str) -> None:
     line = encode_event(
         re_.message("assistant", f"a{char}b"),

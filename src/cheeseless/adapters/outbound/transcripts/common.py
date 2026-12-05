@@ -135,7 +135,9 @@ def _candidates(
                 yield (*trail, name), info.st_mtime
 
 
-def _newest(home: Path, root: tuple[str, ...], levels: int, suffix: str, prefix: str = "") -> Path | None:
+def _newest(
+    home: Path, root: tuple[str, ...], levels: int, suffix: str, prefix: str = ""
+) -> Path | None:
     fd = open_dir_chain(home, root)
     if fd is None:
         return None
