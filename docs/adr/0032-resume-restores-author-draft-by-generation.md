@@ -14,7 +14,6 @@ on every resume); the rest of ADR 0013 stands.
 ## Options
 - **Clear on fresh start only**: racy, a concurrent or later `--resume` can restore an old draft.
 - **Bind snapshot to an immutable session generation**: fail closed on any mismatch.
-- **Never persist the draft**: the bug stays.
 
 ## Decision
 - A fresh `dev` start mints a random generation id stored in the dev state. Save and restore
@@ -34,9 +33,7 @@ on every resume); the rest of ADR 0013 stands.
   skipping a file is only for policy (non-regular, oversized, hard-linked, over budget). The
   swap keeps the old snapshot aside until the new one is in place, and the next operation
   puts it back if the process died in between.
-- The host reads the generation once, at preflight, and passes that value to the launch; a
-  clear checks the generation under the snapshot lock, so a stale invocation touches nothing.
-- A store or filesystem error clears or refuses the restore.
+- Launch reuses the preflight generation. Fresh-start cleanup checks it under the snapshot lock.
 
 ## Consequences
 - ✅ A resumed author keeps its work; a stale or foreign draft is never restored.
