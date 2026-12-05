@@ -1228,6 +1228,10 @@ def _main(argv: list[str] | None) -> int:
         from cheeseless.bootstrap_dev_lineages import run_dev_lineages_command  # noqa: PLC0415
 
         return run_dev_lineages_command(args)
+    if args.command == "gate-report":
+        from cheeseless.bootstrap_gate_report import run_gate_report_command  # noqa: PLC0415
+
+        return run_gate_report_command(args)
     if args.command == "serve-uds":
         return serve_uds(
             socket_path=getattr(args, "socket", None),

@@ -1,0 +1,205 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cheeseless.dev/schemas/role-event-v1.json",
+  "title": "cheeseless role-event v1",
+  "description": "One line of `cheeseless role-events`: a normalised, redacted event from a role agent's harness transcript. Each line is at most 12 KiB (not expressible here; pinned by tests): tool_call.input is cut at 4000 characters, tool_result.output at 8000, and a cut sets truncated=true. Unknown records become status/unknown_record and are never echoed raw; hidden reasoning is omitted. Role panes may show hidden tests (ADR 0019): operator view-only.",
+  "type": "object",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "seq",
+        "ts",
+        "role",
+        "kind",
+        "speaker",
+        "text"
+      ],
+      "properties": {
+        "schema": {
+          "const": "role-event-v1"
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "ts": {
+          "type": "string",
+          "pattern": "\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})"
+        },
+        "role": {
+          "enum": [
+            "test-writer",
+            "coder"
+          ]
+        },
+        "truncated": {
+          "const": true
+        },
+        "kind": {
+          "const": "message"
+        },
+        "speaker": {
+          "enum": [
+            "assistant",
+            "user"
+          ]
+        },
+        "text": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "seq",
+        "ts",
+        "role",
+        "kind",
+        "tool_call_id",
+        "tool",
+        "input"
+      ],
+      "properties": {
+        "schema": {
+          "const": "role-event-v1"
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "ts": {
+          "type": "string",
+          "pattern": "\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})"
+        },
+        "role": {
+          "enum": [
+            "test-writer",
+            "coder"
+          ]
+        },
+        "truncated": {
+          "const": true
+        },
+        "kind": {
+          "const": "tool_call"
+        },
+        "tool_call_id": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "input": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "seq",
+        "ts",
+        "role",
+        "kind",
+        "tool_call_id",
+        "output",
+        "is_error"
+      ],
+      "properties": {
+        "schema": {
+          "const": "role-event-v1"
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "ts": {
+          "type": "string",
+          "pattern": "\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})"
+        },
+        "role": {
+          "enum": [
+            "test-writer",
+            "coder"
+          ]
+        },
+        "truncated": {
+          "const": true
+        },
+        "kind": {
+          "const": "tool_result"
+        },
+        "tool_call_id": {
+          "type": "string"
+        },
+        "output": {
+          "type": "string"
+        },
+        "is_error": {
+          "enum": [
+            true,
+            false
+          ]
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "seq",
+        "ts",
+        "role",
+        "kind",
+        "status",
+        "detail"
+      ],
+      "properties": {
+        "schema": {
+          "const": "role-event-v1"
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "ts": {
+          "type": "string",
+          "pattern": "\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})"
+        },
+        "role": {
+          "enum": [
+            "test-writer",
+            "coder"
+          ]
+        },
+        "truncated": {
+          "const": true
+        },
+        "kind": {
+          "const": "status"
+        },
+        "status": {
+          "enum": [
+            "started",
+            "idle",
+            "exited",
+            "unknown_record",
+            "no_transcript"
+          ]
+        },
+        "detail": {
+          "type": "string"
+        }
+      }
+    }
+  ]
+}

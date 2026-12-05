@@ -54,9 +54,7 @@ def test_tool_result_shape() -> None:
     assert event["is_error"] is True
 
 
-@pytest.mark.parametrize(
-    "name", ["started", "idle", "exited", "unknown_record", "no_transcript"]
-)
+@pytest.mark.parametrize("name", ["started", "idle", "exited", "unknown_record", "no_transcript"])
 def test_status_shape(name: str) -> None:
     event = _encode(re_.status(name, "short detail"))
     assert event["kind"] == "status"

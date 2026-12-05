@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cheeseless.dev/schemas/gate-report-v1.json",
+  "title": "cheeseless gate-report v1",
+  "description": "The single line `cheeseless gate-report` prints: the latest gate verdict of a dev lineage as criterion ids and pass/fail only. No failure text, details, stderr, reasons or test content. BLOCKED and any other non-PASS result report as FAIL; `at` is informational.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "lineage",
+    "task",
+    "verdict",
+    "at",
+    "criteria"
+  ],
+  "properties": {
+    "schema": {
+      "const": "gate-report-v1"
+    },
+    "lineage": {
+      "type": "string",
+      "pattern": "[a-z0-9][a-z0-9_.-]{0,63}"
+    },
+    "task": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "[0-9a-f]{64}"
+        },
+        {
+          "const": null
+        }
+      ]
+    },
+    "verdict": {
+      "enum": [
+        "PASS",
+        "FAIL",
+        "NONE"
+      ]
+    },
+    "at": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z"
+        },
+        {
+          "const": null
+        }
+      ]
+    },
+    "criteria": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "result"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "result": {
+            "enum": [
+              "pass",
+              "fail"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

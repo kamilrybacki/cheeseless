@@ -68,9 +68,7 @@ def tool_call(tool_call_id: str, tool: str, input_text: str, ts: str | None = No
     )
 
 
-def tool_result(
-    tool_call_id: str, output: str, is_error: bool, ts: str | None = None
-) -> Draft:
+def tool_result(tool_call_id: str, output: str, is_error: bool, ts: str | None = None) -> Draft:
     return Draft(
         Kind.TOOL_RESULT,
         text=_coerce(output),

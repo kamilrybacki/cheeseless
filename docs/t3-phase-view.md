@@ -88,6 +88,27 @@ paths, digests or free text.
 | 1 | the store could not be read; prints exactly `{"schema":1,"error":"store"}` |
 | 2 | bad usage, or not inside a git repository |
 
+## Gate report
+
+```bash
+cheeseless gate-report --lineage <lineage> [--state-dir DIR]
+```
+
+One line, [`schemas/gate-report-v1.json`](schemas/gate-report-v1.json), read-only:
+
+```json
+{"schema":"gate-report-v1","lineage":"demo","task":"<proposal id>","verdict":"FAIL","at":"2026-12-05T10:00:00Z","criteria":[{"id":"c-1","result":"pass"},{"id":"c-2","result":"fail"}]}
+```
+
+`verdict` is `PASS`, `FAIL` or `NONE` (no result yet; `task` and `at` are null). BLOCKED and any
+other non-PASS result report as `FAIL`. Criterion ids and pass/fail come only from a stored
+result whose HMAC verifies. A missing key, a tampered, unsigned or corrupt result, or one for
+another task prints nothing on stdout: a fixed `{"error":"result_unverifiable",...}` line goes
+to stderr and the exit code is 4, so an unverified result is never shown as a pass. No failure
+text, detail or stderr of the gate is ever included. `at` is informational (outside the HMAC).
+Exit codes: 0 report (NONE included), 1 unreadable store, 2 usage or no repository, 4
+unverifiable result, 130 interrupted.
+
 ## Rules for viewers
 
 - **Do not trust `hint`.** It is a message key such as `run_dev_resume`, and the viewer shows
