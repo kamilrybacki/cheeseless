@@ -8,7 +8,12 @@ from cheeseless.domain.dlp import (
     MIN_SENTINELS_PER_CLASS,
     SENTINEL_SHAPES,
 )
-from cheeseless.domain.evaluation import CANDIDATE_FIXTURE, CRITERION_MARKER, HIDDEN_SUITE_DIR
+from cheeseless.domain.evaluation import (
+    CANDIDATE_FIXTURE,
+    CRITERION_MARKER,
+    HIDDEN_SUITE_DIR,
+    HIDDEN_SUITE_SUBDIR,
+)
 from cheeseless.domain.holdout import MIN_TESTS_PER_CRITERION
 from cheeseless.domain.session_role import SessionRole, dev_home_entries
 
@@ -62,3 +67,16 @@ def test_the_prompt_says_the_fixture_rule_is_not_enforced_and_names_run() -> Non
     text = _author_text()
     assert "not something the runner enforces" in text
     assert "candidate.run(" in text
+
+
+def test_the_author_driver_is_rendered_from_the_shared_constants() -> None:
+    from cheeseless.app.author_driver import DRIVER
+
+    assert "@@" not in DRIVER
+    assert f'iter_markers("{CRITERION_MARKER}")' in DRIVER
+    assert f'pytest.fixture(name="{CANDIDATE_FIXTURE}")' in DRIVER
+    assert f'args = ["{HIDDEN_SUITE_SUBDIR}",' in DRIVER
+
+
+def test_the_prompt_says_whitespace_is_stripped_for_all_forms() -> None:
+    assert "Whitespace is stripped" in _author_text()

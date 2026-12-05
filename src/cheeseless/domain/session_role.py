@@ -99,8 +99,9 @@ Hidden-test conventions (the gate collects and runs them, so follow them exactly
   classed by the words in its path: {", ".join(ARTIFACT_CLASSES)}. Each class you use needs
   at least {MIN_SENTINELS_PER_CLASS} distinct sentinels. The freeze is refused if a
   sentinel also appears in any public file's contents or in any projected file path.
-  That check matches by substring, raw, reversed, hex (all case-insensitive) and base64
-  at any byte alignment (case-sensitive, also with whitespace removed).
+  That check matches by substring, in the raw, reversed and hex forms (case-insensitive)
+  and base64 at any byte alignment (case-sensitive). Whitespace is stripped from public
+  content before matching, for all four forms.
 """.encode()
 
 
