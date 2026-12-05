@@ -63,8 +63,14 @@ A launcher table may also carry a launch profile (`egress_policy`, `ro`, `home_s
 `credential_env`) so any vendor's agent runs unchanged; see `docs/t3-phase-view.md`. The
 optional `initial_prompt = "argv"` and `trust = "claude-json"` keys let a view-only agent start
 without a prompt or trust dialog (ADR 0022), and `permissions = "claude-bypass"` lets it run
-without permission dialogs (ADR 0023). `cheeseless dev-reference-cancel --lineage L`
-cancels a stuck reference attempt.
+without permission dialogs (ADR 0023). `transcript = "claude-jsonl"` or `"codex-rollout"` lets
+the host turn the agent's session file into `cheeseless role-events` (ADR 0031).
+`cheeseless dev-reference-cancel --lineage L` cancels a stuck reference attempt.
+
+Read-only host views for T3 threads: `cheeseless dev-events`, `cheeseless gate-report --lineage L`
+(verified criterion ids only) and `cheeseless role-events --lineage L --role test-writer|coder
+[--follow]` (a role agent's transcript as bounded, redacted JSON lines); see
+`docs/t3-phase-view.md`.
 
 - The file is refused unless it is a regular file owned by you that group and others cannot
   write, in a directory that is likewise yours; it is never read from inside the repository.

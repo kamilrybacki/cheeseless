@@ -121,6 +121,7 @@ modules = [
     "cheeseless.adapters.outbound.ci",
     "cheeseless.adapters.outbound.pane",
     "cheeseless.adapters.outbound.presence",
+    "cheeseless.adapters.outbound.transcripts",
 ]
 
 [[tool.importlinter.contracts]]
@@ -179,6 +180,12 @@ source_modules = [
 forbidden_modules = ["cheeseless.adapters.outbound"]
 
 [[tool.importlinter.contracts]]
+name = "Role-events CLI never imports outbound adapters"
+type = "forbidden"
+source_modules = ["cheeseless.adapters.inbound.cli.role_events"]
+forbidden_modules = ["cheeseless.adapters.outbound"]
+
+[[tool.importlinter.contracts]]
 name = "Agent-facing adapters never reach the observe store"
 type = "forbidden"
 source_modules = [
@@ -188,7 +195,9 @@ source_modules = [
 forbidden_modules = [
     "cheeseless.bootstrap_dev_events",
     "cheeseless.bootstrap_dev_lineages",
+    "cheeseless.bootstrap_role_events",
     "cheeseless.adapters.outbound.store.observe_store",
+    "cheeseless.adapters.outbound.store.role_log",
 ]
 
 [[tool.importlinter.contracts]]

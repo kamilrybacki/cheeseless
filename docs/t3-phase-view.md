@@ -109,6 +109,42 @@ text, detail or stderr of the gate is ever included. `at` is informational (outs
 Exit codes: 0 report (NONE included), 1 unreadable store, 2 usage or no repository, 4
 unverifiable result, 130 interrupted.
 
+## Role events
+
+```bash
+cheeseless role-events --lineage <lineage> --role test-writer|coder \
+    [--follow] [--interval SECONDS] [--limit N] [--state-dir DIR]
+```
+
+One [`schemas/role-event-v1.json`](schemas/role-event-v1.json) line per event of a role
+agent's transcript, oldest first, so a T3 thread can render the role as chat instead of a
+terminal (ADR 0031). Kinds: `message` (speaker `assistant` or `user`), `tool_call`,
+`tool_result` and `status`.
+
+```json
+{"schema":"role-event-v1","seq":1,"ts":"2026-12-05T10:00:00Z","role":"coder","kind":"message","speaker":"assistant","text":"Reading the contract."}
+{"schema":"role-event-v1","seq":2,"ts":"2026-12-05T10:00:01Z","role":"coder","kind":"tool_call","tool_call_id":"tc1","tool":"Bash","input":"{\"command\":\"ls\"}"}
+{"schema":"role-event-v1","seq":3,"ts":"2026-12-05T10:00:02Z","role":"coder","kind":"tool_result","tool_call_id":"tc1","output":"README.md","is_error":false}
+{"schema":"role-event-v1","seq":4,"ts":"2026-12-05T10:00:03Z","role":"coder","kind":"status","status":"idle","detail":""}
+```
+
+- **Bounded and redacted.** `input` is cut at 4000 characters, `output` at 8000, a cut sets
+  `"truncated":true`, and a line is at most 12 KiB. Secrets are redacted before the cut.
+- **Never raw.** A record the parser does not know becomes `status` `unknown_record` with its
+  kind and size only; hidden reasoning is omitted.
+- **Read-only, no socket.** The host tails the role agent's session file while the pane is
+  hosted and keeps a bounded per-role log (2000 events or 4 MiB, oldest dropped, mode 0600)
+  under the state directory. The command reads that log: it prints the newest `--limit`
+  (default 500) events and, with `--follow`, polls every `--interval` seconds (default 1, at
+  most 60) for new ones. It stops by itself after a final `exited` or `no_transcript` status.
+  Nothing is written, and a viewer opened late replays the log.
+- **Per launcher.** The parser is chosen by the launcher's `transcript` key:
+  `"claude-jsonl"` (Claude Code session files) or `"codex-rollout"` (Codex rollout files). A
+  launcher without the key has no role events.
+
+Exit codes: 0 normal, 1 the log could not be read (one fixed stderr line, no path), 2 usage,
+3 no log yet (without `--follow`), 130 interrupted.
+
 ## Rules for viewers
 
 - **Do not trust `hint`.** It is a message key such as `run_dev_resume`, and the viewer shows
@@ -177,6 +213,7 @@ through the same mechanism. What a launcher needs is declared in its table in
 | `initial_prompt` | `"argv"` | the host builds a first prompt for a view-only agent and passes it on the command line (ADR 0022) |
 | `trust` | `"claude-json"` | the host marks the sandbox cwd trusted in the staged `.claude.json` copy (ADR 0022) |
 | `permissions` | `"claude-bypass"` | a view-only agent started with a host prompt runs without permission dialogs (ADR 0023) |
+| `transcript` | `"claude-jsonl"` or `"codex-rollout"` | how the host reads this agent's session file for `role-events` (ADR 0031) |
 
 ```toml
 [launchers.claude-code]
