@@ -100,8 +100,8 @@ Hidden-test conventions (the gate collects and runs them, so follow them exactly
   at least {MIN_SENTINELS_PER_CLASS} distinct sentinels. The freeze is refused if a
   sentinel also appears in any public file's contents or in any projected file path.
   That check matches by substring, in the raw, reversed and hex forms (case-insensitive)
-  and base64 at any byte alignment (case-sensitive). Whitespace is stripped from public
-  content before matching, for all four forms.
+  and base64 at any byte alignment (case-sensitive). For all four forms, each public file's
+  contents and each projected path are checked both as-is and with ASCII whitespace removed.
 """.encode()
 
 

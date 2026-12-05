@@ -79,4 +79,6 @@ def test_the_author_driver_is_rendered_from_the_shared_constants() -> None:
 
 
 def test_the_prompt_says_whitespace_is_stripped_for_all_forms() -> None:
-    assert "Whitespace is stripped" in _author_text()
+    text = _author_text()
+    assert "For all four forms" in text
+    assert "both as-is and with ASCII whitespace removed" in text
