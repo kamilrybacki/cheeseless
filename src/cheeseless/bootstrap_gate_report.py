@@ -3,8 +3,8 @@
 Like ``dev-events`` it builds an :class:`ObserveStore` directly, never ``build_context``,
 so nothing is created on disk (the HMAC key is only read, never generated).
 
-Exit codes: 0 a report line (NONE included), 1 the fixed store-error line, 2 usage (or no
-repository), 4 the stored result failed HMAC verification, 130 interrupted.
+Exit codes: 0 a report line (NONE and UNVERIFIED included), 1 the fixed store-error line, 2
+usage (or no repository), 130 interrupted.
 """
 
 from __future__ import annotations

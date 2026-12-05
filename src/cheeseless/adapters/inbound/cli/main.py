@@ -438,11 +438,11 @@ def build_parser() -> argparse.ArgumentParser:
         "gate-report",
         help="Host only: read-only gate-report-v1 JSON line for a dev lineage (no writes).",
         description="Print exactly one gate-report-v1 JSON line: the lineage's latest gate "
-        "verdict (PASS, FAIL or NONE) as criterion ids and pass/fail only. The stored result's "
-        "HMAC is verified first; BLOCKED and any non-PASS result report as FAIL. Exit 0 for a "
-        "report line (NONE included), 4 with a typed result_unverifiable error on stderr when "
-        "verification fails, 1 with a fixed error line when the store cannot be read, 2 for "
-        "bad usage or outside a git repository.",
+        "verdict (PASS, FAIL, NONE or UNVERIFIED) as criterion ids and pass/fail only. The "
+        "stored result's HMAC is verified first; BLOCKED and any non-PASS result report as "
+        "FAIL, and a result that cannot be verified reports UNVERIFIED. Exit 0 for a report "
+        "line (NONE and UNVERIFIED included), 1 with a fixed error line when the store cannot "
+        "be read, 2 for bad usage or outside a git repository.",
     )
     gate.add_argument("--state-dir", type=Path, default=argparse.SUPPRESS)
     gate.add_argument("--lineage", required=True, help="The dev lineage to report on.")

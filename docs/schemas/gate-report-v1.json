@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://cheeseless.dev/schemas/gate-report-v1.json",
   "title": "cheeseless gate-report v1",
-  "description": "The single line `cheeseless gate-report` prints: the latest gate verdict of a dev lineage as criterion ids and pass/fail only. No failure text, details, stderr, reasons or test content. BLOCKED and any other non-PASS result report as FAIL; `at` is informational.",
+  "description": "The single line `cheeseless gate-report` prints: the latest gate verdict of a dev lineage as criterion ids and pass/fail only. No failure text, details, stderr, reasons or test content. BLOCKED and any other non-PASS result report as FAIL. A stored result that cannot be authenticated reports UNVERIFIED with no criteria and a null `at`; `at` is informational.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -36,7 +36,8 @@
       "enum": [
         "PASS",
         "FAIL",
-        "NONE"
+        "NONE",
+        "UNVERIFIED"
       ]
     },
     "at": {

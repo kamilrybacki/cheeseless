@@ -2,7 +2,8 @@
 
 Pure domain. No failure text, detail, stderr or test content can reach this view: the
 shape is closed to ``(task, verdict, at, [(criterion id, pass|fail)])``. A BLOCKED
-result is reported as FAIL, and a missing result as NONE.
+result is reported as FAIL, a missing result as NONE and a result that cannot be
+authenticated as UNVERIFIED (no criteria, no timestamp).
 """
 
 import json
@@ -21,6 +22,7 @@ class Verdict(StrEnum):
     PASS = "PASS"  # noqa: S105 - a verdict, not a credential
     FAIL = "FAIL"
     NONE = "NONE"
+    UNVERIFIED = "UNVERIFIED"
 
 
 @dataclass(frozen=True, slots=True)
