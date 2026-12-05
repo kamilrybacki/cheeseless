@@ -32,6 +32,7 @@ class ErrorCode(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     ERROR_CODE_REFERENCE_BLOCKED: _ClassVar[ErrorCode]
     ERROR_CODE_AUTHOR_REFUSED: _ClassVar[ErrorCode]
     ERROR_CODE_REFERENCE_REFUSED: _ClassVar[ErrorCode]
+    ERROR_CODE_RESULT_UNVERIFIABLE: _ClassVar[ErrorCode]
 
 class ContractRule(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
@@ -67,6 +68,7 @@ ERROR_CODE_ROLE_NOT_ALLOWED: ErrorCode
 ERROR_CODE_REFERENCE_BLOCKED: ErrorCode
 ERROR_CODE_AUTHOR_REFUSED: ErrorCode
 ERROR_CODE_REFERENCE_REFUSED: ErrorCode
+ERROR_CODE_RESULT_UNVERIFIABLE: ErrorCode
 CONTRACT_RULE_UNSPECIFIED: ContractRule
 CONTRACT_RULE_DESCRIPTION_CHARS: ContractRule
 CONTRACT_RULE_EXAMPLE_CHARS: ContractRule

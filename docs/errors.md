@@ -212,6 +212,15 @@ The reference attempt is no longer running, so reference_done changed nothing.
 - **Stderr tail (pre-hidden stage):** no
 - **Wire:** `ERROR_CODE_REFERENCE_REFUSED` = 23
 
+### `RESULT_UNVERIFIABLE`
+
+The stored gate result failed its integrity check, so it was not reported.
+
+- **What to do:** Treat the result as untrusted and re-run the gate; do not rely on the stored file.
+- **Retryable:** no
+- **Stderr tail (pre-hidden stage):** no
+- **Wire:** `ERROR_CODE_RESULT_UNVERIFIABLE` = 24
+
 ## Contract diagnostics
 
 An `author_refused` error caused by a contract limit or shape rule carries structured
