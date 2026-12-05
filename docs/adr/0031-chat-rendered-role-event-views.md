@@ -23,9 +23,10 @@ Harness transcript, normalised per launcher, because it is complete and not an a
   No code path assumes one vendor. Examples: a Claude Code session jsonl, a Codex rollout.
 - **Schema.** The adapter emits a closed `role-event-v1`: `message`, `tool_call`, `tool_result`,
   `status`. Each event has a role, a sequence number and bounded text fields. Nothing else is sent.
-- **Transport.** A host-side view-only unix socket, built like `pane-relay` (ADR 0019): private
-  directory 0700, socket 0600, peer UID check. The host reads the transcript; the viewer is
-  read-only and a client frame closes the connection. No viewer socket or fd enters a sandbox.
+- **Transport.** A read-only CLI subprocess, the same way T3 already uses `dev-events`:
+  `cheeseless role-events --lineage L --role {test-writer,coder} [--follow] [--interval N]
+  [--limit N]` prints `role-event-v1` JSON lines on stdout. No new socket is added. The command has
+  no input channel: the viewer cannot write to the agent. No viewer process or fd enters a sandbox.
 - **History.** The host keeps a bounded event log per role in its state dir, with the same
   permissions as the other state, and replays it when a view attaches.
 - **No persistence in T3.** The T3 server only forwards the stream to the browser. It never writes
@@ -36,10 +37,10 @@ Harness transcript, normalised per launcher, because it is complete and not an a
   PASS or FAIL, from HMAC-verified results (ADR 0004). An unverified result is shown as
   unverified. It prints no failure text, details or stderr (ADR 0005, 0008). The T3 fork shows it
   as a tab next to the existing "cheeseless" right-panel tab.
-- **Bounds.** Log: at most 4096 events and 4 MiB per role, oldest dropped first, a `status` event
-  marks the drop. One event is at most 64 KiB of text, cut with a marker. The stream sends at most
-  200 events per second per view and coalesces the rest into one `status` event. Values are
-  config-tunable. The viewer cannot raise them.
+- **Bounds.** Log: at most about 2000 events and 4 MiB per role, oldest dropped first, file mode
+  0600. One event line is at most 12 KiB: a tool input is cut at 4000 characters and a tool output
+  at 8000, with `truncated: true`. A non-follow call prints at most `--limit` (default 500)
+  events. The viewer cannot raise these bounds.
 - **Egress.** The stream is local. The DLP egress proxy (ADR 0007) is not involved.
 - **Agents.** Agents stay host-owned in their sandboxes. No role runs as a T3 thread (ADR 0019).
 
