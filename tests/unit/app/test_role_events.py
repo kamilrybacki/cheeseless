@@ -27,8 +27,8 @@ class MemLog:
 
 
 class FakeSource:
-    def __init__(self, *batches: list[Record], found: bool = True) -> None:
-        self._batches = list(batches)
+    def __init__(self, *batches: Sequence[Record], found: bool = True) -> None:
+        self._batches = [list(b) for b in batches]
         self._found = found
 
     @property
@@ -126,5 +126,6 @@ def test_finish_without_any_transcript_reports_no_transcript() -> None:
 def test_replay_returns_the_last_events_only() -> None:
     log = MemLog()
     tailer(FakeSource([f"msg:{i}" for i in range(6)]), log).pump()
-    assert [e.seq for e in replay(log, "lin-abc", ev.Role.CODER, limit=2)] == [5, 6]
+    last = replay(log, "lin-abc", ev.Role.CODER, limit=2)
+    assert last is not None and [e.seq for e in last] == [5, 6]
     assert replay(MemLog(), "lin-abc", ev.Role.CODER, limit=2) is None
