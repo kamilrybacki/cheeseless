@@ -15,7 +15,7 @@ Only critical, long-lived decisions live here. Everything else goes to
 | [0008](0008-agent-facing-error-model.md) | One typed agent-facing error and staged disclosure | accepted |
 | [0009](0009-author-and-implementer-roles.md) | Separate author and implementer roles, reference crosscheck, dispute channel | accepted (advisory CI author check superseded by ADR-0018) |
 | [0010](0010-author-runner-candidate-broker.md) | Reach the candidate from the author sandbox only through a host broker | accepted |
-| [0013](0013-interactive-dev-mode.md) | Drive spec, tests and code from one host command, `cheeseless dev` | accepted (point 2 superseded by ADR-0014) |
+| [0013](0013-interactive-dev-mode.md) | Drive spec, tests and code from one host command, `cheeseless dev` | accepted (point 2 superseded by ADR-0014; resume clause superseded by ADR-0032) |
 | [0014](0014-dev-reference-tui-pane.md) | Run the dev-mode reference as a visible TUI in a second pane | accepted |
 | [0015](0015-strength-review-record.md) | Gate auto-freeze on a stored, bound strength-review record | accepted (substitute and trusted-config claims superseded by ADR-0016) |
 | [0016](0016-strength-review-substitutes-human-approval.md) | A strength review replaces the operator's strength review, not the executable checks; bounded, not safe | accepted |
@@ -34,3 +34,4 @@ Only critical, long-lived decisions live here. Everything else goes to
 | [0029](0029-relay-aggregate-and-reminder-caps.md) | Cap new relay k-grams per request and reminder pairs per block | accepted |
 | [0030](0030-relay-tolerance-bound-to-relay-bytes.md) | Bind raw-pass tolerance to the relay bytes it was counted in | accepted |
 | [0031](0031-chat-rendered-role-event-views.md) | Render the test writer and coder as view-only chat sub-threads from a role-event stream | proposed |
+| [0032](0032-resume-restores-author-draft-by-generation.md) | An explicit `dev --resume` restores the author draft, bound to a session generation | accepted (supersedes the resume clause of ADR 0013) |

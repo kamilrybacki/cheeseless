@@ -7,6 +7,8 @@ gets its own session back, while the implementer always starts fresh.
 spec the author committed and moves it to the tests phase.
 """
 
+import secrets
+
 from cheeseless.app.authoring import spec_of
 from cheeseless.app.freeze import read_contract
 from cheeseless.domain.dev_session import DevSessionError, DevState, ResumeTarget, resume_target
@@ -29,7 +31,9 @@ def open_session(
             "continue it with --resume or abort it"
         )
     version = 0 if existing is None else existing.version
-    saved = store.save_dev_state(DevState(lineage_id, version=version))
+    saved = store.save_dev_state(
+        DevState(lineage_id, version=version, generation=secrets.token_hex(16))
+    )
     return saved, resume_target(saved)
 
 

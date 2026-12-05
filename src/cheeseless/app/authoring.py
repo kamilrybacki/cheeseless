@@ -21,6 +21,7 @@ from cheeseless.app.author_driver import (
     RESULT_MARK,
     run_driver_on,
 )
+from cheeseless.app.author_snapshot import clear_author_tree
 from cheeseless.app.freeze import (
     FreezeError,
     PreparedFreeze,
@@ -567,6 +568,7 @@ def _approve_owned(
         if prepared.task_id != proposal.proposal_id:
             raise AuthorError("not_merged", "the default branch no longer reproduces the freeze")
         result = commit(prepared, store, waiver=reason if no_reference else "")
+        _invalidate_author_draft(store, proposal.lineage_id)
     except BaseException as exc:
         if store.has_task(proposal.proposal_id):
             # The immutable task is already published: releasing would let a retry race a
@@ -584,6 +586,22 @@ def _approve_owned(
     cause = f"{actor}{' no-reference' if no_reference else ''}"
     store.log_event(result.task_id, "freeze-approve", f"{cause} {note}" if note else cause)
     return result
+
+
+def _invalidate_author_draft(store: AuthorStore, lineage_id: str) -> None:
+    """Drop the author's saved working tree under the snapshot lock, once the lineage is sealed.
+
+    A save or restore checks the lifecycle under the same lock, so after the reservation none
+    can publish a draft again; a save already past that check finished before this clear."""
+    root = getattr(store, "root", None)
+    if root is None:
+        return
+    try:
+        clear_author_tree(Path(root), lineage_id)
+    except OSError as exc:
+        raise AuthorError(
+            "draft_not_cleared", f"could not clear the saved author tree: {type(exc).__name__}"
+        ) from exc
 
 
 def recover_approval(
@@ -649,6 +667,7 @@ def _recover_owned(
         raise AuthorError("recovery_conflict", "the authoring state changed during confirmation")
     _verify_published(repo, sandbox, author_sandbox, store, proposal)
     store.set_active(tid)
+    _invalidate_author_draft(store, proposal.lineage_id)
     store.save_authoring_state(state.frozen())
     store.log_event(tid, "freeze-recover", f"{actor} finished {presence_note(confirmation)}")
     return "finished"

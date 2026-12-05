@@ -67,8 +67,9 @@ from cheeseless.adapters.outbound.store.role_log import FileRoleLog
 from cheeseless.adapters.outbound.transcripts import format_for
 from cheeseless.adapters.outbound.transcripts.tail import FileTail
 from cheeseless.app.audit import StoreAuditSink
+from cheeseless.app.author_snapshot import restore_author_tree, save_author_tree
 from cheeseless.app.authoring import read_review_verdict
-from cheeseless.app.dev_flow import DevFlowError, require_credential
+from cheeseless.app.dev_flow import DevFlowError, author_tree_open, require_credential
 from cheeseless.app.dlp import scanner_for
 from cheeseless.app.egress_supervisor import EgressBlock, EgressSupervisor
 from cheeseless.app.launching import resolve_launch
@@ -1504,6 +1505,8 @@ def host_session(
     evidence_dir: Path | None = None,
     role: SessionRole | str = SessionRole.IMPLEMENTER,
     dev_lineage: str | None = None,
+    dev_generation: str | None = None,
+    resume_author: bool = False,
     new_reference: NewReferenceAttempt | None = None,
     on_reference_stop: Callable[[str], None] | None = None,
     agent_pty: tuple[int, int] | None = None,
@@ -1535,6 +1538,8 @@ def host_session(
     acceptance mount. An author or reference session works on the pre-freeze spec tree
     (HEAD): the author's acceptance tree stays writable, the reference's is hidden.
 
+    ``dev_generation`` is the generation the preflight saw; the author tree is saved and
+    restored only while the lineage still has it.
     ``dev_lineage`` marks an author session of an open ``cheeseless dev`` session
     (ADR 0013): only then does the agent get the ``spec_done`` tool and command.
 
@@ -1553,12 +1558,17 @@ def host_session(
     """
     bound = parse_role(role) if isinstance(role, str) else role
     ctx = build_context(state_dir, cwd)
+    author_generation = ""  # the dev session generation this author belongs to
     if dev_lineage is not None:
         dev_lineage = ids.lineage_id(dev_lineage)
         if bound is not SessionRole.AUTHOR:
             raise SessionOptionError("only an author session can belong to a dev session")
-        if cast(DevSessionStore, ctx.store).dev_state(dev_lineage) is None:
+        opened = cast(DevSessionStore, ctx.store).dev_state(dev_lineage)
+        if opened is None:
             raise SessionOptionError(f"no dev session is open for {dev_lineage}")
+        # The caller's preflight generation wins: a second read here could name a lineage
+        # that was aborted and restarted in between, and then the old run would touch the new draft.
+        author_generation = opened.generation if dev_generation is None else dev_generation
     if new_reference is not None:
         if bound is not SessionRole.REFERENCE:
             raise SessionOptionError("only a reference session can run a reference attempt")
@@ -1626,6 +1636,8 @@ def host_session(
 
     projection_owned = projection_dir is None
     dir_owned = socket_dir is None
+    author_base = ""
+    author_started = False  # set once the author session is up; only then is its tree saved
     home_dir: Path | None = None
     socket_dir_path: Path | None = None
     egress_dir: Path | None = None
@@ -1745,8 +1757,19 @@ def host_session(
             socket_path, task_id, disputes=_disputes_enabled(ctx.store), role=bound, dev=dev
         )
 
-        tree = _projection_tree(ctx.repo, frozen, bound)
+        if bound is SessionRole.AUTHOR and frozen is None:
+            author_base = ctx.repo.head_commit()
+            tree = ctx.repo.tree_of(author_base)
+        else:
+            tree = _projection_tree(ctx.repo, frozen, bound)
+            author_base = tree
         ctx.repo.create_projection(tree, projection_dir)
+        if resume_author and bound is SessionRole.AUTHOR and dev_lineage is not None:
+            # An explicit `dev --resume`: the author's uncommitted tree comes back (ADR 0013),
+            # only while this lineage is still authoring. The stray check below still runs.
+            _restore_author_tree(
+                ctx.store, projection_dir, dev_lineage, author_generation, author_base
+            )
         # ADR 0015: the reviewer is the one session *meant* to hold the hidden tests, so the
         # leak check that protects every other projection would abort it before it launched.
         # It gets the exact-tree check instead, which catches a stray blob just as firmly.
@@ -2037,6 +2060,7 @@ def host_session(
             state_home=_state_home(state_dir),
         )
 
+        author_started = True
         yield {
             "socket_path": socket_path,
             "egress_socket_path": egress_socket,
@@ -2102,6 +2126,10 @@ def host_session(
             force_remove(runtime.root)
         if dir_owned and socket_dir_path is not None:
             force_remove(socket_dir_path)
+        if author_started and bound is SessionRole.AUTHOR and dev_lineage and projection_dir:
+            _save_author_tree(
+                ctx.store, projection_dir, dev_lineage, author_generation, author_base
+            )
         if projection_owned and projection_dir is not None:
             force_remove(projection_dir)
         for mount in extras.read_only:
@@ -2109,6 +2137,39 @@ def host_session(
                 os.close(mount.fd)
             except OSError:
                 pass
+
+
+def _restore_author_tree(
+    store: Any, projection: Path, dev_lineage: str, generation: str, base: str
+) -> None:
+    try:
+        restore_author_tree(
+            Path(store.root),
+            dev_lineage,
+            generation,
+            projection,
+            base=base,
+            allowed=lambda: author_tree_open(store, dev_lineage, generation),
+        )
+    except OSError as exc:
+        raise RuntimeError(f"could not restore the author tree: {type(exc).__name__}") from exc
+
+
+def _save_author_tree(
+    store: Any, projection: Path, dev_lineage: str, generation: str, base: str
+) -> None:
+    """Best-effort snapshot of the author's tree so `dev --resume` can restore it."""
+    try:
+        save_author_tree(
+            projection,
+            Path(store.root),
+            dev_lineage,
+            generation,
+            base=base,
+            allowed=lambda: author_tree_open(store, dev_lineage, generation),
+        )
+    except OSError as exc:
+        print(f"cheeseless: could not keep the author tree: {type(exc).__name__}", file=sys.stderr)
 
 
 def _preserve_work(

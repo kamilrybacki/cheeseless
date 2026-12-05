@@ -95,6 +95,7 @@ class PhaseStart:
     session: str | None
     spec_digest: str | None
     reference: bool
+    generation: str = ""
 
 
 def start_phase(store: DevSessionStore, lineage_id: str) -> PhaseStart:
@@ -118,6 +119,7 @@ def start_phase(store: DevSessionStore, lineage_id: str) -> PhaseStart:
         # A reference attempt belongs to the tests phase only: the spec phase has no
         # digest yet, and the implement phase must not see the reference at all.
         reference=state.phase is DevPhase.TESTS,
+        generation=state.generation,
     )
 
 
@@ -133,7 +135,9 @@ class FreezeRecords(DevSessionStore, Protocol):
     def authoring_state(self, lineage_id: str, spec_digest: str) -> AuthoringState: ...
 
 
-def adopt_freeze(store: FreezeRecords, lineage_id: str) -> DevState:
+def adopt_freeze(
+    store: FreezeRecords, lineage_id: str, *, state: DevState | None = None
+) -> DevState:
     """Move a tests-phase dev session to implement once its freeze was approved.
 
     The freeze is approved on the authoring side (``freeze --approve``, ADR 0009), which
@@ -144,7 +148,8 @@ def adopt_freeze(store: FreezeRecords, lineage_id: str) -> DevState:
     so calling it on every start is safe. A freeze that a re-freeze or an upheld dispute
     sent back to the author is retired and never adopted again.
     """
-    state = store.dev_state(lineage_id)
+    if state is None:
+        state = store.dev_state(lineage_id)
     if state is None:
         raise DevFlowError(f"no dev session is open for {lineage_id}")
     if state.phase is not DevPhase.TESTS or state.spec_digest is None:
@@ -160,6 +165,45 @@ def adopt_freeze(store: FreezeRecords, lineage_id: str) -> DevState:
     except DevSessionError as exc:
         raise DevFlowError(str(exc)) from exc
     return store.save_dev_state(adopted)
+
+
+_NO_DIGEST = "0" * 64
+
+
+def author_tree_open(store: FreezeRecords, lineage_id: str, generation: str) -> bool:
+    """True only while this session generation of ``lineage_id`` is authoring, unsealed.
+
+    The gate for saving or restoring the author's uncommitted tree. It reads only this
+    lineage's own records, never the repo-wide active task, and answers False on any doubt:
+    another generation, another phase, a sealed or frozen lifecycle, or a read error.
+    """
+    try:
+        state = store.dev_state(lineage_id)
+        if state is None or not generation or state.generation != generation:
+            return False
+        if state.phase not in (DevPhase.SPEC, DevPhase.TESTS):
+            return False
+        # The lineage's own seal decides, whatever the dev phase says: freeze approval can
+        # seal it before the dev state moves. With no digest yet a stand-in is used; a sealed
+        # lineage refuses a different digest (a StoreError, so False), an open one does not.
+        digest = state.spec_digest or _NO_DIGEST
+        if not store.authoring_state(lineage_id, digest).sealed:
+            return True
+        return state.spec_digest is not None and _sealed_by_retired(store, lineage_id, state)
+    except (StoreError, DevSessionError, ValueError, OSError):
+        return False
+
+
+def _sealed_by_retired(store: FreezeRecords, lineage_id: str, state: DevState) -> bool:
+    """A sealed lifecycle belongs to the freeze the author was sent back from, not a new one."""
+    if state.proposal_id is not None or state.retired_proposal is None:
+        return False
+    retired = store.load_proposal(state.retired_proposal)
+    return (
+        retired is not None
+        and retired.lineage_id == lineage_id
+        and retired.spec_digest == state.spec_digest
+    )
 
 
 def _approved_task(store: FreezeRecords, lineage_id: str, spec_digest: str) -> str | None:

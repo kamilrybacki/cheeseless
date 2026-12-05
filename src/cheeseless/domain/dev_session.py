@@ -6,6 +6,7 @@ works against the frozen gate (``IMPLEMENT``). Only the author's session is ever
 the implementer always starts clean, so it never inherits the author's context.
 """
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from enum import Enum
@@ -14,6 +15,7 @@ from typing import Literal
 from cheeseless.domain import ids
 
 MAX_HOLDOUT_FAILURES = 3
+_GENERATION = re.compile(r"[0-9a-f]{32}")
 
 
 class DevSessionError(Exception):
@@ -51,12 +53,17 @@ class DevState:
     holdout_failures: int = 0
     version: int = 0
     retired_proposal: str | None = None  # a freeze sent back to the author; never re-adopted
+    # Minted once when a session starts and never changed: binds the author's saved
+    # working tree to this session, so an older one can never be restored or saved into it.
+    generation: str = ""
 
     def __post_init__(self) -> None:
         ids.lineage_id(self.lineage_id)
         _optional(lambda v: ids.sha256_hex(v, "spec digest"), self.spec_digest)
         _optional(lambda v: ids.sha256_hex(v, "proposal id"), self.proposal_id)
         _optional(lambda v: ids.sha256_hex(v, "retired proposal id"), self.retired_proposal)
+        if self.generation and not _GENERATION.fullmatch(self.generation):
+            raise ValueError("invalid session generation")
         _optional(ids.session_id, self.author_session)
         _optional(ids.session_id, self.implementer_session)
         if not 0 <= self.holdout_failures <= MAX_HOLDOUT_FAILURES:

@@ -25,8 +25,10 @@ import json
 import os
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any, cast
 
+from cheeseless.app.author_snapshot import clear_author_tree
 from cheeseless.app.dev_flow import (
     CREDENTIAL_VAR,
     DevFlowError,
@@ -81,6 +83,22 @@ def _next_instruction(start: PhaseStart, lineage: str) -> str:
     return "the implementer works against the frozen gate; it never sees the tests"
 
 
+def _drop_stale_author_tree(store: Any, lineage: str, generation: str, *, resume: bool) -> None:
+    """Clear only on a fresh start. Resume never deletes a draft during preflight."""
+    if resume:
+        return
+
+    def same_generation() -> bool:
+        # Under the snapshot lock: a stale preflight must not delete a newer generation's draft.
+        current = store.dev_state(lineage)
+        return current is not None and current.generation == generation
+
+    try:
+        clear_author_tree(Path(store.root), lineage, allowed=same_generation)
+    except OSError as exc:
+        raise DevFlowError(f"could not clear the saved author tree: {type(exc).__name__}") from exc
+
+
 def _preflight(
     args: argparse.Namespace, agent: Sequence[str] | None
 ) -> tuple[str, DevState, PhaseStart, DevSessionStore]:
@@ -94,8 +112,11 @@ def _preflight(
     state, _target = open_session(store, lineage, resume=bool(args.resume))
     # A freeze approved through `freeze --approve` is recorded on the authoring side only;
     # adopt it here so a resumed lineage leaves the tests phase (ADR 0009, ADR 0013).
-    state = adopt_freeze(cast(FreezeRecords, ctx.store), lineage)
+    state = adopt_freeze(cast(FreezeRecords, ctx.store), lineage, state=state)
+    _drop_stale_author_tree(ctx.store, lineage, state.generation, resume=bool(args.resume))
     start = start_phase(store, lineage)
+    if start.generation != state.generation:
+        raise DevFlowError("the dev session was restarted while it was being prepared")
     if start.role == _AUTHOR_ROLE and getattr(args, "launcher", None) is None:
         # A bare `-- cmd` launch keeps the historical credential: the author's token comes
         # from the environment only (ADR 0013). A named launcher declares its own
@@ -224,6 +245,8 @@ def _run_paned_session(
         agent_command=list(agent),
         role=start.role,
         dev_lineage=start.dev_lineage,
+        dev_generation=start.generation,
+        resume_author=bool(getattr(args, "resume", False)),
         agent_model=agent_model,
         agent_pty=(_PANE_ROWS, _PANE_COLS),
         pane_lineage=lineage,
@@ -290,6 +313,8 @@ def _run_session_inner(
                 agent_command=list(agent),
                 role=start.role,
                 dev_lineage=start.dev_lineage,
+                dev_generation=start.generation,
+                resume_author=bool(getattr(args, "resume", False)),
                 agent_model=agent_model,
                 **options.host_kwargs(),
             ) as info:
