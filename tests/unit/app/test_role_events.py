@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from collections.abc import Sequence
 from datetime import UTC, datetime
 
@@ -185,3 +186,28 @@ def test_runner_stop_without_start_still_finishes() -> None:
     tailer = FakeTailer()
     TailRunner(tailer, interval=0.01).stop()
     assert tailer.calls == ["finish"]
+
+
+def test_runner_survives_any_exception_so_cleanup_always_runs() -> None:
+    tailer = FakeTailer(pump_error=RuntimeError("boom"), finish_error=RuntimeError("boom"))
+    runner = TailRunner(tailer, interval=0.01)
+    runner.start()
+    assert tailer.pumped.wait(5)
+    runner.stop()  # must not raise
+    assert tailer.calls[-1] == "finish"
+
+
+def test_runner_stop_does_not_hang_on_a_stuck_pump() -> None:
+    release = threading.Event()
+
+    class Stuck(FakeTailer):
+        def pump(self) -> int:
+            release.wait(10)
+            return 0
+
+    runner = TailRunner(Stuck(), interval=0.01, join_timeout=0.1)
+    runner.start()
+    started = time.monotonic()
+    runner.stop()
+    release.set()
+    assert time.monotonic() - started < 2

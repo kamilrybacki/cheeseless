@@ -8,6 +8,7 @@ cannot handle becomes an ``unknown_record`` status carrying only its kind and si
 
 from __future__ import annotations
 
+import logging
 import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -17,8 +18,10 @@ from cheeseless.domain import role_events as ev
 from cheeseless.domain import role_log
 from cheeseless.domain.role_log import Entry
 from cheeseless.ports.role_log import RoleLogReader, RoleLogStore
-from cheeseless.ports.store import StoreError
 from cheeseless.ports.transcript import Record, TranscriptSource
+
+_log = logging.getLogger(__name__)
+STOP_JOIN_SECONDS = 5.0
 
 Parser = Callable[[str], list[ev.Draft]]
 
@@ -108,9 +111,12 @@ class TailRunner:
     final drain (``finish``), so it must run before the transcript's home is removed.
     """
 
-    def __init__(self, tailer: _Pumpable, *, interval: float) -> None:
+    def __init__(
+        self, tailer: _Pumpable, *, interval: float, join_timeout: float = STOP_JOIN_SECONDS
+    ) -> None:
         self._tailer = tailer
         self._interval = interval
+        self._join_timeout = join_timeout
         self._halt = threading.Event()
         self._thread: threading.Thread | None = None
         self._finished = False
@@ -124,20 +130,20 @@ class TailRunner:
     def stop(self) -> None:
         self._halt.set()
         if self._thread is not None:
-            self._thread.join()
+            self._thread.join(self._join_timeout)
         if self._finished:
             return
         self._finished = True
         try:
             self._tailer.finish()
-        except (StoreError, OSError):
-            pass  # the closing drain is best effort; the session outcome is unaffected
+        except Exception:  # noqa: BLE001 - best effort; session cleanup must always run
+            _log.warning("role tailer: closing drain failed")
 
     def _loop(self) -> None:
         while True:
             try:
                 self._tailer.pump()
-            except (StoreError, OSError):
-                pass  # retry on the next tick
+            except Exception:  # noqa: BLE001 - a failed poll is retried on the next tick
+                _log.warning("role tailer: poll failed")
             if self._halt.wait(self._interval):
                 return

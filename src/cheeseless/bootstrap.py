@@ -1434,14 +1434,17 @@ def _start_role_tailer(
     fmt = format_for(transcript_format)
     if fmt is None:
         return None
-    tailer = RoleTailer(
-        FileTail(home, fmt.find),
-        fmt.parse,
-        FileRoleLog(role_log_root(state_home)),
-        ids.lineage_id(pane_lineage),
-        role,
-        lambda: datetime.now(UTC),
-    )
+    try:
+        tailer = RoleTailer(
+            FileTail(home, fmt.find),
+            fmt.parse,
+            FileRoleLog(role_log_root(state_home)),
+            ids.lineage_id(pane_lineage),
+            role,
+            lambda: datetime.now(UTC),
+        )
+    except StoreError:
+        return None  # an unreadable role log costs the view, never the session
     runner = TailRunner(tailer, interval=ROLE_TAIL_INTERVAL_SECONDS)
     runner.start()
     return runner

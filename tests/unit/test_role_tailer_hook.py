@@ -82,3 +82,23 @@ def test_stop_drains_the_transcript_and_closes_with_exited(tmp_path: Path) -> No
     assert events[-1]["status"] == "exited"
     assert events[0]["role"] == "coder"
     assert [e["seq"] for e in events] == [1, 2]
+
+
+def test_an_unreadable_role_log_costs_the_view_not_the_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cheeseless import bootstrap  # noqa: PLC0415
+    from cheeseless.ports.store import StoreError  # noqa: PLC0415
+
+    def broken(self: object, lineage: str, role: str) -> None:
+        raise StoreError("unreadable")
+
+    monkeypatch.setattr(bootstrap.FileRoleLog, "read", broken)
+    runner = _start_role_tailer(
+        transcript_format="claude-jsonl",
+        pane_lineage=_lineage(),
+        bound=SessionRole.IMPLEMENTER,
+        home=tmp_path / "home",
+        state_home=tmp_path / "state",
+    )
+    assert runner is None
