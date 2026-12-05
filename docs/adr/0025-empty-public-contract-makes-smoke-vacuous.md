@@ -31,5 +31,4 @@ logged dozens of such failures before the cause was found.
 - ✅ Tasks whose public contract carries no tests can be gated again.
 - ⚠️ Without smoke, every gate call on such a task spends a hidden run from the budget,
   including candidates that do not even start. Run budgets bound this.
-- ⚠️ Freeze still accepts an empty public contract; a freeze-time warning or refusal is
-  follow-up work.
+- ⚠️ Freeze still accepts an empty public contract; ADR 0028 adds a freeze-time warning.

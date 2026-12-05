@@ -28,6 +28,7 @@ from cheeseless.app.authoring import (
     run_strength_review,
     start_reference,
 )
+from cheeseless.app.contract import empty_contract_warning
 from cheeseless.app.dispute import configure_disputes, list_disputes, resolve_dispute
 from cheeseless.app.dlp import scanner_for
 from cheeseless.app.freeze import FreezeError, read_contract
@@ -676,6 +677,7 @@ def _cmd_approve(args: argparse.Namespace, ctx: Context) -> int:
     if not args.auto and not args.actor:
         print("--approve needs --as <actor>", file=sys.stderr)
         return 2
+    warning = _contract_warning(ctx, args.approve)
     try:
         if ctx.author_sandbox is None:
             raise AuthorError("no_author_sandbox", "no contained author runner is available")
@@ -724,17 +726,30 @@ def _cmd_approve(args: argparse.Namespace, ctx: Context) -> int:
         )
         return 1
     task_id = result.task_id  # type: ignore[attr-defined]
-    _emit(
-        args,
-        {
-            "approved": True,
-            "task_id": task_id,
-            "actor": args.actor,
-            "no_reference": bool(args.no_reference),
-        },
-        f"frozen task: {task_id}",
-    )
+    payload: dict[str, object] = {
+        "approved": True,
+        "task_id": task_id,
+        "actor": args.actor,
+        "no_reference": bool(args.no_reference),
+    }
+    if warning is not None:
+        payload["warnings"] = [warning]
+    _emit(args, payload, f"frozen task: {task_id}")
     return 0
+
+
+def _contract_warning(ctx: Context, proposal_id: str) -> str | None:
+    """Warn on stderr, before the approval and its presence challenge, about an empty
+    public contract (ADR 0028). Advisory: a failure to check is reported, never fatal,
+    and the approval goes on to report its own errors."""
+    try:
+        warning = empty_contract_warning(ctx.repo, _author_store(ctx), proposal_id)
+    except Exception as exc:  # noqa: BLE001
+        print(f"note: could not check the public contract ({type(exc).__name__})", file=sys.stderr)
+        return None
+    if warning is not None:
+        print(warning, file=sys.stderr)
+    return warning
 
 
 def _cmd_author(args: argparse.Namespace, ctx: Context) -> int:
