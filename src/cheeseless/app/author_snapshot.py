@@ -94,8 +94,8 @@ def _copy_file(src_dir: int, dst_dir: int, name: str, budget: list[int]) -> bool
             name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=src_dir
         )
     except OSError as exc:
-        if exc.errno == errno.ELOOP:
-            return False
+        if exc.errno in (errno.ELOOP, errno.EACCES):
+            return False  # a symlink, or a file the author cannot read: a policy skip
         raise
     tmp = f".chz-{secrets.token_hex(8)}"
     try:
@@ -332,8 +332,12 @@ def restore_author_tree(
         try:
             if _read_metadata(snap_fd, _GENERATION_FILE) != generation:
                 return 0  # fail closed: a draft of another session is never restored
-            if _read_metadata(snap_fd, _BASE_FILE) != base:
-                raise RuntimeError("the saved author draft has a different projection base")
+            saved_base = _read_metadata(snap_fd, _BASE_FILE)
+            if saved_base != base:
+                raise RuntimeError(
+                    "the saved author draft has a different projection base: "
+                    f"start fresh, or check out {saved_base or 'its original base'}"
+                )
             try:
                 src_fd = os.open(_TREE, _DIR_FLAGS, dir_fd=snap_fd)
             except OSError:

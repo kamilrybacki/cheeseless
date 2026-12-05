@@ -340,8 +340,9 @@ def test_saved_draft_refuses_a_different_projection_base(tmp_path):
     (current / "public.txt").write_text("new")
 
     assert save_author_tree(original, store, LINEAGE, GEN, base="a" * 40) == 1
-    with pytest.raises(RuntimeError, match="different projection base"):
+    with pytest.raises(RuntimeError, match="different projection base") as raised:
         restore_author_tree(store, LINEAGE, GEN, current, base="b" * 40)
+    assert f"start fresh, or check out {'a' * 40}" in str(raised.value)
     assert (current / "public.txt").read_text() == "new"
     assert restore_author_tree(store, LINEAGE, GEN, current, base="a" * 40) == 1
     assert (current / "public.txt").read_text() == "old"
@@ -366,3 +367,23 @@ def test_short_writes_copy_the_entire_draft(tmp_path, monkeypatch):
         assert save_author_tree(original, store, LINEAGE, GEN) == 1
     assert restore_author_tree(store, LINEAGE, GEN, current) == 1
     assert (current / "public.txt").read_bytes() == contents
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")
+def test_an_unreadable_file_is_skipped_without_blocking_the_rest(tmp_path):
+    store = tmp_path / "store"
+    store.mkdir()
+    original = tmp_path / "original"
+    current = tmp_path / "current"
+    original.mkdir()
+    current.mkdir()
+    (original / "secret.txt").write_text("no")
+    (original / "public.txt").write_text("yes")
+    (original / "secret.txt").chmod(0)
+    try:
+        assert save_author_tree(original, store, LINEAGE, GEN) == 1
+    finally:
+        (original / "secret.txt").chmod(0o600)
+    assert restore_author_tree(store, LINEAGE, GEN, current) == 1
+    assert (current / "public.txt").read_text() == "yes"
+    assert not (current / "secret.txt").exists()
