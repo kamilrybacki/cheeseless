@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import Sequence
 from datetime import UTC, datetime
 
-from cheeseless.app.role_events import RoleTailer, replay
+import pytest
+
+from cheeseless.app.role_events import RoleTailer, TailRunner, replay
 from cheeseless.domain import role_events as ev
 from cheeseless.domain.role_log import Entry
+from cheeseless.ports.store import StoreError
 from cheeseless.ports.transcript import Record
 
 NOW = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
@@ -129,3 +133,55 @@ def test_replay_returns_the_last_events_only() -> None:
     last = replay(log, "lin-abc", ev.Role.CODER, limit=2)
     assert last is not None and [e.seq for e in last] == [5, 6]
     assert replay(MemLog(), "lin-abc", ev.Role.CODER, limit=2) is None
+
+
+class FakeTailer:
+    """A tailer double that records calls and can fail on demand."""
+
+    def __init__(
+        self, pump_error: Exception | None = None, finish_error: Exception | None = None
+    ) -> None:
+        self.calls: list[str] = []
+        self.pumped = threading.Event()
+        self._pump_error = pump_error
+        self._finish_error = finish_error
+
+    def pump(self) -> int:
+        self.calls.append("pump")
+        self.pumped.set()
+        if self._pump_error is not None:
+            raise self._pump_error
+        return 0
+
+    def finish(self) -> None:
+        self.calls.append("finish")
+        if self._finish_error is not None:
+            raise self._finish_error
+
+
+def test_runner_pumps_in_the_background_and_finishes_once_after_the_last_pump() -> None:
+    tailer = FakeTailer()
+    runner = TailRunner(tailer, interval=0.01)
+    runner.start()
+    assert tailer.pumped.wait(5)
+    runner.stop()
+    runner.stop()  # idempotent
+    assert tailer.calls[-1] == "finish"
+    assert tailer.calls.count("finish") == 1
+    assert "finish" not in tailer.calls[:-1]
+
+
+@pytest.mark.parametrize("error", [StoreError("x"), OSError("x")])
+def test_runner_survives_a_failing_pump_and_a_failing_finish(error: Exception) -> None:
+    tailer = FakeTailer(pump_error=error, finish_error=error)
+    runner = TailRunner(tailer, interval=0.01)
+    runner.start()
+    assert tailer.pumped.wait(5)
+    runner.stop()  # must not raise
+    assert tailer.calls[-1] == "finish"
+
+
+def test_runner_stop_without_start_still_finishes() -> None:
+    tailer = FakeTailer()
+    TailRunner(tailer, interval=0.01).stop()
+    assert tailer.calls == ["finish"]

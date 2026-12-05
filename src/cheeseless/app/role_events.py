@@ -8,13 +8,16 @@ cannot handle becomes an ``unknown_record`` status carrying only its kind and si
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
+from typing import Protocol
 
 from cheeseless.domain import role_events as ev
 from cheeseless.domain import role_log
 from cheeseless.domain.role_log import Entry
 from cheeseless.ports.role_log import RoleLogReader, RoleLogStore
+from cheeseless.ports.store import StoreError
 from cheeseless.ports.transcript import Record, TranscriptSource
 
 Parser = Callable[[str], list[ev.Draft]]
@@ -89,3 +92,52 @@ def replay(store: RoleLogReader, lineage: str, role: ev.Role, *, limit: int) -> 
     """The newest ``limit`` stored entries, or None when this role has no log yet."""
     entries = store.read(lineage, role.value)
     return None if entries is None else role_log.tail(entries, limit)
+
+
+class _Pumpable(Protocol):
+    def pump(self) -> int: ...
+
+    def finish(self) -> None: ...
+
+
+class TailRunner:
+    """Runs a tailer on a daemon thread for the life of a session.
+
+    A failing pump or finish never reaches the session: the host log is a view, and losing
+    a poll must not break the work it shows. ``stop`` is idempotent and always ends with one
+    final drain (``finish``), so it must run before the transcript's home is removed.
+    """
+
+    def __init__(self, tailer: _Pumpable, *, interval: float) -> None:
+        self._tailer = tailer
+        self._interval = interval
+        self._halt = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._finished = False
+
+    def start(self) -> None:
+        if self._thread is not None:
+            return
+        self._thread = threading.Thread(target=self._loop, name="role-tailer", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._halt.set()
+        if self._thread is not None:
+            self._thread.join()
+        if self._finished:
+            return
+        self._finished = True
+        try:
+            self._tailer.finish()
+        except (StoreError, OSError):
+            pass  # the closing drain is best effort; the session outcome is unaffected
+
+    def _loop(self) -> None:
+        while True:
+            try:
+                self._tailer.pump()
+            except (StoreError, OSError):
+                pass  # retry on the next tick
+            if self._halt.wait(self._interval):
+                return

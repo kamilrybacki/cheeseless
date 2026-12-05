@@ -39,7 +39,7 @@ class FileRoleLog:
     def _ensure_dirs(self, leaf: Path) -> None:
         parent = self._root.parent  # <state>/cheeseless
         try:
-            parent.mkdir(mode=0o700, exist_ok=True)
+            parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         except OSError as exc:
             raise StoreError(f"cannot create {parent}: {exc}") from exc
         if not parent.is_dir():
