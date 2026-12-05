@@ -1,6 +1,7 @@
 """Host CLI: freeze --approve and the reference commands (ADR 0009)."""
 
 import json
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -443,3 +444,64 @@ def test_strength_review_refusal_is_reported(monkeypatch, capsys) -> None:
     out = json.loads(capsys.readouterr().out)
     assert code == 1 and out["recorded"] is False
     assert out["error"] == "strength_review_not_independent"
+
+
+def _ctx_with_contract(paths):
+    """A context whose proposal points at an acceptance tree with these contract paths."""
+    proposal = SimpleNamespace(acceptance_tree="b" * 40)
+    repo = SimpleNamespace(
+        head_commit=lambda: "a" * 40,
+        blobs_under=lambda tree, prefix: tuple(SimpleNamespace(path=p) for p in paths),
+    )
+    store = SimpleNamespace(load_proposal=lambda pid: proposal)
+    return cli.Context(
+        repo=repo,
+        runner=object(),
+        sandbox=object(),
+        store=store,
+        author_sandbox=object(),
+        presence=PRESENCE,
+    )
+
+
+def _approve_json(monkeypatch, capsys, ctx):
+    order = []
+
+    def fake(*a, **k):
+        # What the operator had already been shown when the approval (and its presence
+        # challenge) started.
+        order.append(
+            "approve after warning" if "no test source" in sys.stderr.getvalue() else "approve"
+        )
+        return SimpleNamespace(task_id="t" * 64)
+
+    monkeypatch.setattr(cli, "approve_freeze", fake)
+    code = cli.main(["freeze", "--approve", "p1", "--as", "alice", "--json"], context=ctx)
+    captured = capsys.readouterr()
+    return code, json.loads(captured.out), captured.err, order
+
+
+def test_approve_warns_before_freezing_an_empty_public_contract(monkeypatch, capsys) -> None:
+    """ADR 0028: the operator sees the warning before the presence challenge, not after."""
+    ctx = _ctx_with_contract(["contract/criteria.yaml", "contract/spec.md"])
+    code, out, err, order = _approve_json(monkeypatch, capsys, ctx)
+    assert code == 0 and order == ["approve after warning"]
+    assert "no test source" in err
+    assert out["warnings"] and "no test source" in out["warnings"][0]
+
+
+def test_approve_does_not_warn_when_the_contract_has_tests(monkeypatch, capsys) -> None:
+    ctx = _ctx_with_contract(["contract/test_a.py"])
+    code, out, err, _ = _approve_json(monkeypatch, capsys, ctx)
+    assert code == 0 and "warnings" not in out and "no test source" not in err
+
+
+def test_a_failed_contract_check_never_blocks_the_approval(monkeypatch, capsys) -> None:
+    def broken(pid):
+        raise OSError("unreadable")
+
+    ctx = _ctx_with_contract([])
+    ctx.store.load_proposal = broken
+    code, out, err, order = _approve_json(monkeypatch, capsys, ctx)
+    assert code == 0 and order == ["approve"] and out["approved"] is True
+    assert "could not check the public contract" in err
