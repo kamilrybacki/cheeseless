@@ -226,9 +226,7 @@ def _open_chain(root: Path, *names: str) -> int:
 
 def _read_metadata(snapshot_fd: int, name: str) -> str | None:
     try:
-        fd = os.open(
-            name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=snapshot_fd
-        )
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=snapshot_fd)
     except OSError:
         return None
     try:

@@ -250,6 +250,36 @@ def test_the_coder_after_a_real_freeze_never_sees_the_draft_or_a_hidden_canary(
     assert [line for line in hits.splitlines() if not line.endswith("hits.txt")] == []
 
 
+def test_a_rejected_approval_keeps_the_authors_draft(repo, tmp_path, monkeypatch):
+    """`not_merged` returns the lineage to PROPOSED; the draft saved while authoring survives."""
+    store = _state_dir_store(repo, tmp_path)
+    spec = uc.spec_of(uc.read_contract(repo, repo.tree_of(repo.head_commit())))
+    store.save_dev_state(store.dev_state(LINEAGE).author_started(AUTHOR).spec_done(spec))
+    _run(
+        repo, tmp_path, "first", f"mkdir -p acceptance && printf KEEP > acceptance/d.yaml; {WRITE}"
+    )
+    _record(repo, store)
+    _green(repo, store)
+    proposal = uc.freeze_propose(repo, store, repo.tree_of(repo.head_commit()))
+
+    def refuse(*_args, **_kwargs):
+        raise uc.AuthorError("not_merged", "the proposed acceptance tree is not merged")
+
+    monkeypatch.setattr(uc, "_ready", refuse)
+    with pytest.raises(uc.AuthorError):
+        uc.approve_freeze(
+            repo,
+            _FakeSandbox(tmp_path / "sb"),
+            _red_sandbox(),
+            store,
+            proposal.proposal_id,
+            actor="tester",
+            presence=Approving(),
+        )
+    assert not store.authoring_state(LINEAGE, spec).closed
+    assert (snapshot_path(store.root, LINEAGE) / "tree" / "acceptance" / "d.yaml").exists()
+
+
 def test_the_gate_reads_only_its_own_lineage_even_with_another_active_task(repo, tmp_path):
     store = _state_dir_store(repo, tmp_path)
     store.save_dev_state(store.dev_state(LINEAGE).author_started(AUTHOR).spec_done(SPEC))
