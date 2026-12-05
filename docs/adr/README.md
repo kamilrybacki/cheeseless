@@ -32,3 +32,4 @@ Only critical, long-lived decisions live here. Everything else goes to
 | [0027](0027-user-text-system-reminder-relay.md) | Give the inside of a user text's system-reminder span the tool_result budget | proposed |
 | [0028](0028-contract-check-ignores-links-and-warns-at-freeze.md) | The contract check ignores links, and freeze warns on an empty contract | accepted |
 | [0029](0029-relay-aggregate-and-reminder-caps.md) | Cap new relay k-grams per request and reminder pairs per block | accepted |
+| [0030](0030-relay-tolerance-bound-to-relay-bytes.md) | Bind raw-pass tolerance to the relay bytes it was counted in | accepted |

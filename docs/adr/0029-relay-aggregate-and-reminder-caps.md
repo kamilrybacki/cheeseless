@@ -30,5 +30,5 @@ A block may also carry any number of reminder pairs.
 - ✅ One request can no longer carry a hidden file split into many relay blocks.
 - ✅ Re-sent history costs nothing, so long sessions and restarts are not blocked.
 - ⚠️ A leak spread over many requests, each under 192 new k-grams, still passes.
-- ⚠️ Tolerated hashes stay exempt from the raw pass body-wide (ADR 0026); a follow-up binds
+- ⚠️ Tolerated hashes stayed exempt from the raw pass body-wide (ADR 0026); ADR 0030 binds
   them to relay spans.

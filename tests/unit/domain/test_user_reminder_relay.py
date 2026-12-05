@@ -53,8 +53,9 @@ LOCATION = "message=0 role=user block=text"
 
 
 def _raw_pass(body: bytes, scanner: DlpScanner) -> bool:
-    tolerated = scan_request(body, scanner).tolerated
-    return inspect_archive(body, scanner.with_echo(tolerated)).clean
+    result = scan_request(body, scanner)
+    view = scanner.with_relay(frozenset(), result.tolerated, result.ranges)
+    return inspect_archive(body, view).clean
 
 
 @SHAPES
@@ -170,10 +171,11 @@ def test_correct_output_outside_a_reminder_still_fails_the_raw_pass(shape: Shape
 
 
 @SHAPES
-def test_an_ambiguous_raw_location_gives_no_raw_tolerance(shape: Shape) -> None:
+def test_a_repeated_reminder_is_located_exactly_and_survives(shape: Shape) -> None:
     scanner = _scanner(ESCAPED_SOURCE)
     body = _encode([shape(_wrap(CORRECT_OUTPUT) + _wrap(CORRECT_OUTPUT))])
-    assert not _raw_pass(body, scanner)
+    assert len(scan_request(body, scanner).ranges) == 2
+    assert _raw_pass(body, scanner)
 
 
 @SHAPES

@@ -9,7 +9,6 @@ tag give no span, so that text stays strict.
 
 from __future__ import annotations
 
-import json
 import re
 
 OPEN = "<system-reminder>"
@@ -48,23 +47,3 @@ def outside_spans(text: str, inner: list[Span]) -> list[str]:
         at = end
     pieces.append(text[at:])
     return [piece for piece in pieces if piece]
-
-
-def _unique(region: bytes, needle: bytes) -> bool:
-    first = region.find(needle)
-    return first >= 0 and region.find(needle, first + 1) < 0
-
-
-def raw_body(inner: str, region: bytes) -> bytes:
-    """The JSON-escaped bytes of ``inner`` inside ``region``, or ``b""`` if not unique.
-
-    ``region`` is the raw slice of the one block that holds the reminder. Both the
-    ASCII-escaped and the UTF-8 encodings are tried. Zero or several matches, or two
-    encodings that both match, locate nothing: no raw tolerance (fails closed).
-    """
-    forms = {
-        json.dumps(inner, ensure_ascii=ascii_only)[1:-1].encode("utf-8", "surrogatepass")
-        for ascii_only in (True, False)
-    }
-    found = [form for form in forms if form and _unique(region, form)]
-    return found[0] if len(found) == 1 else b""

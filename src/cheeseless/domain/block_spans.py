@@ -139,3 +139,29 @@ def block_spans(body: bytes) -> dict[tuple[int, int], Span]:
     except _Malformed:
         return {}
     return spans
+
+
+def text_token(body: bytes, span: Span) -> Span | None:
+    """The raw span, quotes included, of the string holding the text found at ``span``.
+
+    ``span`` is one ``block_spans`` entry: for a block object that is its one ``text``
+    member's value, for a string ``content`` member the member's value. Anything else
+    gives None, so no raw tolerance (fails closed).
+    """
+    base, limit = span
+    text = body[base:limit].decode("latin-1")
+    try:
+        if text[:1] == "{":
+            member = _member_of(_members(text, 0), "text")
+            if member is None:
+                return None
+            at = member[1]
+        else:
+            _key, after = _scan(text, 0)
+            at = _skip_ws(text, _expect(text, after, ":"))
+        if text[at : at + 1] != '"':
+            return None
+        _value, end = _scan(text, at)
+    except _Malformed:
+        return None
+    return base + at, base + end
