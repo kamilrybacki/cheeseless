@@ -34,7 +34,7 @@ user string content. They relay the agent's own file and tool output, the same b
 - ✅ A harness reminder relaying the agent's own correct code no longer ends a session.
 - ⚠️ Anyone who can put text in a user block can wrap it in tags to get the budget: up to 63
   tolerated k-grams per block, not summed: N reminder-bearing blocks (or requests) may carry up
-  to 63×N in total. A request-wide or per-session aggregate cap is a follow-up.
+  to 63×N in total. ADR 0029 caps the new ones per request.
 - ⚠️ A body that escapes the reminder differently (e.g. `\u003c`, `\/`) has no raw tolerance, so
   an escaped-source window can still block there.
 - ⚠️ Tolerated hashes stay exempt from the raw pass body-wide, as in ADR 0026.

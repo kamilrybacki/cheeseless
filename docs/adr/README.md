@@ -31,3 +31,4 @@ Only critical, long-lived decisions live here. Everything else goes to
 | [0026](0026-system-relay-tolerance.md) | Give a mid-conversation system text block the tool_result budget | accepted |
 | [0027](0027-user-text-system-reminder-relay.md) | Give the inside of a user text's system-reminder span the tool_result budget | proposed |
 | [0028](0028-contract-check-ignores-links-and-warns-at-freeze.md) | The contract check ignores links, and freeze warns on an empty contract | accepted |
+| [0029](0029-relay-aggregate-and-reminder-caps.md) | Cap new relay k-grams per request and reminder pairs per block | accepted |

@@ -16,7 +16,8 @@ blocks. That includes ``user`` text, where operator and human prompts live, and 
 top-level ``system`` field. The one exception in ``user`` text is the inside of a
 well-formed ``<system-reminder>`` pair, which harnesses use to relay the same tool
 output; it gets the relay budget, counted per reminder-bearing block, while the text
-around it, tags included, stays strict (ADR 0027).
+around it, tags included, stays strict (ADR 0027). A block with more than
+``MAX_REMINDERS_PER_BLOCK`` pairs gets no reminder budget at all (ADR 0029).
 
 Tolerance needs two things. The (role, block) pair must be one of the two relays
 above. The body must also be fully covered by this decoded scan: no duplicate object
@@ -35,7 +36,7 @@ from typing import Any
 
 from cheeseless.domain.block_spans import STRING_CONTENT, Span, block_spans
 from cheeseless.domain.dlp import DlpScanner, ScanHit
-from cheeseless.domain.hit_location import KEY, request_location, top_location
+from cheeseless.domain.hit_location import KEY, relay_location, request_location, top_location
 from cheeseless.domain.sse_gate import iter_leaves
 from cheeseless.domain.system_reminder import (
     CLOSE,
@@ -54,6 +55,16 @@ RELAYS = frozenset({("user", TOOL_RESULT), ("system", TEXT)})
 # the convergent identifiers and call shapes a spec-driven implementation shares
 # with its tests, less than any test function worth leaking.
 TOOL_RESULT_KGRAM_THRESHOLD = 64
+# Most well-formed reminder pairs one user text may hold and keep the relay budget.
+# Harnesses inject one to a few per block; a text cut into dozens of pairs is not a
+# relay, so it is scanned strictly as a whole (ADR 0029).
+MAX_REMINDERS_PER_BLOCK = 32
+# Distinct tolerated k-grams one request may add to those tolerated by earlier
+# requests of the same task before the request blocks (ADR 0029). The relay budget is
+# per block, so without it one request could split a hidden file across many relay
+# blocks, each under the threshold. History is re-sent on every turn, so the cap is on
+# new hashes only: the union over a whole request grows with session length.
+NEW_TOLERATED_KGRAM_THRESHOLD = 3 * TOOL_RESULT_KGRAM_THRESHOLD
 
 
 @dataclass(frozen=True)
@@ -145,6 +156,8 @@ def _scan_reminders(scanner: DlpScanner, text: str, location: str, region: bytes
     bytes are located in it alone, so raw tolerance cannot reach outside the reminders.
     """
     inner = reminder_spans(text)
+    if len(inner) > MAX_REMINDERS_PER_BLOCK:
+        return RequestScan(_scan_text(scanner, text, location))
     for piece in outside_spans(text, inner):
         hit = _scan_text(scanner, piece, location)
         if hit is not None:
@@ -293,6 +306,17 @@ def scan_request(body: bytes, scanner: DlpScanner) -> RequestScan:
             if hit is not None:
                 return RequestScan(hit, tuple(warnings), frozenset(tolerated))
     return RequestScan(None, tuple(warnings), frozenset(tolerated))
+
+
+def novel_tolerated_hit(tolerated: frozenset[int], known: frozenset[int]) -> ScanHit | None:
+    """The blocking hit for a request whose newly tolerated k-grams reach the cap, or None.
+
+    ``known`` holds the hashes tolerated by earlier admitted requests of the same task.
+    """
+    fresh = tolerated - known
+    if len(fresh) < NEW_TOLERATED_KGRAM_THRESHOLD:
+        return None
+    return ScanHit("kgram", f"{min(fresh):016x}", location=relay_location(len(fresh)))
 
 
 def scan_request_json(body: bytes, scanner: DlpScanner) -> ScanHit | None:

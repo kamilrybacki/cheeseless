@@ -57,6 +57,8 @@ class EgressProxy:
     on_warning: WarningCallback | None = None
     echo: frozenset[int] = frozenset()
     on_echo: EchoCallback | None = None
+    relayed: frozenset[int] = frozenset()
+    on_relayed: EchoCallback | None = None
     _master: DumpMaster | None = field(default=None, init=False)
     _thread: threading.Thread | None = field(default=None, init=False)
     _bridge: UnixToTcpBridge | None = field(default=None, init=False)
@@ -97,6 +99,8 @@ class EgressProxy:
             on_warning=self.on_warning,
             echo=self.echo,
             on_echo=self.on_echo,
+            relayed=self.relayed,
+            on_relayed=self.on_relayed,
         )
 
         def runner() -> None:

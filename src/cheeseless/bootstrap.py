@@ -128,6 +128,8 @@ def _state_home(state_dir: Path | None) -> Path:
 
 
 ECHO_FILE_NAME = "echo-hashes.txt"
+# Hashes tolerated by earlier relay blocks (ADR 0029), stored beside the echo file.
+RELAY_FILE_NAME = "relay-hashes.txt"
 
 
 def _echo_path(*, repo: Any, state_dir: Path | None, dev_lineage: str | None) -> Path | None:
@@ -1786,6 +1788,17 @@ def host_session(
             if echo_path is not None:
                 save_echo_hashes(echo_path, hashes)
 
+        relay_path = None if echo_path is None else echo_path.with_name(RELAY_FILE_NAME)
+        relay_seed = load_echo_hashes(relay_path) if relay_path is not None else frozenset()
+
+        def on_relayed(hashes: frozenset[int]) -> None:
+            if relay_path is None:
+                return
+            try:
+                save_echo_hashes(relay_path, hashes)
+            except Exception as exc:  # noqa: BLE001 - a lost save only makes later requests stricter
+                print(f"relay hashes not saved: {type(exc).__name__}", file=sys.stderr)
+
         proxy = EgressProxy(
             ProxyConfig(
                 policy=policy,
@@ -1800,6 +1813,8 @@ def host_session(
             on_warning=on_warning,
             echo=echo_seed,
             on_echo=on_echo,
+            relayed=relay_seed,
+            on_relayed=on_relayed,
         )
         proxy.start()
         ca_cert = str(proxy.ca_cert_path)

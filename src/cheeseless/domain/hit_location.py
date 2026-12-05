@@ -37,6 +37,11 @@ def response_location(block: object) -> str:
     return f"block={_block(block)}"
 
 
+def relay_location(count: int) -> str:
+    """Location of a request blocked for its count of newly tolerated relay k-grams."""
+    return f"relay kgrams={count}"
+
+
 def top_location(key: object) -> str:
     """Location of a match in a top-level request field other than ``messages``."""
     return f"top={key}" if isinstance(key, str) and key in _TOP_KEYS else OTHER
