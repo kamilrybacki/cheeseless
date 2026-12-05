@@ -14,7 +14,7 @@ import pytest
 from cheeseless.adapters.outbound.git.repository import GitRepository
 from cheeseless.adapters.outbound.store.file_store import FileStore, store_root
 from cheeseless.app import authoring as uc
-from cheeseless.app.author_snapshot import save_author_tree, snapshot_path
+from cheeseless.app.author_snapshot import restore_author_tree, save_author_tree, snapshot_path
 from cheeseless.app.dev_flow import author_tree_open
 from cheeseless.bootstrap import host_session
 from cheeseless.bootstrap_dev import _preflight
@@ -297,3 +297,42 @@ def test_a_run_keeps_the_generation_its_preflight_captured(repo, tmp_path):
     store.save_dev_state(replace(store.dev_state(LINEAGE), generation="f" * 32))
     _run(repo, tmp_path, "old", WRITE, dev_generation=GEN)
     assert not snapshot_path(store.root, LINEAGE).exists()
+
+
+def test_saved_draft_refuses_a_different_projection_base(tmp_path):
+    store = tmp_path / "store"
+    store.mkdir()
+    original = tmp_path / "original"
+    current = tmp_path / "current"
+    original.mkdir()
+    current.mkdir()
+    (original / "public.txt").write_text("old")
+    (current / "public.txt").write_text("new")
+
+    assert save_author_tree(original, store, LINEAGE, GEN, base="a" * 40) == 1
+    with pytest.raises(RuntimeError, match="different projection base"):
+        restore_author_tree(store, LINEAGE, GEN, current, base="b" * 40)
+    assert (current / "public.txt").read_text() == "new"
+    assert restore_author_tree(store, LINEAGE, GEN, current, base="a" * 40) == 1
+    assert (current / "public.txt").read_text() == "old"
+
+
+def test_short_writes_copy_the_entire_draft(tmp_path, monkeypatch):
+    store = tmp_path / "store"
+    store.mkdir()
+    original = tmp_path / "original"
+    current = tmp_path / "current"
+    original.mkdir()
+    current.mkdir()
+    contents = b"draft contents" * 100
+    (original / "public.txt").write_bytes(contents)
+    write = os.write
+
+    def short_write(fd, data):
+        return write(fd, data[:17])
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "write", short_write)
+        assert save_author_tree(original, store, LINEAGE, GEN) == 1
+    assert restore_author_tree(store, LINEAGE, GEN, current) == 1
+    assert (current / "public.txt").read_bytes() == contents

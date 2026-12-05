@@ -35,7 +35,6 @@ from cheeseless.app.dev_flow import (
     FreezeRecords,
     PhaseStart,
     adopt_freeze,
-    author_tree_open,
     reference_ready,
     require_clean_tree,
     require_token,
@@ -85,12 +84,8 @@ def _next_instruction(start: PhaseStart, lineage: str) -> str:
 
 
 def _drop_stale_author_tree(store: Any, lineage: str, generation: str, *, resume: bool) -> None:
-    """Keep the saved author tree only for a `--resume` of a lineage that is still authoring.
-
-    A fresh start, an abort followed by a new start, and an adopted freeze all invalidate it;
-    an error here stops the start rather than risk restoring a stale draft.
-    """
-    if resume and author_tree_open(cast(FreezeRecords, store), lineage, generation):
+    """Clear only on a fresh start. Resume never deletes a draft during preflight."""
+    if resume:
         return
 
     def same_generation() -> bool:
@@ -117,7 +112,7 @@ def _preflight(
     state, _target = open_session(store, lineage, resume=bool(args.resume))
     # A freeze approved through `freeze --approve` is recorded on the authoring side only;
     # adopt it here so a resumed lineage leaves the tests phase (ADR 0009, ADR 0013).
-    state = adopt_freeze(cast(FreezeRecords, ctx.store), lineage)
+    state = adopt_freeze(cast(FreezeRecords, ctx.store), lineage, state=state)
     _drop_stale_author_tree(ctx.store, lineage, state.generation, resume=bool(args.resume))
     start = start_phase(store, lineage)
     if start.generation != state.generation:

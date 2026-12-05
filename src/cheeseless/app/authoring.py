@@ -555,7 +555,6 @@ def _approve_owned(
             ) from exc
     try:
         # The reservation closed the author surface, so what is checked now is what is frozen.
-        _invalidate_author_draft(store, proposal.lineage_id)
         _ready(repo, store, proposal, no_reference)
         prepared: PreparedFreeze = prepare(
             repo,
@@ -569,6 +568,7 @@ def _approve_owned(
         if prepared.task_id != proposal.proposal_id:
             raise AuthorError("not_merged", "the default branch no longer reproduces the freeze")
         result = commit(prepared, store, waiver=reason if no_reference else "")
+        _invalidate_author_draft(store, proposal.lineage_id)
     except BaseException as exc:
         if store.has_task(proposal.proposal_id):
             # The immutable task is already published: releasing would let a retry race a
@@ -667,6 +667,7 @@ def _recover_owned(
         raise AuthorError("recovery_conflict", "the authoring state changed during confirmation")
     _verify_published(repo, sandbox, author_sandbox, store, proposal)
     store.set_active(tid)
+    _invalidate_author_draft(store, proposal.lineage_id)
     store.save_authoring_state(state.frozen())
     store.log_event(tid, "freeze-recover", f"{actor} finished {presence_note(confirmation)}")
     return "finished"

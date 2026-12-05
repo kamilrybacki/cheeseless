@@ -25,6 +25,7 @@ are not replayed: a file the author removed from the baseline reappears with the
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import os
 import re
@@ -50,6 +51,7 @@ _STAGE_DIR = "author-stage"  # outside AUTHOR_DIR, so no lineage id can name a s
 _LOCK_NAME = "author.lock"
 _TREE = "tree"
 _GENERATION_FILE = "generation"
+_BASE_FILE = "projection-base"
 _GENERATION = re.compile(r"[0-9a-f]{32}")
 _MAX_DEPTH = 64
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -91,8 +93,10 @@ def _copy_file(src_dir: int, dst_dir: int, name: str, budget: list[int]) -> bool
         src = os.open(
             name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=src_dir
         )
-    except OSError:
-        return False
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            return False
+        raise
     tmp = f".chz-{secrets.token_hex(8)}"
     try:
         info = os.fstat(src)
@@ -117,11 +121,9 @@ def _copy_file(src_dir: int, dst_dir: int, name: str, budget: list[int]) -> bool
             raise _StageError(exc.errno, "rename failed") from exc
         budget[0] += copied
         return True
-    except OSError as exc:
-        if isinstance(exc, _StageError):
-            raise
+    except OSError:
         _unlink_quiet(tmp, dst_dir)
-        return False  # the source could not be read
+        raise
     finally:
         os.close(src)
 
@@ -143,7 +145,12 @@ def _write_temp(src: int, dst_dir: int, tmp: str, info: os.stat_result) -> int |
             if copied > FILE_BYTES_LIMIT:
                 return None
             try:
-                os.write(out, chunk)
+                remaining = memoryview(chunk)
+                while remaining:
+                    written = os.write(out, remaining)
+                    if not written:
+                        raise OSError(errno.EIO, "write made no progress")
+                    remaining = remaining[written:]
             except OSError as exc:
                 raise _StageError(exc.errno, "write failed") from exc
         try:
@@ -168,10 +175,7 @@ def _copy_dir(src_fd: int, dst_fd: int, budget: list[int], depth: int = 0) -> in
         return 0
     count = 0
     for name in sorted(os.listdir(src_fd)):
-        try:
-            mode = os.stat(name, dir_fd=src_fd, follow_symlinks=False).st_mode
-        except OSError:
-            continue
+        mode = os.stat(name, dir_fd=src_fd, follow_symlinks=False).st_mode
         if stat.S_ISDIR(mode):
             if name not in EXCLUDED_DIRS:
                 count += _copy_subdir(src_fd, dst_fd, name, budget, depth)
@@ -183,8 +187,10 @@ def _copy_dir(src_fd: int, dst_fd: int, budget: list[int], depth: int = 0) -> in
 def _copy_subdir(src_fd: int, dst_fd: int, name: str, budget: list[int], depth: int) -> int:
     try:
         sub_src = os.open(name, _DIR_FLAGS, dir_fd=src_fd)
-    except OSError:
-        return 0  # swapped for a symlink or a file since the stat
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            return 0  # swapped for a symlink or a file since the stat
+        raise
     try:
         try:
             os.mkdir(name, _DIR_MODE, dir_fd=dst_fd)
@@ -192,8 +198,10 @@ def _copy_subdir(src_fd: int, dst_fd: int, name: str, budget: list[int], depth: 
             pass
         try:
             sub_dst = os.open(name, _DIR_FLAGS, dir_fd=dst_fd)
-        except OSError:
-            return 0  # a symlink or a file sits where the directory belongs
+        except OSError as exc:
+            if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                return 0  # restore never follows a symlink already in the projection
+            raise
         try:
             return _copy_dir(sub_src, sub_dst, budget, depth + 1)
         finally:
@@ -216,10 +224,10 @@ def _open_chain(root: Path, *names: str) -> int:
     return fd
 
 
-def _read_generation(snapshot_fd: int) -> str | None:
+def _read_metadata(snapshot_fd: int, name: str) -> str | None:
     try:
         fd = os.open(
-            _GENERATION_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=snapshot_fd
+            name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=snapshot_fd
         )
     except OSError:
         return None
@@ -269,6 +277,7 @@ def save_author_tree(
     lineage: str,
     generation: str,
     *,
+    base: str = "",
     allowed: Callable[[], bool] = lambda: True,
 ) -> int | None:
     """Replace the stored snapshot of ``lineage``; the file count, or ``None`` if not saved.
@@ -294,6 +303,7 @@ def save_author_tree(
             finally:
                 os.close(dst_fd)
             (stage / _GENERATION_FILE).write_text(generation, encoding="ascii")
+            (stage / _BASE_FILE).write_text(base, encoding="ascii")
             final = snapshot_path(store_root, lineage)
             _private_dir(final.parent)
             _publish(stage, final, _aside(store_root, lineage))
@@ -309,6 +319,7 @@ def restore_author_tree(
     generation: str,
     projection: Path,
     *,
+    base: str = "",
     allowed: Callable[[], bool] = lambda: True,
 ) -> int:
     """Lay the snapshot over ``projection`` if it belongs to ``generation``; the file count."""
@@ -321,8 +332,10 @@ def restore_author_tree(
         except OSError:
             return 0
         try:
-            if _read_generation(snap_fd) != generation:
+            if _read_metadata(snap_fd, _GENERATION_FILE) != generation:
                 return 0  # fail closed: a draft of another session is never restored
+            if _read_metadata(snap_fd, _BASE_FILE) != base:
+                raise RuntimeError("the saved author draft has a different projection base")
             try:
                 src_fd = os.open(_TREE, _DIR_FLAGS, dir_fd=snap_fd)
             except OSError:

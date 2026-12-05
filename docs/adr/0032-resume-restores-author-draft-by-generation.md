@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-12-05
-reviewers: [codex (gpt cross-vendor)]
+reviewers: [gpt-6.2-sol]
 ---
 # 0032. An explicit `dev --resume` restores the author's draft, bound to a session generation
 
@@ -25,8 +25,11 @@ on every resume); the rest of ADR 0013 stands.
   publish). Only an explicit `--resume` restores it. No sandbox mounts it; the coder's projection
   never reads it.
 - Save and restore run only while the lineage's own freeze is open (phase SPEC or TESTS, and
-  its own lifecycle not sealed), checked inside the snapshot lock. A freeze approval clears the
-  draft under that lock before publishing, so an in-flight save cannot publish after approval.
+  its own lifecycle not sealed), checked inside the snapshot lock. Approval seals the lifecycle
+  before validation and clears the draft under that lock after publishing the frozen task.
+  Rejected approvals preserve the draft.
+- A snapshot also records the projection base (the HEAD commit for an unfrozen author). Resume
+  refuses a base mismatch before copying any files and keeps the saved draft.
 - A save aborts as a whole on any failure to write its copy and keeps the previous snapshot;
   skipping a file is only for policy (non-regular, oversized, hard-linked, over budget). The
   swap keeps the old snapshot aside until the new one is in place, and the next operation

@@ -135,7 +135,9 @@ class FreezeRecords(DevSessionStore, Protocol):
     def authoring_state(self, lineage_id: str, spec_digest: str) -> AuthoringState: ...
 
 
-def adopt_freeze(store: FreezeRecords, lineage_id: str) -> DevState:
+def adopt_freeze(
+    store: FreezeRecords, lineage_id: str, *, state: DevState | None = None
+) -> DevState:
     """Move a tests-phase dev session to implement once its freeze was approved.
 
     The freeze is approved on the authoring side (``freeze --approve``, ADR 0009), which
@@ -146,7 +148,8 @@ def adopt_freeze(store: FreezeRecords, lineage_id: str) -> DevState:
     so calling it on every start is safe. A freeze that a re-freeze or an upheld dispute
     sent back to the author is retired and never adopted again.
     """
-    state = store.dev_state(lineage_id)
+    if state is None:
+        state = store.dev_state(lineage_id)
     if state is None:
         raise DevFlowError(f"no dev session is open for {lineage_id}")
     if state.phase is not DevPhase.TESTS or state.spec_digest is None:
