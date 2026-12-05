@@ -936,6 +936,7 @@ class LaunchOptions:
     initial_prompt: str | None = None
     trust: str | None = None
     permissions: str | None = None
+    transcript: str | None = None
 
     @property
     def given(self) -> bool:
@@ -948,6 +949,7 @@ class LaunchOptions:
             or self.initial_prompt
             or self.trust
             or self.permissions
+            or self.transcript
         )
 
     def host_kwargs(self) -> dict[str, Any]:
@@ -967,6 +969,8 @@ class LaunchOptions:
             kwargs["trust_profile"] = self.trust
         if self.permissions:
             kwargs["permission_profile"] = self.permissions
+        if self.transcript:
+            kwargs["transcript_format"] = self.transcript
         return kwargs
 
 
@@ -1035,6 +1039,7 @@ def launcher_options(
         initial_prompt=profile.initial_prompt,
         trust=profile.trust,
         permissions=profile.permissions,
+        transcript=profile.transcript,
     )
     if check_credentials:
         check_launch_credentials(launcher.name, options, source)
@@ -1072,6 +1077,7 @@ def merge_launch_options(profile: LaunchOptions, cli: LaunchOptions) -> LaunchOp
         initial_prompt=profile.initial_prompt,
         trust=profile.trust,
         permissions=profile.permissions,
+        transcript=profile.transcript,
     )
 
 
@@ -1451,6 +1457,7 @@ def host_session(
     prompt_delivery: str | None = None,
     trust_profile: str | None = None,
     permission_profile: str | None = None,
+    transcript_format: str | None = None,
 ) -> Iterator[dict[str, Any]]:
     """Run one isolated agent session with authenticated verifier and DLP egress.
 

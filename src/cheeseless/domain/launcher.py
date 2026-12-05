@@ -40,6 +40,9 @@ class LaunchProfile:
     initial_prompt: str | None = None
     trust: str | None = None
     permissions: str | None = None
+    # Which transcript format the harness writes in its HOME, for the role-event view
+    # (ADR 0031). A name from ``domain.launch_delivery.TRANSCRIPT_FORMATS``; None means off.
+    transcript: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
