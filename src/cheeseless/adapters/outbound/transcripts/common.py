@@ -51,71 +51,109 @@ def text_of(value: object) -> str:
     return value if isinstance(value, str) else ""
 
 
-def _regular_files(directory: Path, suffix: str, prefix: str = "") -> Iterator[Path]:
+MAX_DIR_ENTRIES = 1000  # directory entries examined per directory
+MAX_TOTAL_ENTRIES = 20000  # entries examined per find, across all directories
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def _open_child(parent_fd: int, name: str) -> int | None:
+    """Open ``name`` under ``parent_fd`` as a directory, refusing a symlink at that component."""
     try:
-        entries = list(os.scandir(directory))
+        return os.open(name, _DIR_FLAGS, dir_fd=parent_fd)
     except OSError:
-        return
-    for entry in entries:
-        name = entry.name
-        if name.startswith(prefix) and name.endswith(suffix):
-            if entry.is_file(follow_symlinks=False):
-                yield Path(entry.path)
+        return None
 
 
-def _subdirs(directory: Path) -> Iterator[Path]:
+def open_dir_chain(home: Path, parts: tuple[str, ...]) -> int | None:
+    """An fd for ``home/<parts...>``, opened one component at a time with ``O_NOFOLLOW``.
+
+    ``home`` itself is the trusted root. The caller closes the returned fd.
+    """
     try:
-        entries = list(os.scandir(directory))
+        fd = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     except OSError:
-        return
-    for entry in entries:
-        if entry.is_dir(follow_symlinks=False):
-            yield Path(entry.path)
-
-
-def newest(paths: Iterator[Path]) -> Path | None:
-    best: tuple[float, Path] | None = None
-    for path in paths:
-        try:
-            mtime = path.lstat().st_mtime
-        except OSError:
-            continue
-        if best is None or mtime > best[0]:
-            best = (mtime, path)
-    return best[1] if best else None
-
-
-def _real_dirs(home: Path, *parts: str) -> Path | None:
-    """``home/<parts...>`` only when every component is a real directory, never a symlink."""
-    current = home
+        return None
     for part in parts:
-        current = current / part
-        try:
-            mode = current.lstat().st_mode
-        except OSError:
+        child = _open_child(fd, part)
+        os.close(fd)
+        if child is None:
             return None
-        if not stat.S_ISDIR(mode):
-            return None
-    return current
+        fd = child
+    return fd
+
+
+def open_regular_file(home: Path, parts: tuple[str, ...]) -> int | None:
+    """Read-only fd for the file ``home/<parts...>``, no symlink followed at any component."""
+    dir_fd = open_dir_chain(home, parts[:-1])
+    if dir_fd is None:
+        return None
+    try:
+        return os.open(
+            parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dir_fd
+        )
+    except OSError:
+        return None
+    finally:
+        os.close(dir_fd)
+
+
+def _entries(fd: int, budget: list[int]) -> Iterator[os.DirEntry[str]]:
+    """At most ``MAX_DIR_ENTRIES`` entries of the directory ``fd`` (and the shared budget)."""
+    try:
+        with os.scandir(fd) as scan:
+            for index, entry in enumerate(scan):
+                if index >= MAX_DIR_ENTRIES or budget[0] <= 0:
+                    return
+                budget[0] -= 1
+                yield entry
+    except OSError:
+        return
+
+
+def _candidates(
+    fd: int, trail: tuple[str, ...], levels: int, suffix: str, prefix: str, budget: list[int]
+) -> Iterator[tuple[tuple[str, ...], float]]:
+    """Regular files ``levels`` real directories below ``fd`` as (path parts, mtime)."""
+    for entry in _entries(fd, budget):
+        name = entry.name
+        if levels:
+            if not entry.is_dir(follow_symlinks=False):
+                continue
+            child = _open_child(fd, name)
+            if child is None:
+                continue
+            try:
+                yield from _candidates(child, (*trail, name), levels - 1, suffix, prefix, budget)
+            finally:
+                os.close(child)
+        elif name.startswith(prefix) and name.endswith(suffix):
+            try:
+                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            except OSError:
+                continue
+            if stat.S_ISREG(info.st_mode):
+                yield (*trail, name), info.st_mtime
+
+
+def _newest(home: Path, root: tuple[str, ...], levels: int, suffix: str, prefix: str = "") -> Path | None:
+    fd = open_dir_chain(home, root)
+    if fd is None:
+        return None
+    best: tuple[float, tuple[str, ...]] | None = None
+    try:
+        for parts, mtime in _candidates(fd, root, levels, suffix, prefix, [MAX_TOTAL_ENTRIES]):
+            if best is None or mtime > best[0]:
+                best = (mtime, parts)
+    finally:
+        os.close(fd)
+    return home.joinpath(*best[1]) if best else None
 
 
 def find_claude(home: Path) -> Path | None:
     """Newest ``<home>/.claude/projects/<project>/*.jsonl`` regular file."""
-    root = _real_dirs(home, ".claude", "projects")
-    if root is None:
-        return None
-    return newest(f for project in _subdirs(root) for f in _regular_files(project, ".jsonl"))
+    return _newest(home, (".claude", "projects"), 1, ".jsonl")
 
 
 def find_codex(home: Path) -> Path | None:
     """Newest ``<home>/.codex/sessions/Y/M/D/rollout-*.jsonl`` regular file."""
-    root = _real_dirs(home, ".codex", "sessions")
-    if root is None:
-        return None
-    return newest(
-        f
-        for year in _subdirs(root)
-        for month in _subdirs(year)
-        for day in _subdirs(month)
-        for f in _regular_files(day, ".jsonl", "rollout-")
-    )
+    return _newest(home, (".codex", "sessions"), 3, ".jsonl", "rollout-")

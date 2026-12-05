@@ -115,3 +115,45 @@ def test_swap_to_symlink_after_find_is_refused(tmp_path: Path) -> None:
 def test_invalid_utf8_is_replaced_not_raised(tmp_path: Path) -> None:
     session(tmp_path).write_bytes(b'{"a":"\xff"}\n')
     assert tail(tmp_path).poll() == ['{"a":"�"}']
+
+
+def test_replaced_transcript_with_a_larger_file_is_read_from_the_start(tmp_path: Path) -> None:
+    path = session(tmp_path)
+    path.write_text('{"a":1}\n')
+    source = tail(tmp_path)
+    assert source.poll() == ['{"a":1}']
+    path.unlink()
+    path.write_text('{"b":2}\n{"c":3}\n{"d":4}\n')  # new inode, larger than the old offset
+    assert drain(source) == ['{"b":2}', '{"c":3}', '{"d":4}']
+
+
+def test_directory_scan_is_capped_per_directory(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    from cheeseless.adapters.outbound.transcripts import common  # noqa: PLC0415
+
+    monkeypatch.setattr(common, "MAX_DIR_ENTRIES", 3)
+    directory = session(tmp_path).parent
+    for index in range(10):
+        (directory / f"{index}.jsonl").write_text("{}\n")
+    seen: list[str] = []
+    real = os.stat
+
+    def spy(name, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003
+        if isinstance(name, str) and name.endswith(".jsonl"):
+            seen.append(name)
+        return real(name, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", spy)
+    assert find_claude(tmp_path) is not None
+    assert len(seen) <= 3
+
+
+def test_component_swapped_for_a_symlink_is_refused_at_open(tmp_path: Path) -> None:
+    from cheeseless.adapters.outbound.transcripts.common import open_regular_file  # noqa: PLC0415
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "s.jsonl").write_text("{}\n")
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    (home / ".claude" / "projects").symlink_to(outside)
+    assert open_regular_file(home, (".claude", "projects", "s.jsonl")) is None

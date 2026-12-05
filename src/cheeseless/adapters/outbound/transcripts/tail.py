@@ -1,7 +1,7 @@
 """Incremental reader of one transcript file (ADR 0031).
 
-Each poll re-finds the transcript (a harness may start a new session file), opens it with
-``O_NOFOLLOW`` and checks it is a regular file, then reads at most ``MAX_READ_BYTES`` of new
+Each poll re-finds the transcript (a harness may start a new session file), opens it one component at a time with
+``O_NOFOLLOW`` (no symlink at any level) and checks it is a regular file, then reads at most ``MAX_READ_BYTES`` of new
 data. Only complete lines are returned. A record larger than ``MAX_RECORD_BYTES`` is never
 buffered: it is skipped and reported by size only, so a hostile or runaway transcript cannot
 grow host memory.
@@ -14,6 +14,7 @@ import stat
 from collections.abc import Callable
 from pathlib import Path
 
+from cheeseless.adapters.outbound.transcripts.common import open_regular_file
 from cheeseless.ports.transcript import Record
 
 MAX_RECORD_BYTES = 1024 * 1024
@@ -29,6 +30,7 @@ class FileTail:
         self._buffer = b""
         self._skipped = 0  # bytes of an oversized record discarded so far; 0 = not skipping
         self._found = False
+        self._ident: tuple[int, int] | None = None  # (st_dev, st_ino) of the file being read
 
     @property
     def found(self) -> bool:
@@ -40,6 +42,7 @@ class FileTail:
             return []
         if path != self._path:
             self._path, self._offset, self._buffer, self._skipped = path, 0, b"", 0
+            self._ident = None
         data = self._read_new(path)
         if data is None:
             return []
@@ -48,15 +51,20 @@ class FileTail:
 
     def _read_new(self, path: Path) -> bytes | None:
         try:
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-        except OSError:
+            parts = path.relative_to(self._home).parts
+        except ValueError:
+            return None
+        fd = open_regular_file(self._home, parts) if parts else None
+        if fd is None:
             return None
         try:
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode):
                 return None
-            if info.st_size < self._offset:  # truncated or replaced: start over
+            ident = (info.st_dev, info.st_ino)
+            if ident != self._ident or info.st_size < self._offset:  # replaced or truncated
                 self._offset, self._buffer, self._skipped = 0, b"", 0
+                self._ident = ident
             os.lseek(fd, self._offset, os.SEEK_SET)
             data = os.read(fd, MAX_READ_BYTES)
         except OSError:
