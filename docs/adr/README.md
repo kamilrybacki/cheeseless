@@ -29,3 +29,4 @@ Only critical, long-lived decisions live here. Everything else goes to
 | [0024](0024-implementer-toolchain-and-smoke-criterion.md) | Give the implementer the toolchain and name the failing criterion on a smoke failure | accepted |
 | [0025](0025-empty-public-contract-makes-smoke-vacuous.md) | An empty public contract makes the smoke step vacuous | accepted |
 | [0026](0026-system-relay-tolerance.md) | Give a mid-conversation system text block the tool_result budget | accepted |
+| [0027](0027-user-text-system-reminder-relay.md) | Give the inside of a user text's system-reminder span the tool_result budget | proposed |
