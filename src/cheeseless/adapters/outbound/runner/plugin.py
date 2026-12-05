@@ -24,7 +24,7 @@ from typing import IO, Any
 import pytest
 
 from cheeseless.adapters.outbound.runner.report import REPORT_VERSION
-from cheeseless.domain.evaluation import TestOutcome
+from cheeseless.domain.evaluation import CRITERION_MARKER, TestOutcome
 
 ENV_REPORT = "CHEESELESS_RUNNER_REPORT"
 ENV_SELECT = "CHEESELESS_RUNNER_SELECT"
@@ -98,7 +98,7 @@ def _harden() -> None:
 
 def _criteria(item: pytest.Item) -> list[str]:
     ids = []
-    for mark in item.iter_markers("criterion"):
+    for mark in item.iter_markers(CRITERION_MARKER):
         valid = len(mark.args) == 1 and isinstance(mark.args[0], str) and not mark.kwargs
         ids.append(mark.args[0] if valid else INVALID_CRITERION)
     return ids
@@ -166,7 +166,9 @@ _RECORDER = pytest.StashKey[Recorder]()
 
 
 def pytest_configure(config: pytest.Config) -> None:
-    config.addinivalue_line("markers", "criterion(id): the acceptance criterion a test proves")
+    config.addinivalue_line(
+        "markers", f"{CRITERION_MARKER}(id): the acceptance criterion a test proves"
+    )
     recorder = Recorder(settings_from_env())
     if os.environ.get(ENV_HARDEN) == "1":  # pragma: no cover - exercised in a subprocess
         _harden()

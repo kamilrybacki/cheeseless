@@ -5,6 +5,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 
+from cheeseless.domain.dlp import (
+    ARTIFACT_CLASSES,
+    MIN_SENTINELS_PER_CLASS,
+    SENTINEL_SHAPE,
+)
+from cheeseless.domain.evaluation import CANDIDATE_FIXTURE, CRITERION_MARKER, HIDDEN_SUITE_DIR
+from cheeseless.domain.holdout import MIN_TESTS_PER_CRITERION
+
 
 class SessionRole(StrEnum):
     AUTHOR = "author"
@@ -69,13 +77,25 @@ def tool_names(role: SessionRole, *, disputes: bool = False, dev: bool = False) 
 
 
 SPEC_DONE_COMMAND = ".claude/commands/spec-done.md"
-_SPEC_DONE_TEXT = b"""---
+_SPEC_DONE_TEXT = f"""---
 description: Close the spec phase of this cheeseless dev session
 ---
 Call this only once the user has agreed to the spec in spec.md. Then call the MCP tool
 spec_done. It binds this session to the spec as it is now in the worktree and moves the
 session to the tests phase. Write the acceptance tests only after it succeeds.
-"""
+
+Hidden-test conventions (the gate collects and runs them, so follow them exactly):
+- Put the hidden tests under `{HIDDEN_SUITE_DIR}/`; they are plain pytest files.
+- Mark every test with exactly one criterion id from criteria.yaml:
+  `@pytest.mark.{CRITERION_MARKER}("<criterion-id>")`. Unmarked tests, several ids, or
+  an unknown id fail the freeze. Each criterion needs at least {MIN_TESTS_PER_CRITERION} tests
+  and must fail on the baseline; skip and xfail are not allowed.
+- Reach the built candidate only through the `{CANDIDATE_FIXTURE}` fixture (a pytest
+  fixture the runner provides): it runs the contract's run command in a separate process.
+- Plant sentinels in the hidden files: {SENTINEL_SHAPE}. Each artifact class you use
+  ({", ".join(ARTIFACT_CLASSES)}) needs at least {MIN_SENTINELS_PER_CLASS} distinct sentinels,
+  and none may appear in spec.md, criteria.yaml or any public file.
+""".encode()
 
 
 def dev_home_entries(role: SessionRole, *, dev: bool) -> tuple[tuple[str, bytes], ...]:

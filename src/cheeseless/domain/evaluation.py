@@ -12,6 +12,11 @@ from cheeseless.domain import ids
 from cheeseless.domain.holdout import MIN_TESTS_PER_CRITERION
 from cheeseless.domain.status import Status
 
+# Hidden-test conventions the collector enforces (also stated to the test author).
+HIDDEN_SUITE_DIR = "acceptance/hidden"
+CRITERION_MARKER = "criterion"
+CANDIDATE_FIXTURE = "candidate"
+
 
 class TestOutcome(enum.Enum):
     __test__ = False  # not a pytest class

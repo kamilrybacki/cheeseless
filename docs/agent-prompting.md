@@ -39,6 +39,15 @@ expected output.
 6. Do not ask it to fetch remote tools or URLs beyond the session allowlist; server-side
    tool schemas are rejected by the egress policy.
 
+## The test author's tests-phase prompt
+
+The author gets the hidden-test conventions in the `spec-done` command seeded into its
+home (`SPEC_DONE_COMMAND`, text in `domain/session_role.py`). It states, from the code's
+own constants: tests live under `acceptance/hidden/`; each test carries exactly one
+`@pytest.mark.criterion("<id>")`; the built candidate is reached only through the
+`candidate` fixture; and the hidden files must plant enough `CHEESELESS-SENTINEL-...` /
+`CHEESELESS-CANARY-...` markers per artifact class, none of them visible in public files.
+
 ## Running the opt-in real-agent E2E
 
 The suite never calls a real or paid agent unless the operator opts in. The agent command,

@@ -45,7 +45,20 @@ ARCHIVE_DEPTH_LIMIT = 4
 DIGEST_HEX = 32
 MIN_SENTINELS_PER_CLASS = 2
 
-_SENTINEL = re.compile(rb"CHEESELESS-(?:SENTINEL|CANARY)-[A-Za-z0-9_-]{6,64}")
+SENTINEL_PREFIX = "CHEESELESS"
+SENTINEL_KINDS = ("SENTINEL", "CANARY")
+SENTINEL_BODY_CHARS = "A-Za-z0-9_-"
+SENTINEL_BODY_MIN = 6
+SENTINEL_BODY_MAX = 64
+# Human-readable shape of a marker, for instructions to the test author.
+SENTINEL_SHAPE = (
+    f"{SENTINEL_PREFIX}-{'|'.join(SENTINEL_KINDS)}-"
+    f"<{SENTINEL_BODY_MIN}-{SENTINEL_BODY_MAX} chars of [{SENTINEL_BODY_CHARS}]>"
+)
+_SENTINEL = re.compile(
+    f"{SENTINEL_PREFIX}-(?:{'|'.join(SENTINEL_KINDS)})-"
+    f"[{SENTINEL_BODY_CHARS}]{{{SENTINEL_BODY_MIN},{SENTINEL_BODY_MAX}}}".encode()
+)
 _SENTINEL_TEXT = re.compile(_SENTINEL.pattern.decode(), re.IGNORECASE)
 _WHITESPACE = re.compile(rb"\s+")
 _BASE64_ALIGNMENTS = (0, 1, 2)
@@ -890,6 +903,7 @@ __all__ = [
     "KGRAM_SIZE",
     "LiteralForm",
     "MIN_SENTINELS_PER_CLASS",
+    "SENTINEL_SHAPE",
     "ScanHit",
     "StreamScanner",
     "artifact_class",
