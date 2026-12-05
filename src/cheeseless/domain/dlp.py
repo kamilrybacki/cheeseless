@@ -17,6 +17,7 @@ malicious member name or symlink has no filesystem effect (D9, D16).
 """
 
 import base64
+import bisect
 import bz2
 import hashlib
 import io
@@ -402,11 +403,26 @@ class DlpScanner:
     matching uses the rolling hash. Both work across arbitrary chunk boundaries.
     """
 
-    def __init__(self, fingerprints: Fingerprints, echo: frozenset[int] = frozenset()) -> None:
+    def __init__(
+        self,
+        fingerprints: Fingerprints,
+        echo: frozenset[int] = frozenset(),
+        relayed: frozenset[int] = frozenset(),
+        ranges: tuple[tuple[int, int], ...] = (),
+    ) -> None:
         self.fingerprints = fingerprints
         self._k = fingerprints.k
         self._kgrams = fingerprints.kgrams
         self._echo = echo
+        # Hashes exempt only in a window wholly inside one of ``ranges``; see with_relay.
+        # Ranges sorted by start, with the running maximum end, so one bisect answers
+        # "does any range starting at or before here reach this far".
+        self._relayed = relayed
+        ordered = sorted(span for span in ranges if span[1] > span[0])
+        self._starts = [low for low, _high in ordered]
+        self._reach: list[int] = []
+        for _low, high in ordered:
+            self._reach.append(max(high, self._reach[-1]) if self._reach else high)
         # Echo k-grams seen by ``scan`` since this view was made; see ``with_echo``.
         self.echoed: set[int] = set()
         self._literals: dict[int, dict[str, LiteralForm]] = {}
@@ -434,6 +450,24 @@ class DlpScanner:
         """
         return DlpScanner(self.fingerprints, frozenset(hashes))
 
+    def with_relay(
+        self, echo: frozenset[int], relayed: frozenset[int], ranges: tuple[tuple[int, int], ...]
+    ) -> "DlpScanner":
+        """A fresh echo view that also exempts ``relayed`` hashes inside ``ranges`` (ADR 0030).
+
+        ``ranges`` are ``[start, end)`` byte ranges of the exact data later passed to
+        ``scan``. A relayed k-gram is exempt (and recorded in ``echoed``) only when its
+        window lies wholly inside one range; anywhere else it blocks like any other.
+        Literal sentinels always block.
+        """
+        return DlpScanner(self.fingerprints, frozenset(echo), frozenset(relayed), tuple(ranges))
+
+    def _relayed_at(self, value: int, start: int) -> bool:
+        if value not in self._relayed:
+            return False
+        index = bisect.bisect_right(self._starts, start) - 1
+        return index >= 0 and self._reach[index] >= start + self._k
+
     def scan_literals(self, data: bytes) -> ScanHit | None:
         """The first literal sentinel in ``data``; k-grams are not looked at."""
         return self._scan_literals(data)
@@ -450,9 +484,9 @@ class DlpScanner:
         if hit is not None:
             return hit
         if len(data) >= self._k:
-            for value in rolling_hashes(data, self._k):
+            for start, value in enumerate(rolling_hashes(data, self._k)):
                 if value in self._kgrams:
-                    if value in self._echo:
+                    if value in self._echo or self._relayed_at(value, start):
                         self.echoed.add(value)
                         continue
                     return ScanHit("kgram", f"{value:016x}")

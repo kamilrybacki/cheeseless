@@ -36,5 +36,5 @@ k-grams (spec-driven code shares short windows with its hidden tests); the syste
 - ⚠️ Each relay block may carry up to 63 tolerated k-grams, not summed across blocks or
   requests. A per-session aggregate cap is a follow-up.
 - ⚠️ Tolerated hashes are exempt from the raw pass body-wide, so one can still pass in a strict
-  leaf whose escaped form matches but decoded form does not. Binding exemptions to relay span
-  positions is a follow-up. A relay cannot tolerate another block's leak: its span is its own.
+  leaf whose escaped form matches but decoded form does not. ADR 0030 binds exemptions to
+  relay span positions. A relay cannot tolerate another block's leak: its span is its own.

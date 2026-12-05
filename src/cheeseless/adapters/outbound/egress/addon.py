@@ -30,6 +30,7 @@ from cheeseless.domain.dlp import (
     DlpScanner,
     ScanHit,
     inspect_archive,
+    looks_archive,
 )
 from cheeseless.domain.egress_policy import Decision, EgressPolicy, normalize_host
 from cheeseless.domain.errors import CATALOGUE, ErrorCode, ErrorDetails, docs_anchor
@@ -170,9 +171,11 @@ class EgressAddon:
             if aggregate is not None:
                 self._block(flow, host, aggregate, DIRECTION_REQUEST)
                 return
-            if tolerated:
-                # The raw-byte pass must not block on what the decoded pass tolerated.
-                raw = self._scanner.with_echo(self._echo | tolerated)
+            if tolerated and not looks_archive(body):
+                # The raw-byte pass exempts what the decoded pass tolerated only inside
+                # the relay bytes it was counted in (ADR 0030). A body that looks like an
+                # archive is walked as one, so its ranges would not apply: no tolerance.
+                raw = self._scanner.with_relay(self._echo, tolerated, decoded.ranges)
             inspection = inspect_archive(body, raw)
             if not inspection.clean:
                 hit = (

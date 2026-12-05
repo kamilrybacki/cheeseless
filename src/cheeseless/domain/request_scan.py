@@ -34,15 +34,15 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from cheeseless.domain.block_spans import STRING_CONTENT, Span, block_spans
+from cheeseless.domain.block_spans import STRING_CONTENT, Span, block_spans, text_token
 from cheeseless.domain.dlp import DlpScanner, ScanHit
 from cheeseless.domain.hit_location import KEY, relay_location, request_location, top_location
+from cheeseless.domain.json_string import char_offsets
 from cheeseless.domain.sse_gate import iter_leaves
 from cheeseless.domain.system_reminder import (
     CLOSE,
     OPEN,
     outside_spans,
-    raw_body,
     reminder_spans,
 )
 
@@ -71,13 +71,16 @@ NEW_TOLERATED_KGRAM_THRESHOLD = 3 * TOOL_RESULT_KGRAM_THRESHOLD
 class RequestScan:
     """The blocking hit, if any, and content-free warnings for tolerated hits.
 
-    ``tolerated`` holds the k-gram hashes the warnings stand for, so a later raw-byte
-    scan of the same body does not block on what this scan chose to tolerate.
+    ``tolerated`` holds the k-gram hashes the warnings stand for, and ``ranges`` the
+    absolute ``[start, end)`` raw body ranges of the relay bytes they were counted in.
+    A later raw-byte scan of the same body exempts a tolerated hash only in a window
+    lying wholly inside one range (ADR 0030); anywhere else it still blocks.
     """
 
     hit: ScanHit | None = None
     warnings: tuple[ScanHit, ...] = field(default=())
     tolerated: frozenset[int] = field(default=frozenset())
+    ranges: tuple[Span, ...] = field(default=())
 
 
 def _wire_forms(texts: list[str], own: Sequence[bytes]) -> Iterator[bytes]:
@@ -137,23 +140,58 @@ def _scan_leaves(scanner: DlpScanner, value: object, location: str) -> ScanHit |
 
 
 def _relay_result(
-    scanner: DlpScanner, texts: list[str], location: str, own: Sequence[bytes]
+    scanner: DlpScanner,
+    texts: list[str],
+    location: str,
+    own: Sequence[bytes],
+    ranges: Sequence[Span],
 ) -> RequestScan:
-    """One relay block as a scan result: a hit, or one counted warning, or nothing."""
+    """One relay block as a scan result: a hit, or one counted warning, or nothing.
+
+    ``ranges`` are where the ``own`` bytes sit in the body, absolute and non-empty.
+    """
     hit, found = _scan_relay(scanner, texts, location, own)
     if hit is not None:
         return RequestScan(hit)
     if not found:
         return RequestScan()
     warning = ScanHit("kgram", f"{min(found):016x}", location=f"{location} kgrams={len(found)}")
-    return RequestScan(None, (warning,), found)
+    return RequestScan(None, (warning,), found, tuple(ranges))
 
 
-def _scan_reminders(scanner: DlpScanner, text: str, location: str, region: bytes) -> RequestScan:
+def _span_result(
+    scanner: DlpScanner, texts: list[str], location: str, raw: bytes, span: Span | None
+) -> RequestScan:
+    """A whole relay block whose raw bytes are ``raw[span]``; no span, no raw bytes."""
+    if span is None or span[1] <= span[0]:
+        return _relay_result(scanner, texts, location, (), ())
+    return _relay_result(scanner, texts, location, (raw[span[0] : span[1]],), (span,))
+
+
+def _raw_ranges(text: str, pieces: list[Span], raw: bytes, span: Span | None) -> list[Span]:
+    """Where each decoded ``text[start:end]`` piece sits in ``raw``; none if unmappable.
+
+    ``raw[span]`` is the block (or string ``content`` member) holding ``text``. The
+    pieces are mapped through that string token's own bytes, never found by search
+    (ADR 0030).
+    """
+    token = text_token(raw, span) if span is not None else None
+    if token is None:
+        return []
+    offsets = char_offsets(raw[token[0] : token[1]], text)
+    if offsets is None:
+        return []
+    return [(token[0] + offsets[start], token[0] + offsets[end]) for start, end in pieces]
+
+
+def _scan_reminders(
+    scanner: DlpScanner, text: str, location: str, raw: bytes, span: Span | None
+) -> RequestScan:
     """A user text: strict, except the inside of well-formed system-reminder pairs (ADR 0027).
 
-    ``region`` is the raw body slice of the block holding ``text``; each reminder's raw
-    bytes are located in it alone, so raw tolerance cannot reach outside the reminders.
+    ``raw[span]`` is the raw body slice of the block holding ``text``; each reminder's
+    raw bytes are located in it alone, so raw tolerance cannot reach outside the
+    reminders.
     """
     inner = reminder_spans(text)
     if len(inner) > MAX_REMINDERS_PER_BLOCK:
@@ -163,14 +201,17 @@ def _scan_reminders(scanner: DlpScanner, text: str, location: str, region: bytes
         if hit is not None:
             return RequestScan(hit)
     # Counted with their tags, so a window straddling a tag edge (which neither the
-    # outside pieces nor the bare inner text contain whole) is still counted.
-    tagged = [text[start - len(OPEN) : end + len(CLOSE)] for start, end in inner]
-    own = [raw_body(text[start:end], region) for start, end in inner]
-    return _relay_result(scanner, tagged, location, own)
+    # outside pieces nor the bare inner text contain whole) is still counted; the raw
+    # ranges cover the tags too, so the same window is exempt there.
+    pieces = [(start - len(OPEN), end + len(CLOSE)) for start, end in inner]
+    tagged = [text[start:end] for start, end in pieces]
+    ranges = _raw_ranges(text, pieces, raw, span)
+    own = [raw[start:end] for start, end in ranges]
+    return _relay_result(scanner, tagged, location, own, ranges)
 
 
 def _scan_user_block(
-    scanner: DlpScanner, body: dict[str, Any], location: str, region: bytes
+    scanner: DlpScanner, body: dict[str, Any], location: str, raw: bytes, span: Span | None
 ) -> RequestScan:
     """A user text block: its ``text`` through reminders, every other leaf strictly."""
     text = body.get("text")
@@ -180,7 +221,7 @@ def _scan_user_block(
     hit = _scan_leaves(scanner, rest, location)
     if hit is not None:
         return RequestScan(hit)
-    return _scan_reminders(scanner, text, location, region)
+    return _scan_reminders(scanner, text, location, raw, span)
 
 
 def _scan_blocks(
@@ -194,6 +235,7 @@ def _scan_blocks(
 ) -> RequestScan:
     warnings: list[ScanHit] = []
     tolerated: set[int] = set()
+    ranges: list[Span] = []
     for position, item in enumerate(content):
         if not isinstance(item, dict):
             continue
@@ -202,13 +244,14 @@ def _scan_blocks(
         location = request_location(message, role, block)
         leaves = [text for _location, text in iter_leaves(body, "block")]
         if tolerant and (_is_relay(role, block) or (role == "user" and block == TEXT)):
-            start, end = spans.get((message, position), (0, 0))
+            span = spans.get((message, position))
             if _is_relay(role, block):
-                result = _relay_result(scanner, leaves, location, (raw[start:end],))
+                result = _span_result(scanner, leaves, location, raw, span)
             else:
-                result = _scan_user_block(scanner, body, location, raw[start:end])
+                result = _scan_user_block(scanner, body, location, raw, span)
             warnings.extend(result.warnings)
             tolerated |= result.tolerated
+            ranges.extend(result.ranges)
             if result.hit is not None:
                 return RequestScan(result.hit, tuple(warnings), frozenset(tolerated))
             continue
@@ -216,7 +259,7 @@ def _scan_blocks(
             hit = _scan_text(scanner, text, location)
             if hit is not None:
                 return RequestScan(hit, tuple(warnings), frozenset(tolerated))
-    return RequestScan(None, tuple(warnings), frozenset(tolerated))
+    return RequestScan(None, tuple(warnings), frozenset(tolerated), tuple(ranges))
 
 
 def _scan_message(
@@ -238,11 +281,11 @@ def _scan_message(
     if isinstance(content, str):
         location = request_location(index, role, TEXT)
         if tolerant and _is_relay(role, TEXT):
-            start, end = spans.get((index, STRING_CONTENT), (0, 0))
-            return _relay_result(scanner, [content], location, (body[start:end],))
+            span = spans.get((index, STRING_CONTENT))
+            return _span_result(scanner, [content], location, body, span)
         if tolerant and role == "user":
-            start, end = spans.get((index, STRING_CONTENT), (0, 0))
-            return _scan_reminders(scanner, content, location, body[start:end])
+            span = spans.get((index, STRING_CONTENT))
+            return _scan_reminders(scanner, content, location, body, span)
         return RequestScan(_scan_text(scanner, content, location))
     if isinstance(content, list):
         return _scan_blocks(scanner, index, role, content, tolerant, body, spans)
@@ -289,6 +332,7 @@ def scan_request(body: bytes, scanner: DlpScanner) -> RequestScan:
             return RequestScan(hit)
     warnings: list[ScanHit] = []
     tolerated: set[int] = set()
+    ranges: list[Span] = []
     messages = document.get("messages")
     if isinstance(messages, list):
         spans = block_spans(body) if tolerant else {}
@@ -296,6 +340,7 @@ def scan_request(body: bytes, scanner: DlpScanner) -> RequestScan:
             result = _scan_message(scanner, index, message, tolerant, body, spans)
             warnings.extend(result.warnings)
             tolerated |= result.tolerated
+            ranges.extend(result.ranges)
             if result.hit is not None:
                 return RequestScan(result.hit, tuple(warnings), frozenset(tolerated))
     for key, value in document.items():
@@ -305,7 +350,7 @@ def scan_request(body: bytes, scanner: DlpScanner) -> RequestScan:
             hit = _scan_text(scanner, text, top_location(key))
             if hit is not None:
                 return RequestScan(hit, tuple(warnings), frozenset(tolerated))
-    return RequestScan(None, tuple(warnings), frozenset(tolerated))
+    return RequestScan(None, tuple(warnings), frozenset(tolerated), tuple(ranges))
 
 
 def novel_tolerated_hit(tolerated: frozenset[int], known: frozenset[int]) -> ScanHit | None:
