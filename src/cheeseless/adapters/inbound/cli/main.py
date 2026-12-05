@@ -447,6 +447,22 @@ def build_parser() -> argparse.ArgumentParser:
     gate.add_argument("--state-dir", type=Path, default=argparse.SUPPRESS)
     gate.add_argument("--lineage", required=True, help="The dev lineage to report on.")
 
+    rev = sub.add_parser(
+        "role-events",
+        help="Host only: read-only role-event-v1 NDJSON view of one role's transcript (no writes).",
+        description="Print the stored role-event-v1 lines of a lineage's test-writer or coder "
+        "(message, tool_call, tool_result and status events; redacted and bounded when stored). "
+        "Without --follow it prints the newest --limit events and exits 0, or 3 (no output) when "
+        "no log exists yet. --follow waits for the log, replays the newest --limit events, then "
+        "streams new ones until the role exits (0) or the log cannot be read (1).",
+    )
+    rev.add_argument("--state-dir", type=Path, default=argparse.SUPPRESS)
+    rev.add_argument("--lineage", required=True, help="The dev lineage to observe.")
+    rev.add_argument("--role", required=True, choices=("test-writer", "coder"))
+    rev.add_argument("--follow", action="store_true", help="Stream new events as they arrive.")
+    rev.add_argument("--interval", type=float, default=1.0, help="Seconds between polls.")
+    rev.add_argument("--limit", type=int, default=500, help="Newest events to print first.")
+
     uds = sub.add_parser("serve-uds", help="Run the verifier UDS server for one session.")
     uds.add_argument("--socket", type=Path, default=None)
     uds.add_argument("--state-dir", type=Path, default=argparse.SUPPRESS)
