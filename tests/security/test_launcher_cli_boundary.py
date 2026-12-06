@@ -253,3 +253,20 @@ def test_canary_review_accepts_a_label_or_command_that_agrees(
 ) -> None:
     assert _review(operator, proposed, "--launcher", "reviewer", *agreeing) == 0
     assert _reviewers(toy_repo, operator) == [REVIEWER_MODEL]
+
+
+# -- the dev author's launch is what a later strength review finds --------------
+
+
+def test_dev_author_launch_is_filed_under_its_lineage(
+    operator: Path, toy_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "t")
+    _dev(operator, "--launcher", "author")
+    author = [s for s in _launches(toy_repo, operator) if s["role"] == "author"]
+    assert [(s["lineage"], s["model"]) for s in author] == [("demo", AUTHOR_MODEL)]
+
+
+def test_dev_without_a_lineage_records_none(operator: Path, toy_repo: Path) -> None:
+    assert _session(operator, "a" * 64, "--launcher", "author") == 0
+    assert all("lineage" not in s for s in _launches(toy_repo, operator))

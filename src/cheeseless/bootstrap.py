@@ -1786,7 +1786,9 @@ def host_session(
 
         # The model is part of what the host launched, so it is recorded with the session
         # rather than being re-declared later by whoever records a verdict.
-        session_id, binding = ctx.store.register_session(task_id, bound.value, agent_model)
+        session_id, binding = ctx.store.register_session(
+            task_id, bound.value, agent_model, lineage=dev_lineage or ""
+        )
         session = SessionConfig(
             task_id=task_id,
             worktree=projection_dir,

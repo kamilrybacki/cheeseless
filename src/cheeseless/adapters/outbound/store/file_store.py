@@ -200,9 +200,10 @@ class FileStore(AuthoringStoreMixin, DevStoreMixin, ReferenceStoreMixin):
     # Files are created lazily so the layout is unchanged while disputes are unused.
 
     def register_session(
-        self, task_id: str, role: str, model: str = ""
+        self, task_id: str, role: str, model: str = "", lineage: str = ""
     ) -> tuple[str, SessionBinding]:
         task_id = _task_id(task_id)
+        lineage = ids.lineage_id(lineage) if lineage else ""
         bound = parse_role(role)
         with _fs.locked(self._root / "store.lock"):
             binding = SessionBinding(task_id, bound, self.session_generation(task_id), str(model))
@@ -213,6 +214,7 @@ class FileStore(AuthoringStoreMixin, DevStoreMixin, ReferenceStoreMixin):
                 "role": bound.value,
                 "generation": binding.generation,
                 "model": binding.model,
+                **({"lineage": lineage} if lineage else {}),
             }
             _fs.write_atomic(
                 self._root / "sessions.json", codec.dumps({**sessions, session_id: entry})
@@ -258,13 +260,18 @@ class FileStore(AuthoringStoreMixin, DevStoreMixin, ReferenceStoreMixin):
             raise StoreError("session generation is invalid")
         return value
 
-    def launched_model(self, task_id: str, role: str) -> str | None:
+    def launched_model(self, task_id: str, role: str, lineage: str = "") -> str | None:
         """The model the host itself recorded for ``role`` on ``task_id`` (ADR 0015).
 
         Provenance lives in ``sessions.json``, which the host writes at launch and the agent
         cannot write, so a vendor derived from this cannot be chosen by whoever runs the
         command. ``None`` means no such session was ever launched: the caller must refuse
         rather than fall back to a label.
+
+        ``lineage`` additionally matches sessions the host recorded for that dev lineage: a dev
+        author is launched under the pre-freeze task, before any proposal id exists. Only the
+        host writes the lineage, from the validated ``--lineage`` of the launch, so a launch
+        with none recorded never matches this way.
         """
         task_id = _task_id(task_id)
         bound = parse_role(role).value
@@ -278,7 +285,10 @@ class FileStore(AuthoringStoreMixin, DevStoreMixin, ReferenceStoreMixin):
         for entry in entries:
             if not isinstance(entry, dict):
                 continue
-            if entry.get("task") != task_id or entry.get("role") != bound:
+            if entry.get("role") != bound:
+                continue
+            by_lineage = bool(lineage) and entry.get("lineage") == lineage
+            if entry.get("task") != task_id and not by_lineage:
                 continue
             model = entry.get("model", "")
             if not isinstance(model, str):

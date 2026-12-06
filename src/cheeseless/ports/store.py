@@ -83,13 +83,17 @@ class Store(Protocol):
         ...
 
     def register_session(
-        self, task_id: str, role: str, model: str = ""
+        self, task_id: str, role: str, model: str = "", lineage: str = ""
     ) -> tuple[str, SessionBinding]:
         """Record a launched session; returns its random id and the binding written.
 
         The binding carries the task's current generation, read under the same lock, and the
         ``model`` the host launched with, so anything recorded afterwards can name the vendor
         from the launch rather than from a caller's label.
+
+        ``lineage`` is the dev lineage an author session belongs to. A dev author starts
+        before any proposal exists, so its launch is filed under the pre-freeze task; the
+        lineage is what lets a later proposal find it again.
         """
         ...
 
@@ -101,7 +105,7 @@ class Store(Protocol):
         """Forget a session; ending an unknown session is a no-op."""
         ...
 
-    def launched_model(self, task_id: str, role: str) -> str | None:
+    def launched_model(self, task_id: str, role: str, lineage: str = "") -> str | None:
         """The model the host launched for ``role`` on ``task_id``, or ``None``.
 
         Provenance for anything that has to name a vendor: the CLI's ``--author-model`` is a

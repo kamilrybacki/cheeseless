@@ -219,3 +219,62 @@ def test_the_author_launch_record_outlives_the_session(tmp_path: Path) -> None:
         store.end_session(session_id)
     assert store.launched_model("a" * 64, "author") == "claude-sonnet-5-5"
     assert store.launched_model("a" * 64, "reviewer") == "gpt-6.2-sol"
+
+
+# -- the dev author is launched before any proposal exists --------------------
+#
+# `cheeseless dev` starts (and, with `--resume`, restarts) the author with no active task, so
+# the host files that launch under the pre-freeze placeholder task. The proposal is created
+# later, under its own id. The launch record has to follow the *lineage* the author worked on,
+# or the review that ADR 0015 demands can never find the author it must be independent of.
+
+PRE_FREEZE = "0" * 64
+
+
+def _store_with_dev_author(
+    tmp_path: Path, *, author_lineage: str, model: str = "claude-sonnet-5-5"
+):  # type: ignore[no-untyped-def]
+    store, proposal = _store_with_proposal(tmp_path, reviewer_model="gpt-6.2-sol")
+    # Rewind the by-proposal author record: the real host never wrote one.
+    (store._root / "launched-sessions.json").unlink()
+    (store._root / "sessions.json").unlink()
+    store.register_session(PRE_FREEZE, "author", model, lineage=author_lineage)
+    store.register_session(proposal.proposal_id, "reviewer", "gpt-6.2-sol")
+    return store, proposal
+
+
+def test_the_author_launched_for_the_proposals_lineage_is_found(tmp_path: Path) -> None:
+    store, proposal = _store_with_dev_author(tmp_path, author_lineage="b" * 64)
+    from cheeseless.app.authoring import run_strength_review
+
+    review = run_strength_review(
+        store, proposal.proposal_id, launch=lambda brief: (True, "gpt-6.2-sol")
+    )
+    assert review.author_vendor == "anthropic"
+    assert review.reviewer_vendor == "openai"
+    assert review.observed
+
+
+def test_a_resumed_author_is_the_one_that_counts(tmp_path: Path) -> None:
+    """`dev --resume` registers a second author session; the latest launch is the author."""
+    store, proposal = _store_with_dev_author(tmp_path, author_lineage="b" * 64)
+    store.register_session(PRE_FREEZE, "author", "gpt-6.2-sol", lineage="b" * 64)
+    assert store.launched_model(proposal.proposal_id, "author", lineage="b" * 64) == "gpt-6.2-sol"
+
+
+def test_an_author_of_another_lineage_is_not_this_proposals_author(tmp_path: Path) -> None:
+    store, proposal = _store_with_dev_author(tmp_path, author_lineage="f" * 64)
+    from cheeseless.app.authoring import run_strength_review
+
+    with pytest.raises(AuthorError) as caught:
+        run_strength_review(store, proposal.proposal_id, launch=lambda brief: (True, "gpt-6.2-sol"))
+    assert caught.value.kind == "author_unknown_launch"
+
+
+def test_a_launch_without_a_lineage_never_matches_by_lineage(tmp_path: Path) -> None:
+    """A bare placeholder-task session says nothing about which lineage it worked on."""
+    store, proposal = _store_with_proposal(tmp_path)
+    (store._root / "launched-sessions.json").unlink()
+    (store._root / "sessions.json").unlink()
+    store.register_session(PRE_FREEZE, "author", "claude-sonnet-5-5")
+    assert store.launched_model(proposal.proposal_id, "author", lineage="b" * 64) is None

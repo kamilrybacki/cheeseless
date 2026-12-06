@@ -1088,7 +1088,9 @@ def run_strength_review(
         raise AuthorError("unknown_proposal", "no such proposal")
     # Provenance first: a launch that cannot be attributed to a model the *host* started
     # records nothing, so it is not worth running the reviewer for it either.
-    recorded_author = store.launched_model(proposal_id, SessionRole.AUTHOR.value)
+    recorded_author = store.launched_model(
+        proposal_id, SessionRole.AUTHOR.value, lineage=proposal.lineage_id
+    )
     if recorded_author is None:
         raise AuthorError(
             "author_unknown_launch",
