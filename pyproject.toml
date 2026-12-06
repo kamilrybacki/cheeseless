@@ -214,6 +214,32 @@ forbidden_modules = [
     "cheeseless.bootstrap_dev",
 ]
 
+[[tool.importlinter.contracts]]
+name = "Agent-facing adapters never reach the operator pane"
+type = "forbidden"
+source_modules = [
+    "cheeseless.adapters.inbound.mcp",
+    "cheeseless.adapters.inbound.uds",
+]
+forbidden_modules = [
+    "cheeseless.adapters.inbound.cli.operator_pane",
+]
+
+[[tool.importlinter.contracts]]
+name = "The operator pane starts no process"
+type = "forbidden"
+source_modules = [
+    "cheeseless.adapters.inbound.cli.operator_pane",
+]
+forbidden_modules = [
+    "cheeseless.bootstrap",
+    "cheeseless.bootstrap_dev",
+    "cheeseless.adapters.outbound",
+    "subprocess",
+    "pty",
+    "socket",
+]
+
 [[tool.mypy.overrides]]
 module = ["grpc_tools", "grpc_tools.*"]
 ignore_missing_imports = true

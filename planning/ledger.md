@@ -1805,3 +1805,20 @@ Deviations from the ADR text, all fail-closed:
 - The reference prompt is mode-specific: a TUI reference calls `reference_done`, a headless one
   (no such tool) exits when finished.
 - `reference_ready` now prefers a `done` attempt, so a cancelled attempt cannot shadow a later one.
+
+## ADR 0033: operator pane (review openai-codex-cli, cross-vendor; author Claude Sonnet 5.5)
+- 1 HIGH (agent on its own pty passes): accepted as ADR 0017's known residual; now stated in
+  the Consequences. The pty positive-control test is the proof of that residual, not a gap.
+- 2 MEDIUM (cwd, HEAD and `--state-dir` steer the target; implicit baseline): partly rejected.
+  The subject is derived from store and head; a baseline mismatch fails closed. The host owns
+  repo and store choice: written into the Decision and Consequences. No new argv, because the
+  parser guard forbids subject options.
+- 3 MEDIUM (claim "starts nothing" too broad): addressed, narrowed to no pane, agent launch or
+  terminal handoff; the import-linter no-process contract was kept on the module only.
+- 4 MEDIUM (only `allow-auto` ran on a real pty): partly addressed. Added split-terminal pty,
+  foreground-job and non-controlling-terminal tests and a real `approve` pty run without a
+  proposal (no code asked, nothing decided). A real approve success stays in the in-process
+  test, because a signed proposal needs the full authoring fixture.
+- 5 LOW (per-command actor): addressed in the Decision.
+- 6 LOW (ownership ordering of `allow-auto` in ADR 0017): rejected here, outside this ADR;
+  unchanged behaviour of ADR 0017.
