@@ -35,3 +35,4 @@ Only critical, long-lived decisions live here. Everything else goes to
 | [0030](0030-relay-tolerance-bound-to-relay-bytes.md) | Bind raw-pass tolerance to the relay bytes it was counted in | accepted |
 | [0031](0031-chat-rendered-role-event-views.md) | Render the test writer and coder as view-only chat sub-threads from a role-event stream | proposed |
 | [0032](0032-resume-restores-author-draft-by-generation.md) | An explicit `dev --resume` restores the author draft, bound to a session generation | accepted (supersedes the resume clause of ADR 0013) |
+| [0033](0033-operator-pane-runs-the-presence-challenge.md) | A host application may own an operator pane that runs the ADR 0017 challenge | proposed |

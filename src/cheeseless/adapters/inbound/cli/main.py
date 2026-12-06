@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from cheeseless import __version__
+from cheeseless.adapters.inbound.cli import operator_pane
 from cheeseless.adapters.inbound.mapping import agent_view_to_dict, result_to_dict
 from cheeseless.adapters.inbound.timeouts import MCP_GATE_TIMEOUT
 from cheeseless.app.authoring import (
@@ -199,6 +200,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Withdraw the opt-in; unattended freeze stops working immediately.",
     )
     freeze.add_argument("--json", action="store_true")
+
+    pane = sub.add_parser(
+        "operator-pane",
+        help="Operator terminal only: one attended decision, then exit (ADR 0033).",
+    )
+    psub = pane.add_subparsers(dest="pane_command", required=True)
+    psub.add_parser("approve", help="Approve the freeze that the current head would produce.")
+    psub.add_parser("allow-auto", help="Opt this project in to unattended freeze.")
 
     ref = sub.add_parser("reference", help="Host only: reference-session bookkeeping.")
     rsub = ref.add_subparsers(dest="reference_command")
@@ -1147,6 +1156,44 @@ def _cmd_dispute(args: argparse.Namespace, ctx: Context) -> int:
     return 2
 
 
+def _cmd_operator_pane(args: argparse.Namespace, ctx: Context) -> int:
+    """One attended decision for a person at a terminal, then exit (ADR 0033).
+
+    The argv names no proposal and no actor. The subject is the proposal the host's store and
+    head would freeze, the actor is typed here, and the code challenge is ADR 0017's, asked on
+    the controlling terminal. The pane starts nothing: a successful exit is the host
+    application's cue to continue, and it re-reads the store before it acts.
+    """
+    try:
+        operator_pane.require_operator_terminal()
+    except operator_pane.OperatorPaneRefused as exc:
+        print(f"operator-pane refused: {exc}", file=sys.stderr)
+        return 2
+    print(operator_pane.BANNER)
+    if args.pane_command == "allow-auto":
+        return _cmd_auto_freeze_optin(argparse.Namespace(json=False, no_allow_auto=False), ctx)
+    try:
+        proposal_id = proposal_id_for(ctx.repo, ctx.repo.head_commit(), None, limits=ctx.limits)
+        actor = operator_pane.ask_actor()
+    except FreezeError as exc:
+        print(f"freeze failed: {'; '.join(exc.problems)}", file=sys.stderr)
+        return 1
+    except operator_pane.OperatorPaneRefused as exc:
+        print(f"operator-pane refused: {exc}", file=sys.stderr)
+        return 2
+    return _cmd_approve(
+        argparse.Namespace(
+            approve=proposal_id,
+            actor=actor,
+            auto=False,
+            no_reference=False,
+            reason="",
+            json=False,
+        ),
+        ctx,
+    )
+
+
 _NEXT_STEP = {
     "upheld": "Re-freeze the lineage with `cheeseless freeze` to publish a corrected contract.",
     "rejected": "A fresh implementer session may start for this task.",
@@ -1158,6 +1205,8 @@ def dispatch(args: argparse.Namespace, ctx: Context) -> int:
         return _cmd_strength_review(args, ctx)
     if args.command == "freeze":
         return _cmd_freeze(args, ctx)
+    if args.command == "operator-pane":
+        return _cmd_operator_pane(args, ctx)
     if args.command == "reference":
         return _cmd_reference(args, ctx)
     if args.command == "author":
