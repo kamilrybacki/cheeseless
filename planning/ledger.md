@@ -1805,3 +1805,14 @@ Deviations from the ADR text, all fail-closed:
 - The reference prompt is mode-specific: a TUI reference calls `reference_done`, a headless one
   (no such tool) exits when finished.
 - `reference_ready` now prefers a `done` attempt, so a cancelled attempt cannot shadow a later one.
+
+## Author launch provenance by lineage (not an ADR)
+
+- Bug: `strength-review --run` failed `author_unknown_launch` for a dev author. Launch records are
+  keyed by task, the dev author runs under the pre-freeze placeholder task, and the review asked
+  for the proposal id.
+- Decision: the host also stores the dev lineage with each launch record, and the review matches
+  the author by proposal id or by the proposal's lineage. The lineage is host-written from the
+  validated `--lineage`; no model or no lineage still never counts, so no provenance is invented.
+- Rejected: copying the placeholder record onto the proposal id at propose time. It would make
+  the host write a record for a launch that never ran under that task.
