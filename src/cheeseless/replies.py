@@ -110,7 +110,7 @@ class Story:
         return "the test writer wrote or changed tests"
 
     def _mail(self, e: Event) -> str:
-        sender, to, text = e["from"], e["to"], f'"{_short(e["text"], 300)}"'
+        sender, to, text = e["from"], e["to"], _said(e["text"], 300)
         if sender == OPERATOR:
             return f"you told the {NAMES[to]}: {text}"
         if to == OPERATOR:
@@ -136,7 +136,7 @@ class Story:
             # The end of a test writer's output may be about its tests: show just the error.
             limit = 120 if e["role"] == WRITER and not self.hidden else 300
             after = f" after {took}" if e["seconds"] else ""  # nobody may be left who knows
-            text = f"{name}: failed{after}: {_short(e.get('reason', ''), limit)}"
+            text = f"{name}: failed{after}: {_said(e.get('reason', ''), limit)}"
         if e.get("refused"):
             text += f"; it asked for hosts it may not reach: {', '.join(e['refused'])}"
         return text
@@ -183,8 +183,9 @@ class Story:
         text += f"; failing only held-back tests: {', '.join(e['held'])}" if e["held"] else ""
         return f"{text}{_late(e)}" if e["failed"] else f"{text}, but a public test fails"
 
-    def _review(self, _e: Event) -> str:
-        return "the test writer is asked to look at the tests that the coder fails"
+    def _review(self, e: Event) -> str:
+        who = NAMES[e.get("role", CODER)]
+        return f"the test writer is asked to look at the tests that the {who} fails"
 
     def _crash(self, e: Event) -> str:
         return f"cheeseless had stopped in the middle of its work: {_short(e['text'], 500)}"
@@ -232,6 +233,11 @@ def _short(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
+def _said(text: str, limit: int) -> str:
+    """An agent's own words on one line, in quotes that they cannot close."""
+    return '"' + _short(text, limit).replace('"', "'") + '"'
+
+
 def indent(text: str) -> str:
     return "\n".join(f"    {line}" for line in clean(text).strip().splitlines())
 
@@ -272,7 +278,7 @@ _WHY = {  # by the kind of the first letter in the role's inbox
     "problems": "to correct its tests",
     "giveaway": "to look again at what it added to the contract",
     "crosscheck": "to settle the tests that the reference fails",
-    "review": "to look at the tests that the coder fails",
+    "review": "to look at the tests that a program fails",
     "not delivered": "to reword its answer",
     "question": "to answer a question",
     "build": "to make its program build",
@@ -387,7 +393,7 @@ class View:
         if not turns.alive(self.turn_dir):
             return (f"{name}, not started yet" if self.by_hand else "", "")
         seen = turns.activity(self.turn_dir) if role != WRITER else ""
-        return f"{name}, {self.state.place.get(role, '')}", _short(seen, 120)
+        return f"{name}, {self.state.place.get(role, '')}", _said(seen, 120) if seen else ""
 
     def _doing(self) -> str:
         what, seen = self.activity()
@@ -528,7 +534,8 @@ class View:
     def _agent(self) -> _Need:
         role, number = self.step.role, sum(self.state.turns.values())
         look = f" `cheeseless log --turn {number}` shows the last attempt."
-        why = self.step.reason
+        why = self.state.last_failure.get(role) or "no reason was reported"
+        times, most = self.config.limits.retries, 120 if role == WRITER else 600
         cause = "often an expired login, a used-up quota or a wrong model name"
         if turns.VANISHED in why:
             cause = "a restart, a lack of memory, or whatever ends programs in the engine you use"
@@ -539,7 +546,7 @@ class View:
             )
         return _Need(
             "agent",
-            _sentence(_short(why, 160 if role == WRITER else 600)),
+            f"The {NAMES[role]} failed {times} times: {_said(why, most)}.",
             f"remove the cause ({cause}), "
             "then run `cheeseless step` to try again. To give the role to another agent, first run "
             f"`cheeseless assign {role} AGENT` with one of: {', '.join(self.config.agents)}."
@@ -570,6 +577,12 @@ class View:
                 f"`build` and `run` in {FOLDER}/{CRITERIA_FILE}. If the program is wrong, say so "
                 f"with {say}, which tries it again."
             )
+            if fault == "start":
+                what = (
+                    f"find out whether the program is wrong or used in another way than the spec "
+                    f"says. Then {clearer}, correct `run` in {FOLDER}/{CRITERIA_FILE}, or tell the "
+                    f"one that is wrong: {writer} or {say}, which tries it again."
+                )
             if fault == "files":
                 what = f"tell the {NAMES[self.step.role]} what it has to undo, with {say}."
         elif self.step.role == CODER:
@@ -647,6 +660,6 @@ def reply(data: Mapping[str, Any]) -> Reply:
     if data["needs"]:
         parts.append(data["needs"]["text"])
     if "transcript" in data:
-        parts.append(f"What it did:\n{indent(data['transcript'])}")
-        parts.append(f"What it said at the end:\n{indent(data['said'] or 'nothing')}")
+        parts.append(f"What it did:\n{_quoted(data['transcript'], 10**6)}")
+        parts.append(f"What it said at the end:\n{_quoted(data['said'] or 'nothing', 10**6)}")
     return Reply(data, "\n\n".join([*parts, f"Next: {data['next']}"]))

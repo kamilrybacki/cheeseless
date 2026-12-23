@@ -726,8 +726,10 @@ def test_the_copies_that_a_machine_needs_take_nothing_from_the_tests(
     tests = "def test_x(candidate):\n" + "    assert candidate.run().stdout\n" * 4
     try:
         report = bench.run(tests, timeout=3)
+        endless = bench.run("def test_x(candidate):\n    while True: candidate.run()", timeout=1)
     finally:
         has_overlay.cache_clear()
+    assert endless.timed_out and endless.seconds < 6
     assert report.seconds > 4 and not report.timed_out
     assert by_name(report)["test_x"].passed
 

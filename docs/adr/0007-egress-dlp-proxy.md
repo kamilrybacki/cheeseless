@@ -29,7 +29,7 @@ Host-side MITM proxy (mitmproxy addon): only content inspection closes these pat
   keys and bodies with duplicate keys stay strict (code written to a spec shares short windows).
 - A hit stops forwarding and tears the sandbox down (`BLOCKED`, holdout rotates). The alert
   carries host, rule, id, direction and a structural location, never content. A response
-  `kgram` hit only warns. Details: [egress-audit.md](../egress-audit.md#egress-dlp-rules-adr-0007).
+  `kgram` hit only warns. Details: `docs/egress-audit.md` of version 0.0.
 
 ## Consequences
 - ✅ Known copies of hidden content are blocked on every allowed host and model-side tool.

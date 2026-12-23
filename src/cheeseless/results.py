@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 
 from cheeseless.contract import Contract
@@ -175,17 +174,6 @@ def judge(contract: Contract, report: Report, seed: str) -> Verdict:
 def flaky(first: Report, second: Report) -> list[str]:
     before = {t.id: t.outcome for t in first.tests}
     return [t.id for t in second.tests if before.get(t.id) != t.outcome]
-
-
-def majority(runs: Sequence[Report]) -> Report:
-    """One report of several runs of the same tests: a test did what it did in most of them."""
-    passes = Counter(t.id for run in runs for t in run.tests if t.passed)
-    tests: dict[str, TestResult] = {}
-    for test in (t for run in runs for t in run.tests):
-        if test.passed == (2 * passes[test.id] > len(runs)):
-            tests[test.id] = test
-    late = 2 * sum(run.timed_out for run in runs) > len(runs)
-    return Report(tuple(tests.values()), (), late, sum(run.seconds for run in runs))
 
 
 def always(report: Report) -> Call | None:

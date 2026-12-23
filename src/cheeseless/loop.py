@@ -34,7 +34,6 @@ from cheeseless.results import (
     flaky,
     hints,
     judge,
-    majority,
     malformed,
     too_weak,
 )
@@ -432,8 +431,15 @@ class Loop:
         with self._bench(self._projection()) as (tests, code):
             built = self._build(contract, code)
             log = built.log[-_LOG_LIMIT:]
-            if not built.ok and any(c.regression for c in contract.criteria):
-                raise SandboxError(f"the project as it is now does not build in a box: {log}")
+            if not built.ok and (old := [c.id for c in contract.criteria if c.regression]):
+                why = (
+                    "the project as it is now does not build in a box, so nothing shows that it "
+                    f"does {', '.join(old)} already, as `regression: true` says. Make it build, or "
+                    "take the mark off"
+                )
+                if state.agreed == state.spec:
+                    raise SandboxError(f"{why}: {log}")
+                return [f"{why}. If the mark is not yours, ask the operator: {log}"], {}
             # Otherwise that fails every test, as it should. The build may need what is not written.
             start = self._try(contract, tests, code)
             found = malformed(contract, start)
@@ -475,6 +481,8 @@ class Loop:
                     first, second = self._twice(contract, tests, code)
                     fault = self._dead(contract, second, code)
         if fault:
+            if fault.reason == "start":  # for the test writer, if the reference sees no fault
+                self._keep_for_review(prompts.disagreement(second.failing(), []))
             event: Event = {**fact, "failed": [], "reason": fault.reason, "log": fault.log}
             self._record("crosscheck", [event, _mail(HOST, REFERENCE, fault.reason, fault.text)])
             return
@@ -513,9 +521,10 @@ class Loop:
         return _Ruling(prompts.build_failed(built.log), reason="build", log=built.log[-_LOG_LIMIT:])
 
     def _dead(self, contract: Contract, report: Report, code: Path) -> _Ruling | None:
-        """A program that ends the same way whatever it is given: that is no verdict on the spec.
+        """A program that ended every test like a start without any input: most likely it does not
+        work at all, so its author looks at it before the test writer has to.
 
-        What its author is told comes from one more start, without anything that a test uses.
+        What the author is told comes from one more start, without anything that a test uses.
         """
         ends = always(report)
         if ends is None:
@@ -525,7 +534,8 @@ class Loop:
         if (bare.code, bare.out, bare.err) != (ends.code, ends.out, ends.err):
             return None
         log = "\n".join([bare.out, bare.err, f"[exit code {bare.code}]"]).strip()
-        return _Ruling(prompts.dead(contract, bare), reason="start", log=log[-_LOG_LIMIT:])
+        text = prompts.dead(contract, bare)
+        return _Ruling(text, failing=report.failing(), reason="start", log=log[-_LOG_LIMIT:])
 
     def _lock(self, _step: Step) -> None:
         self.approve("cheeseless (approved in advance)")
@@ -538,7 +548,8 @@ class Loop:
 
     def _judge(self, _step: Step) -> None:
         state, code = self.state, self.state.tree[CODER]
-        ruling = self._rule(self.task.contract(state.acceptance), code)
+        contract = self.task.contract(state.acceptance)
+        ruling = self._rule(contract, code)
         found = ruling.found
         fact = {
             "type": "judged",
@@ -557,11 +568,12 @@ class Loop:
         limit = self.config.limits.review_after
         rounds = {c: state.streak.get(c, 0) + 1 for c in found.failed}
         stuck = [c for c, count in rounds.items() if count >= limit]
-        about = [t for t in ruling.failing if t.criterion in (stuck or found.failed)]
+        blamed = stuck or found.failed or contract.ids
+        about = [t for t in ruling.failing if t.criterion in blamed]
         review = prompts.review(about, max(rounds.values(), default=1))
-        self._review_file().write_text(review, "utf-8", "replace")
+        self._keep_for_review(review)
         if stuck:
-            events += self._ask_for_review(review, code)
+            events += self._ask_for_review(CODER, review)
         self._record("judge", events)
 
     def _rule(self, contract: Contract, code: str) -> _Ruling:
@@ -578,9 +590,9 @@ class Loop:
         return _Ruling(text, found, report.failing(), late=self._late(report))
 
     def _settled(self, contract: Contract, tests: Path, project: Path) -> Report:
-        """What the tests say. A failure counts when it happens twice, in case it was a bad moment
-        of this machine; when two runs differ, a third one decides. Only a run that uses up all the
-        time is enough by itself."""
+        """What the tests say. A failed run is repeated, in case it was a bad moment of this
+        machine: if the next two pass, it was. Otherwise the program fails, as it does when a run
+        uses up all the time. Something passes only if whole runs were green."""
         runs: list[Report] = []
         while len(runs) < 3:
             runs.append(self._try(contract, tests, project))
@@ -589,7 +601,7 @@ class Loop:
             settled = runs[-1].timed_out or (len(runs) == 2 and not flaky(*runs))
             if settled or not runs[0].failing():
                 break
-        return majority(runs)
+        return runs[-1] if len(runs) < 3 or runs[-1].failing() else runs[1]
 
     def _refusal(self, code: str) -> str:
         """Why this code cannot be judged at all, or ""."""
@@ -610,17 +622,19 @@ class Loop:
         """The last failure in full, in case the test writer has to look at it later."""
         return self.task.root / "review.md"
 
-    def _ask_for_review(self, text: str, code: str) -> list[Event]:
-        acceptance = self.state.acceptance
-        return [
-            {"type": "review", "acceptance": acceptance, "tree": code},
-            _mail(HOST, WRITER, "review", text, about=CODER),
-        ]
+    def _keep_for_review(self, text: str) -> None:
+        self._review_file().write_text(text, "utf-8", "replace")
 
-    def _review(self, _step: Step) -> None:
-        """The coder changed nothing after a failed verdict: have its complaint looked at."""
+    def _ask_for_review(self, role: str, text: str) -> list[Event]:
+        """Have the test writer look at the tests that the program of ``role`` fails."""
+        fact = {"type": "review", "role": role, "acceptance": self.state.acceptance}
+        about = _mail(HOST, WRITER, "review", text, about=role)
+        return [{**fact, "tree": self.state.tree[role]}, about]
+
+    def _review(self, step: Step) -> None:
+        """A coder changed nothing after its program failed: it may well be right."""
         text = self._review_file().read_text("utf-8")
-        self._record("review", self._ask_for_review(text, self.state.tree[CODER]))
+        self._record("review", self._ask_for_review(step.role, text))
 
     def _publish(self, _step: Step) -> None:
         state, trees, name = self.state, self.task.trees, self.task.name

@@ -19,7 +19,6 @@ from cheeseless.results import (
     always,
     held_back,
     judge,
-    majority,
 )
 
 OLD = Criterion("old", "Prints help.", regression=True)
@@ -164,23 +163,7 @@ def test_flaky_tests_are_those_with_two_different_outcomes() -> None:
     assert list(results.hints(first)) == [(made("d").id, "tabs")]
 
 
-# -- several runs ----------------------------------------------------------------------------
-
-
-def outcomes(report: Report) -> dict[str, str]:
-    return {test.id.split("::")[-1]: test.outcome for test in report.tests}
-
-
-def test_most_runs_decide() -> None:
-    good, bad = made("a", "passed"), made("a", "failed")
-    other = made("b", "failed")
-    assert majority([Report((good, other))]) == Report((good, other))
-    found = majority([Report((bad, other)), Report((good, other)), Report((good, other))])
-    assert outcomes(found) == {"test_a": "passed", "test_b": "failed"}
-    found = majority([Report((bad,), timed_out=True), Report((good,)), Report((bad,))])
-    assert outcomes(found) == {"test_a": "failed"} and not found.timed_out
-    late = Report((made("a", "not run"),), timed_out=True, seconds=2)
-    assert majority([late, late]).timed_out and majority([late, late]).seconds == 4
+# -- a program that does not work at all -------------------------------------------------------
 
 
 def ended(code: int = 1, out: str = "", err: str = "no such file", **more: Any) -> Call:

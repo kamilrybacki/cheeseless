@@ -241,6 +241,7 @@ class _Suite:
     ) -> None:
         self._box, self._start = box, start
         self._deadline, self._call_timeout = deadline, call_timeout
+        self._latest = 2 * deadline - time.monotonic()
         self._status: int | None = None  # how pytest ended, once it has
         self.started = False  # as long as it is false, the box is at fault and not the tests
         self.timed_out = False
@@ -336,7 +337,8 @@ class _Suite:
             limit = self._call_timeout
         left = min(limit, self._left())
         done = run(self._box, [*self._start, *args], stdin=stdin, timeout=left)
-        self._deadline += done.copying  # the tests cannot help it
+        # The tests cannot help it. But there is an end to it.
+        self._deadline = min(self._deadline + done.copying, self._latest)
         given, printed = tuple(map(_text, args)), (_text(done.out), _text(done.err))
         self.calls[test].append(Call(given, _text(stdin), done.code, *printed, done.timed_out))
         out, err = (base64.b64encode(data).decode() for data in (done.out, done.err))

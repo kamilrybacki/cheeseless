@@ -258,6 +258,11 @@ class Operator:
                 notes = ["nothing was running"]
         except _Busy:
             self._end_worker(task)
+            if _busy(task):
+                raise OperatorError(
+                    f"The work on {task.name} could not be stopped. `fuser {task.lock}` names the "
+                    "process: show that to the user."
+                ) from None
             notes = ["the work was stopped"]
         view = self._view(task)
         if view.state.running:
@@ -412,7 +417,7 @@ class Operator:
         loop.absorb()
         step = next_step(loop.state, self.config.limits)
         if step.needs in ("agent", "machine", "stalled"):
-            task.journal.append("retry", [{"type": "retry"}])
+            task.journal.append("retry", [{"type": "retry", "recheck": step.needs == "stalled"}])
         elif step.needs == "limit" and more:
             task.journal.append("granted", [{"type": "granted"}])
         else:
@@ -425,18 +430,14 @@ class Operator:
         worker = [sys.executable, "-P", "-m", "cheeseless", "advance"]
         worker += ["--task", task.name, "--lock", fd, *flags]
         with (task.root / _LOG).open("wb") as log:
-            helper = subprocess.run(
+            subprocess.run(
                 [sys.executable, "-I", "-c", _DETACH, fd, *worker],
                 cwd=self.project.repo,
                 stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
+                stdout=log,
                 stderr=log,
                 pass_fds=(lock.fileno(),),
             )
-        lock.seek(0)
-        lock.truncate()
-        lock.write(helper.stdout.decode().strip())
-        lock.flush()
 
     def _crash(self, task: Task) -> str:
         """How the last worker died, if it did: one that ends well removes its log."""
@@ -481,7 +482,7 @@ class Operator:
 _DETACH = (
     "import subprocess, sys;"
     "fd, *argv = sys.argv[1:];"
-    "print(subprocess.Popen(argv, stdout=2, start_new_session=True, pass_fds=[int(fd)]).pid)"
+    "subprocess.Popen(argv, start_new_session=True, pass_fds=[int(fd)])"
 )
 
 
@@ -519,6 +520,7 @@ def _hold(task: Task) -> Iterator[TextIO]:
 def advance(start: Path, name: str, lock: int, *, everything: bool, approved: bool) -> None:
     """What the worker does, with the lock that ``step`` handed to it."""
     os.set_inheritable(lock, False)
+    os.pwrite(lock, str(os.getpid()).encode(), 0)  # so that ``stop`` can find it
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))  # cleans up boxes and temporary files
     operator = Operator(start)
     task = operator.project.task(name)

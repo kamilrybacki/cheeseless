@@ -56,7 +56,7 @@ next, in plain words, and never only a code.
 uv sync
 uv run ruff check . && uv run ruff format --check .
 uv run mypy && uv run lint-imports
-uv run pytest --cov          # needs bubblewrap; no network, no model, no credentials
+uv run pytest --cov          # needs bubblewrap and tmux; no network, no model, no credentials
 ```
 
 - Write the failing test first. Prefer a real git repository, a real box and a scripted agent

@@ -20,7 +20,8 @@ from typing import Any
 from cheeseless.state import AGENTS, CODER, REFERENCE, WRITER, Limits
 
 PROTECTED = ("acceptance/", ".github/", ".cheeseless/", "cheeseless.toml")
-# What agents may use up is the operator's money: a repository can lower it, not raise it.
+# What agents may use up is the operator's money: a repository can lower it, not raise it. In the
+# same way it can do without a reference, but not ask for one.
 _COSTLY = {"writer_turns", "reference_turns", "coder_turns", "retries", "turn_minutes"}
 _REPO_KEYS = {"limits": "table", "protected": "tuple[str, ...]", "reference": "bool"}
 _OWN_KEYS = {
@@ -234,7 +235,7 @@ def load(repo: Path, *, user: Path | None = None) -> Config:
     source, shared = user or user_file(), repo / "cheeseless.toml"
     mine, project = _read(source, _USER_KEYS), _read(shared, _REPO_KEYS)
     agents = _agents(mine.get("agents", {}), str(source))
-    reference = project.get("reference", mine.get("reference", True))
+    reference = mine.get("reference", True) and project.get("reference", True)
     roles = _roles(mine.get("roles", {}), agents, f"{source} [roles]")
     limits = Limits(**_checked(mine.get("limits", {}), _kinds(Limits), f"{source} [limits]"))
     theirs = _checked(project.get("limits", {}), _kinds(Limits), f"{shared} [limits]")
@@ -243,7 +244,7 @@ def load(repo: Path, *, user: Path | None = None) -> Config:
     sandbox = _checked(mine.get("sandbox", {}), _kinds(SandboxConfig), f"{source} [sandbox]")
     protected = (*PROTECTED, *mine.get("protected", ()), *project.get("protected", ()))
     return Config(
-        roles={r: agents[name] for r, name in roles.items() if reference or r != REFERENCE},
+        roles={role: agents[name] for role, name in roles.items()},
         agents=agents,
         engine=_engine(mine.get("engine", "process")),
         sandbox=SandboxConfig(**sandbox),

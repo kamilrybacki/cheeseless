@@ -27,7 +27,8 @@ jobs:
       - run: uvx --from git+https://github.com/kamilrybacki/cheeseless cheeseless ci
 ```
 
-Pin the last line to a commit you trust (`...cheeseless@<commit>`). It needs no secrets, so it is safe
+A commit without `acceptance/contract` fails, so add this once the first branch is merged, or together
+with it. Pin the last line to a commit you trust (`...cheeseless@<commit>`). It needs no secrets, so it is safe
 on pull requests from forks.
 
 Boxes see `/usr` and nothing else of the machine. A project whose tools live elsewhere, or whose

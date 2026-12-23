@@ -341,7 +341,7 @@ def test_what_a_coder_does_can_be_watched(world: World) -> None:
     operator = Operator(world.repo)
     operator.step(wait=0)
     working(world, 2, REFERENCE)
-    assert operator.wait(0).data["doing"].endswith(": thinking")
+    assert operator.wait(0).data["doing"].endswith(': "thinking"')
     lines = []
     for line in operator.follow():
         lines.append(line)
@@ -393,12 +393,50 @@ def test_stop_ends_the_work_and_step_goes_on(world: World) -> None:
     assert "the operator stopped it" in world.prompts(WRITER)[1]
 
 
+def test_stop_finds_a_worker_whose_starter_died(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ctrl-C, or a shell tool that gives up, just after the worker was started."""
+    world.play(WRITER, HOLD)
+    works = subprocess.run
+
+    def interrupted(*args: Any, **kwargs: Any) -> Any:
+        done = works(*args, **kwargs)
+        if kwargs.get("pass_fds"):
+            raise KeyboardInterrupt
+        return done
+
+    with monkeypatch.context() as patch:
+        patch.setattr("cheeseless.operator.subprocess.run", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            Operator(world.repo).step(wait=0)
+    working(world, 1, WRITER)
+    stopped = Operator(world.repo).stop()
+    assert "the work was stopped" in stopped.text and stopped.data["state"] == "ready"
+
+
+def test_a_worker_that_does_not_stop_is_not_called_stopped(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("cheeseless.operator._STOP_SECONDS", 0.2)
+    with exclusive(world.task.lock), pytest.raises(OperatorError, match="could not be stopped"):
+        Operator(world.repo).stop()
+
+
+def test_a_task_keeps_its_reference_when_the_setting_changes(world: World) -> None:
+    world.happy()
+    operator = Operator(world.repo)
+    operator.step(wait=60)
+    settle(world, reference=False)
+    assert "passes all tests, twice" in Operator(world.repo).step(wait=60).text
+
+
 def test_stop_ends_only_workers(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     """Another command may hold the task for a moment, in an MCP server that has to live on."""
     killed: list[int] = []
     monkeypatch.setattr("cheeseless.operator.os.kill", lambda pid, _signal: killed.append(pid))
     monkeypatch.setattr("cheeseless.operator._STOP_SECONDS", 0.3)
-    with exclusive(world.task.lock):
+    with exclusive(world.task.lock), pytest.raises(OperatorError):
         Operator(world.repo).stop()
     assert killed == []
 
@@ -492,7 +530,7 @@ def test_an_agent_that_fails_again_and_again(world: World) -> None:
     operator = Operator(world.repo)
     failed = operator.status()
     assert failed.data["needs"]["kind"] == "agent"
-    assert "failed 3 times: the quota is used up" in failed.data["needs"]["text"]
+    assert 'failed 3 times: "the quota is used up"' in failed.data["needs"]["text"]
     assert "cheeseless assign test-writer AGENT" in failed.data["next"]
     assert "scripted-coder" in failed.data["next"]
     again = operator.step(wait=0)
@@ -757,8 +795,8 @@ def test_events_in_words() -> None:
         "test writer, turn 1 (#1): finished in 83 min, $1.50",
         "the host found 1 problem(s) in the tests; the test writer gets the list",
         "the host checked the tests: 5 tests for 2 criteria, no problems",
-        "reference, turn 1 (#2): failed after 12 s: API error 429; it asked for hosts it may not "
-        "reach: pypi.org",
+        'reference, turn 1 (#2): failed after 12 s: "API error 429"; it asked for hosts it may '
+        "not reach: pypi.org",
         "the reference's program does not build; the reference is told",
         "the reference's program fails 2 test(s) of a (they did not finish in 20 minutes, "
         "`suite_minutes`); the test writer compares them with the spec",

@@ -30,6 +30,7 @@ from cheeseless.sandbox import (
     interpreter,
     run,
 )
+from cheeseless.state import REFERENCE
 from cheeseless.suite import tools
 from cheeseless.trees import GitError
 
@@ -89,7 +90,8 @@ def examine(start: Path) -> Iterator[Check]:
         return
     yield Check("ok", "settings", str(user_file()) if user_file().exists() else "the defaults")
     yield _engine(config)
-    for role, agent in {agent.name: (role, agent) for role, agent in config.roles.items()}.values():
+    used = {r: agent for r, agent in config.roles.items() if config.reference or r != REFERENCE}
+    for role, agent in {agent.name: (role, agent) for role, agent in used.items()}.values():
         yield from _agent(role, agent, config)
     if project and project.contract_dir.is_dir():
         yield _contract(project, config)

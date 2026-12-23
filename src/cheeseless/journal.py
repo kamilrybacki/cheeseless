@@ -79,8 +79,8 @@ def exclusive(path: Path) -> Iterator[TextIO]:
     The lock belongs to the open file, not to this process. A child that is handed the yielded
     file (``pass_fds``) holds it as well, and the kernel frees it when the last of them closes the
     file or dies. So leaving the context only closes the file: unlocking it would take the lock
-    away from the child. Whoever hands it to a child writes that child's pid into the file, and
-    only then there is one: who else holds it is nobody to be stopped.
+    away from the child. A worker writes its pid into the file. Others who hold the lock do not:
+    they are done in a moment, and nobody has to stop them.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "r+", opener=_private) as handle:

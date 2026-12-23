@@ -38,8 +38,17 @@ def test_a_bad_moment_of_this_machine_is_no_news_for_anybody(
     assert killed and [len(world.prompts(r)) for r in (WRITER, REFERENCE, CODER)] == [1, 1, 1]
 
 
-def test_a_failure_that_comes_and_goes_is_decided_by_a_third_run(
-    world: World, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("fails", "late"),
+    [
+        ((0, None, 0), False),  # which test fails in each run, if one does
+        ((0, 1, 2), False),  # no test fails twice, and still no run was green
+        ((0, 1, None), False),
+        ((0, 1), True),
+    ],
+)
+def test_a_program_passes_only_when_whole_runs_are_green(
+    world: World, monkeypatch: pytest.MonkeyPatch, fails: tuple[int | None, ...], late: bool
 ) -> None:
     world.happy()
     world.play(CODER, writes("slug.py", GOOD + "\n# steadier\n"))
@@ -49,14 +58,35 @@ def test_a_failure_that_comes_and_goes_is_decided_by_a_third_run(
         report: Report = works(*args, **kwargs)
         if CODER not in world.state.tree or world.state.rounds:
             return report
-        runs.append(report)
-        first, *others = report.tests
-        failed = replace(first, outcome="failed" if len(runs) != 2 else "passed")
-        return replace(report, tests=(failed, *others))
+        wrong = fails[len(runs)]
+        runs.append(wrong)
+        tests = [
+            replace(test, outcome="failed") if number == wrong else test
+            for number, test in enumerate(report.tests)
+        ]
+        return replace(report, tests=tuple(tests), timed_out=late and len(runs) == len(fails))
 
     monkeypatch.setattr(loops.suite, "run_suite", shaky)
     world.finish()
-    assert len(runs) == 3 and "FAIL  join" in world.prompts(CODER)[1]
+    told = world.prompts(CODER)[1]
+    assert (
+        len(runs) == len(fails)
+        and "1 of 2 criteria pass" in told
+        and ("out of time" in told) == late
+    )
+
+
+def test_a_program_that_is_used_in_another_way_than_the_tests_do(world: World) -> None:
+    """It answers every test with its usage. First its author is asked, then the test writer."""
+    usage = 'import sys\nif len(sys.argv) != 2: sys.exit("usage: slug.py LINE")\n'
+    tests = TESTS.replace('["--sep", "_"], ', "").replace('["--sep", "::"], ', "")
+    world.play(WRITER, writes(HIDDEN, tests), writes(HIDDEN, TESTS))
+    world.play(REFERENCE, writes("slug.py", usage), "pass", writes("slug.py", GOOD))
+    world.play(CODER, writes("slug.py", GOOD))
+    world.run()
+    assert "ended the same way in every test" in world.prompts(REFERENCE)[1]
+    assert "its program fails these tests" in world.prompts(WRITER)[1]
+    assert "usage: slug.py LINE" in world.prompts(WRITER)[1]
 
 
 def test_a_program_that_cannot_start_is_explained_to_its_author_alone(world: World) -> None:
@@ -131,4 +161,18 @@ def test_a_project_that_does_not_build_here_cannot_show_what_it_does_already(wor
     world.play(WRITER, writes(HIDDEN, TESTS))
     step = world.run()
     assert (step.needs, len(world.prompts(WRITER))) == ("machine", 1)
-    assert "the project as it is now does not build in a box: $ ls /nowhere" in step.reason
+    assert "does not build in a box" in step.reason and "does sep already" in step.reason
+    assert "$ ls /nowhere" in step.reason
+
+
+def test_a_test_writer_can_take_its_mark_back(world: World) -> None:
+    """The build needs what is still to be written, so nothing can be known to work already."""
+    needs = CRITERIA.replace("run:", "build: [[cp, slug.py, built.py]]\nrun:")
+    world.contract(criteria=needs)
+    path = "acceptance/contract/criteria.yaml"
+    world.play(WRITER, writes(HIDDEN, TESTS) + writes(path, f"{needs}    regression: true\n"))
+    world.play(WRITER, writes(path, needs))
+    world.play(REFERENCE, writes("slug.py", GOOD))
+    world.play(CODER, writes("slug.py", GOOD))
+    world.finish()
+    assert "does sep already, as `regression: true` says" in world.prompts(WRITER)[1]

@@ -97,7 +97,8 @@ def answered(role: str) -> Event:
     return {"type": "answered", "role": role}
 
 
-RETRY: Event = {"type": "retry"}
+RETRY: Event = {"type": "retry", "recheck": False}
+RECHECK: Event = {"type": "retry", "recheck": True}
 GRANTED: Event = {"type": "granted"}
 PUBLISHED: Event = {"type": "published", "branch": "cheeseless/toy", "commit": "c0", "changed": ""}
 TROUBLE: Event = {"type": "trouble", "text": "check: bubblewrap is not installed"}
@@ -123,6 +124,7 @@ DISAGREED = (
     mail(HOST, WRITER, "crosscheck", about=REFERENCE),
 )
 UNTRIED = (*REFERENCED, crossed("a2", "r1", reason="start"), mail(HOST, REFERENCE, "start"))
+SURE = (*UNTRIED, turn(REFERENCE, 1, tree="r1"))
 FAILED = (*CODED, judged("a2", "c1", "rows"), mail(HOST, CODER, "verdict"))
 UNBUILT = (*CODED, judged("a2", "c1", reason="build"), mail(HOST, CODER, "verdict"))
 STUBBORN = (*FAILED, turn(CODER, 1, tree="c1"))
@@ -227,7 +229,7 @@ RULES: dict[str, tuple[tuple[Event, ...], Step]] = {
     "a program that passes": (PASSED, Step("publish")),
     "a published task": (DONE, Step("done", reason="cheeseless/toy")),
     # the coder and the tests disagree
-    "a coder that changes nothing": (STUBBORN, Step("review")),
+    "a coder that changes nothing": (STUBBORN, Step("review", CODER)),
     "a review": (REVIEWED, Step("turn", WRITER)),
     "the test writer stands by its tests": (STANDS, Step("turn", CODER)),
     "nobody gives in": (
@@ -239,38 +241,54 @@ RULES: dict[str, tuple[tuple[Event, ...], Step]] = {
             *(*STANDS, turn(CODER, 1, 3, tree="c2"), judged("a2", "c2", "rows")),
             *(mail(HOST, CODER, "verdict"), turn(CODER, 4, tree="c2")),
         ),
-        Step("review"),
+        Step("review", CODER),
     ),
     "a build that stays broken": (
         (*UNBUILT, turn(CODER, 1, tree="c1")),
         wait(CODER, "stalled", "the coder's program does not build, and the coder changed nothing"),
     ),
     "a reference that never starts": (UNTRIED, Step("turn", REFERENCE)),
-    "a reference that still does not start": (
-        (*UNTRIED, turn(REFERENCE, 1, tree="r1")),
+    "a reference that sees no fault in that": (SURE, Step("review", REFERENCE)),
+    "neither does the test writer": (
+        (
+            *(*SURE, review("a2", "r1"), mail(HOST, WRITER, "review", about=REFERENCE)),
+            *(turn(WRITER, 2), mail(HOST, REFERENCE, "answer"), answered(REFERENCE)),
+            turn(REFERENCE, 3, tree="r1"),
+        ),
         wait(
             REFERENCE,
             "stalled",
-            "the reference's program ends the same way whatever it is given, and the reference "
-            "changed nothing",
+            "the reference's program ends the same way in every test, and without any input too, "
+            "and the reference changed nothing",
         ),
+    ),
+    "a coder that sees no fault in that either": (
+        (
+            *(*CODED, judged("a2", "c1", reason="start"), mail(HOST, CODER, "verdict")),
+            turn(CODER, 1, tree="c1"),
+        ),
+        Step("review", CODER),
     ),
     # what was wrong may be this machine's fault, or put right by now: the host looks again
     "stalled over tests, and the operator says go on": (
-        (*PROBLEMS, turn(WRITER, 1), RETRY),
+        (*PROBLEMS, turn(WRITER, 1), RECHECK),
         Step("check"),
     ),
     "stalled over the reference, and the operator says go on": (
-        (*DISAGREED, turn(WRITER, 1), answered(REFERENCE), RETRY),
+        (*DISAGREED, turn(WRITER, 1), answered(REFERENCE), RECHECK),
         Step("crosscheck"),
     ),
     "stalled over a reference that never starts, and go on": (
-        (*UNTRIED, turn(REFERENCE, 1, tree="r1"), RETRY),
+        (*SURE, RECHECK),
         Step("crosscheck"),
     ),
     "stalled over the code, and the operator says go on": (
-        (*STANDS, turn(CODER, 3, tree="c1"), RETRY),
+        (*STANDS, turn(CODER, 3, tree="c1"), RECHECK),
         Step("judge"),
+    ),
+    "an expired login does not undo a verdict and its review": (
+        (*STANDS, *[failed_turn(CODER)] * 3, RETRY, turn(CODER, 3, tree="c1")),
+        wait(CODER, "stalled", f"{STALLED_CODE}, and the test writer stands by the tests of rows"),
     ),
     "what passed is not tried again": ((*PASSED, RETRY), Step("publish")),
     "tests that passed are not checked again": ((*LOCKED, RETRY), Step("turn", CODER)),
@@ -800,7 +818,8 @@ class Game:
             self.agreeing.add(now)
             self.record(crossed(*now))
         elif self.happens("broken"):
-            self.record(crossed(*now, reason="build"), mail(HOST, REFERENCE, "build"))
+            why = self.dice.choice(["build", "start"])
+            self.record(crossed(*now, reason=why), mail(HOST, REFERENCE, why))
         else:
             note = mail(HOST, WRITER, "crosscheck", about=REFERENCE)
             self.record(crossed(*now, "t1", "t2"), note)
@@ -813,19 +832,21 @@ class Game:
             self.passing.add(now)
             self.record(judged(*now))
         elif self.happens("broken"):
-            self.record(judged(*now, reason="build"), verdict)
+            self.record(judged(*now, reason=self.dice.choice(["build", "start"])), verdict)
         else:
             failed = self.dice.sample(["x", "y", "z"], self.dice.randint(1, 3))
             rounds = max(self.state.streak.get(criterion, 0) + 1 for criterion in failed)
-            ask = self.ask_for_review() if rounds >= self.limits.review_after else ()
+            ask = self.ask_for_review(CODER) if rounds >= self.limits.review_after else ()
             self.record(judged(*now, *failed), verdict, *ask)
 
-    def ask_for_review(self) -> tuple[Event, ...]:
-        return review(*self.state.current), mail(HOST, WRITER, "review", about=CODER)
+    def ask_for_review(self, role: str) -> tuple[Event, ...]:
+        now = (self.state.acceptance, self.state.tree[role])
+        return review(*now), mail(HOST, WRITER, "review", about=role)
 
-    def do_review(self, _role: str) -> None:
-        self.check_heard()
-        self.record(*self.ask_for_review())
+    def do_review(self, role: str) -> None:
+        if role == CODER:
+            self.check_heard()
+        self.record(*self.ask_for_review(role))
 
     def do_publish(self, _role: str) -> None:
         self.record(PUBLISHED)
@@ -857,10 +878,10 @@ class Game:
         """Does the operator simply go on? The host then repeats the check that found fault."""
         return self.dice.random() < 0.5
 
-    def retry(self) -> None:
+    def retry(self, event: Event = RETRY) -> None:
         if not self.state.started:
             self.live = None  # it was only prepared, and will be prepared again
-        self.record(RETRY)
+        self.record(event)
 
     def react(self, step: Step) -> None:
         """Do what the pause asks for, sometimes after something else."""
@@ -876,7 +897,7 @@ class Game:
         if next_step(self.state, self.limits) != step:
             return
         if step.needs in ("agent", "machine") or (step.needs == "stalled" and self.again()):
-            self.retry()
+            self.retry(RECHECK if step.needs == "stalled" else RETRY)
         elif step.needs == "limit":
             self.record(GRANTED)
         elif step.kind == "lock" and not self.happens("reject"):

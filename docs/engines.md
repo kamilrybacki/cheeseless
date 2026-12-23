@@ -44,7 +44,7 @@ Herdr has to be running; cheeseless does not start it.
 - **Closing a pane** ends the turn in it, and cheeseless repeats the turn in a new pane. When a
   task is done, close its tab yourself: cheeseless never closes anything.
 
-When cheeseless needs a decision, it sends a Herdr notification. Herdr does not show any until
+When cheeseless needs a decision or is done, it sends a Herdr notification. Herdr does not show any until
 you allow it:
 
 ```toml
@@ -89,7 +89,7 @@ One of the first two is required. Everything else is passed on as it is, other b
 The launcher may exit at once, or stay for as long as its window is open: both are fine. If it
 fails within three seconds, you see what it printed.
 
-`attention` is optional. cheeseless runs it when it needs a decision, with `{task}` and `{text}`.
+`attention` is optional. cheeseless runs it when it needs a decision or is done, with `{task}` and `{text}`.
 The text can contain words that an agent wrote, so never let a shell read it as code. cheeseless
 refuses `["sh", "-c", "say {text}"]`; write `["sh", "-c", "say \"$1\"", "sh", "{text}"]`.
 
@@ -151,7 +151,7 @@ class Kitty(Engine):
 missing or does not answer within ten seconds is an `EngineError` already.
 
 Register it in the `pyproject.toml` of its package, and install that package next to cheeseless,
-for example with `uv tool install cheeseless --with ./cheeseless-kitty`:
+for example with `uv tool install git+https://github.com/kamilrybacki/cheeseless --with ./cheeseless-kitty`:
 
 ```toml
 [project.entry-points."cheeseless.engines"]

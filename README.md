@@ -34,6 +34,7 @@ to a small script that sums up working hours.
 18:51 the reference asked the test writer: "# Questions on spec.md …"
 18:52 test writer, turn 2 (#3): finished in 78 s
 18:52 the test writer answered the reference: "All four are settled in …"
+18:52 the test writer changed the contract, see acceptance/contract
 18:52 the host checked the tests: 112 tests for 6 criteria, no problems
 18:52 reference, turn 2 (#4): finished in 13 s
 18:53 the reference's program passes all tests, twice
@@ -82,7 +83,7 @@ and `claude` or `codex`.
 ```sh
 uv tool install git+https://github.com/kamilrybacki/cheeseless
 cheeseless init      # writes ~/.config/cheeseless/config.toml
-cheeseless doctor    # checks everything and says how to fix what is missing
+cheeseless doctor    # checks this machine and says how to fix what is missing
 ```
 
 The agents work in boxes without a browser, so give them a login that works there:

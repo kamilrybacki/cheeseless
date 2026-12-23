@@ -57,7 +57,7 @@ needed. When you are, the reply says why:
 | approval | the tests passed every check and can be locked | ask the user, see below |
 | answer | the test writer asks what the spec leaves open | ask the user, unless you know the answer |
 | stalled | two roles read the spec differently, or a build lacks something here | make the spec clearer with the user, or get what is missing; `step` checks again |
-| limit | a role used up its turns | ask the user: go on, or change the contract |
+| limit | a role used up its turns | ask the user: change the contract or not, then `step --more` |
 | agent, machine | a login, a quota or a program is missing | get it fixed, then step again |
 
 (Credentials that are set and still not found: an MCP server sees only what its client passes on.)
@@ -86,5 +86,5 @@ Tell the user the name of the branch, what was built, what to look at (the diffe
 tests, which are public now) and what was decided on the way. Merging and pushing are up to them.
 
 For the next feature write a contract with a new `task` name. Keep the old criteria, marked
-`regression: true`: their tests are run again as they are. Or remove a criterion, and ask the test
-writer to delete its tests too.
+`regression: true`: their tests are run again as they are. Or remove a criterion: the test writer is
+told that its tests have to go.

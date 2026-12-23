@@ -250,14 +250,15 @@ class State:
 
     def _on_retry(self, e: Event) -> None:
         self.failures, self.trouble = {}, ""
-        # What a check found wrong may have been this machine's fault, or is put right by now.
-        if self.problems:
-            self.checked, self.problems = "", 0
-        if self.disagreements or self.untested.get(REFERENCE):
-            self.crossed, self.disagreements = ("", ""), 0
-        if not self.passed:
-            self.judged = self.reviewed = ("", "")
-        self.untested = {}
+        # Where a task stalled, what a check found wrong may be put right by now: look again.
+        if e.get("recheck"):
+            if self.problems:
+                self.checked, self.problems = "", 0
+            if self.disagreements or self.untested.get(REFERENCE):
+                self.crossed, self.disagreements = ("", ""), 0
+            if not self.passed:
+                self.judged = ("", "")
+            self.reviewed, self.untested = ("", ""), {}
         if not self.started:  # what was prepared may be out of date by now
             self.running = ""
 
@@ -279,7 +280,7 @@ def fold(events: Iterable[Event]) -> State:
 UNTESTED = {
     "files": "cannot be handed over as it is",
     "build": "does not build",
-    "start": "ends the same way whatever it is given",
+    "start": "ends the same way in every test, and without any input too",
 }
 
 
@@ -315,6 +316,8 @@ def next_step(s: State, limits: Limits) -> Step:
             return _turn(s, REFERENCE, limits)
         if s.crossed != (s.acceptance, s.tree.get(REFERENCE, "")):
             return Step("crosscheck")
+        if s.untested.get(REFERENCE) == "start" and s.reviewed != s.crossed:
+            return Step("review", REFERENCE)  # it sees no fault: the tests or the spec may have one
         if fault := s.untested.get(REFERENCE):
             why = f"the reference's program {UNTESTED[fault]}, and the reference changed nothing"
             return Step("wait", REFERENCE, "stalled", why)
@@ -330,8 +333,8 @@ def next_step(s: State, limits: Limits) -> Step:
     if s.passed:
         return Step("publish")
     # The coder answered a failed verdict without changing anything: it may well be right.
-    if s.failed and s.reviewed != s.current:
-        return Step("review")
+    if (s.failed or s.untested.get(CODER) == "start") and s.reviewed != s.current:
+        return Step("review", CODER)
     why = "the coder changed nothing after its last verdict"
     if fault := s.untested.get(CODER):
         why = f"the coder's program {UNTESTED[fault]}, and the coder changed nothing"

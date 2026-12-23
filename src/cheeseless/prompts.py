@@ -374,11 +374,13 @@ def dead(contract: Contract, bare: Call) -> str:
     """``bare`` is a start without arguments or input, and every other one ended like it."""
     printed = "\n".join(part.strip() for part in (bare.out, bare.err) if part.strip())
     return (
-        "Your program ends the same way whatever it is given, so nothing that it should do was "
-        f"tested. This is what a start in a clean box gives:\n\n"
+        "Your program ended the same way in every test, and it ends like that without any input, "
+        "too. So it may not work at all. This is a start in a clean box:\n\n"
         f"```\n$ {shlex.join(contract.run)}\n{printed or '(it prints nothing)'}\n"
         f"[exit code {bare.code}]\n```\n\nThe box has your files (not the ones .gitignore "
-        "excludes) at /work, and what the build made of them."
+        "excludes) at /work, and what the build made of them. If the program does what the spec "
+        "says when you start it there, write how you start it to /outbox/question.md: the tests "
+        "may use it in another way."
     )
 
 

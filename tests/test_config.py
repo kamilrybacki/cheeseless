@@ -155,14 +155,19 @@ def test_a_repository_sets_limits_on_top_of_the_operators(tmp_path: Path) -> Non
 
 @pytest.mark.parametrize(
     ("mine", "project", "expected"),
-    [("", "false", False), ("false", "", False), ("false", "true", True), ("true", "false", False)],
+    [
+        ("", "false", False),
+        ("false", "", False),
+        ("false", "true", False),
+        ("true", "false", False),
+    ],
 )
 def test_the_reference_can_be_left_out(
     tmp_path: Path, mine: str, project: str, expected: bool
 ) -> None:
     found = settings(tmp_path, *(f"reference = {v}" if v else "" for v in (mine, project)))
     assert found.reference is expected
-    assert (REFERENCE in found.roles) is expected
+    assert REFERENCE in found.roles  # a task that was opened with one goes on with it
 
 
 @pytest.mark.parametrize(
