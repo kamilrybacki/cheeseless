@@ -10,7 +10,7 @@ import pytest
 
 from cheeseless import doctor
 from cheeseless.doctor import Check
-from tests.e2e.world import World
+from tests.e2e.world import CRITERIA, World
 from tests.test_operator import settle
 
 
@@ -19,6 +19,9 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
     world = World(tmp_path, monkeypatch)
     settle(world)
     return world
+
+
+LAUNCHER = '{name = "command", command = ["kity", "{command...}"]}'
 
 
 def find(world: World, name: str) -> Check:
@@ -92,6 +95,7 @@ def test_a_bubblewrap_without_overlays(
         ('driver = "command"', 'driver = "telnet"', "scripted-coder", "telnet"),
         ('command = ["python3"', 'command = ["pythom4"', "scripted-coder", "pythom4"),
         ("[roles]", 'engine = "cron"\n[roles]', "engine", "cron"),
+        ("[roles]", f"engine = {LAUNCHER}\n[roles]", "engine", "kity is not on PATH"),
         ("[limits]", "[limits]\nluck = 7", "settings", "luck"),
         ("[limits]", '[sandbox]\nmounts = ["/nowhere"]\n[limits]', "scripted-coder", "/nowhere"),
     ],
@@ -128,6 +132,24 @@ def test_state_inside_the_repository(world: World, monkeypatch: pytest.MonkeyPat
     monkeypatch.setenv("XDG_STATE_HOME", str(world.repo / ".state"))
     found = find(world, "state")
     assert found.level == "FAIL" and "inside the repository" in found.text
+
+
+def test_the_directory_of_this_repository_is_named(world: World) -> None:
+    """It follows the path: whoever moves a repository has to rename it."""
+    assert find(world, "state").text == str(world.project.root)
+
+
+def test_a_disk_that_is_nearly_full(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    left = shutil.disk_usage("/")._replace(free=300_000_000)
+    monkeypatch.setattr(doctor.shutil, "disk_usage", lambda _path: left)
+    found = find(world, "state")
+    assert found.level == "warn" and "has 300 MB left" in found.text
+
+
+def test_a_contract_that_needs_a_tool_which_no_box_has(world: World) -> None:
+    world.contract(criteria=CRITERIA.replace("[python3,", "[pythom3,"))
+    found = find(world, "contract")
+    assert found.level == "FAIL" and "pythom3: command not found in a box" in found.text
 
 
 def test_a_contract_with_problems(world: World) -> None:

@@ -59,6 +59,10 @@ def failed_turn(role: str, reason: str = "out of time", session: str = "") -> Ev
     return {**event, "cost": 0.25, "reason": reason}
 
 
+def stopped_turn(role: str) -> Event:
+    return {**failed_turn(role, "the operator stopped it"), "stopped": True}
+
+
 def prepared(role: str) -> Event:
     return {"type": "prepared", "role": role, "title": f"toy: {role}, turn 1"}
 
@@ -71,9 +75,9 @@ def checked(acceptance: str, *problems: str) -> Event:
     return {"type": "checked", "acceptance": acceptance, "problems": list(problems), "tests": {}}
 
 
-def crossed(acceptance: str, tree: str, *failed: str) -> Event:
+def crossed(acceptance: str, tree: str, *failed: str, reason: str = "") -> Event:
     event = {"type": "crosschecked", "acceptance": acceptance, "tree": tree}
-    return {**event, "failed": list(failed), "criteria": []}
+    return {**event, "failed": list(failed), "criteria": [], "reason": reason}
 
 
 def locked(acceptance: str) -> Event:
@@ -118,6 +122,7 @@ DISAGREED = (
     crossed("a2", "r1", "t"),
     mail(HOST, WRITER, "crosscheck", about=REFERENCE),
 )
+UNTRIED = (*REFERENCED, crossed("a2", "r1", reason="start"), mail(HOST, REFERENCE, "start"))
 FAILED = (*CODED, judged("a2", "c1", "rows"), mail(HOST, CODER, "verdict"))
 UNBUILT = (*CODED, judged("a2", "c1", reason="build"), mail(HOST, CODER, "verdict"))
 STUBBORN = (*FAILED, turn(CODER, 1, tree="c1"))
@@ -238,8 +243,37 @@ RULES: dict[str, tuple[tuple[Event, ...], Step]] = {
     ),
     "a build that stays broken": (
         (*UNBUILT, turn(CODER, 1, tree="c1")),
-        wait(CODER, "stalled", STALLED_CODE),
+        wait(CODER, "stalled", "the coder's program does not build, and the coder changed nothing"),
     ),
+    "a reference that never starts": (UNTRIED, Step("turn", REFERENCE)),
+    "a reference that still does not start": (
+        (*UNTRIED, turn(REFERENCE, 1, tree="r1")),
+        wait(
+            REFERENCE,
+            "stalled",
+            "the reference's program ends the same way whatever it is given, and the reference "
+            "changed nothing",
+        ),
+    ),
+    # what was wrong may be this machine's fault, or put right by now: the host looks again
+    "stalled over tests, and the operator says go on": (
+        (*PROBLEMS, turn(WRITER, 1), RETRY),
+        Step("check"),
+    ),
+    "stalled over the reference, and the operator says go on": (
+        (*DISAGREED, turn(WRITER, 1), answered(REFERENCE), RETRY),
+        Step("crosscheck"),
+    ),
+    "stalled over a reference that never starts, and go on": (
+        (*UNTRIED, turn(REFERENCE, 1, tree="r1"), RETRY),
+        Step("crosscheck"),
+    ),
+    "stalled over the code, and the operator says go on": (
+        (*STANDS, turn(CODER, 3, tree="c1"), RETRY),
+        Step("judge"),
+    ),
+    "what passed is not tried again": ((*PASSED, RETRY), Step("publish")),
+    "tests that passed are not checked again": ((*LOCKED, RETRY), Step("turn", CODER)),
     "a word from the operator after that": (
         (*UNBUILT, turn(CODER, 1, tree="c1"), mail(OPERATOR, CODER)),
         Step("turn", CODER),
@@ -267,6 +301,10 @@ RULES: dict[str, tuple[tuple[Event, ...], Step]] = {
     ),
     "three failed turns, and another agent": (
         (*LOCKED, *[failed_turn(CODER)] * 3, {"type": "assigned", "role": CODER, "agent": "codex"}),
+        Step("turn", CODER),
+    ),
+    "three turns that the operator stopped": (
+        (*LOCKED, *[stopped_turn(CODER)] * 3),
         Step("turn", CODER),
     ),
     "a failure without a reason": (
@@ -308,9 +346,11 @@ def test_every_role_has_a_limit(role: str) -> None:
     limits = Limits(writer_turns=2, reference_turns=3, coder_turns=4)
     story: list[Event] = [*{WRITER: START, REFERENCE: CHECKED, CODER: LOCKED}[role]]
     used = sum(e["type"] == "turn" and e["role"] == role for e in story)
+    story += [mail(OPERATOR, role)]  # which is never read, so there is always work
     while used < limits.turns(role):
+        story += [failed_turn(role), stopped_turn(role)]  # those do not count: see ``retries``
         assert next_step(fold(story), limits) == Step("turn", role)
-        story += [failed_turn(role), RETRY]  # a turn is a turn, whatever comes of it
+        story += [turn(role, tree=f"{role}-{used}")]
         used += 1
     reason = f"the {role} used all {limits.turns(role)} turns"
     assert next_step(fold(story), limits) == wait(role, "limit", reason)
@@ -577,8 +617,9 @@ class Game:
             assert role != CODER or self.approved == acceptance, "a coder before the lock"
         elif kind == "turn":
             assert self.live is not None and self.live.role == role, "a turn nobody started"
-            self.used[role] += 1
-            self.failed[role] = 0 if event["ok"] else self.failed[role] + 1
+            self.used[role] += event["ok"]
+            if not event.get("stopped"):
+                self.failed[role] = 0 if event["ok"] else self.failed[role] + 1
             assert self.used[role] <= self.limits.turns(role), "more turns than the limit"
             assert self.failed[role] <= self.limits.retries, "a failing agent goes on and on"
             if event["ok"]:
@@ -639,7 +680,8 @@ class Game:
 
     def check_progress(self) -> None:
         turns = self.steps["turn"]
-        assert turns <= sum(map(self.limits.turns, AGENTS)), "more turns than all limits allow"
+        most = sum(map(self.limits.turns, AGENTS)) * self.limits.retries
+        assert turns <= most, "more turns than all limits allow"
         # Only a turn makes a check stale, so between two turns each happens at most once.
         for kind, count in self.steps.items():
             assert kind == "turn" or count <= turns + 1, f"{kind} again without any reason"
@@ -758,7 +800,7 @@ class Game:
             self.agreeing.add(now)
             self.record(crossed(*now))
         elif self.happens("broken"):
-            self.record(crossed(*now, "build"), mail(HOST, REFERENCE, "build"))
+            self.record(crossed(*now, reason="build"), mail(HOST, REFERENCE, "build"))
         else:
             note = mail(HOST, WRITER, "crosscheck", about=REFERENCE)
             self.record(crossed(*now, "t1", "t2"), note)
@@ -798,15 +840,22 @@ class Game:
     def interfere(self) -> None:
         """Something that nobody asked for."""
         role = self.dice.choice([r for r in AGENTS if self.reference or r != REFERENCE])
-        what = self.dice.choice(["tell", "edit", "undo", "retry", "assign"])
+        what = self.dice.choice(["tell", "edit", "undo", "retry", "assign", "stop"])
         if what == "tell":
             self.record(mail(OPERATOR, role))
+        elif what == "stop":
+            if self.live and self.state.started:
+                self.record(stopped_turn(self.live.role))
         elif what == "retry":
             self.retry()
         elif what == "assign":
             self.record({"type": "assigned", "role": role, "agent": "codex"})
         elif self.live is None:  # no edit is taken in while an agent works
             self.edit(self.version() if what == "edit" else self.earlier)
+
+    def again(self) -> bool:
+        """Does the operator simply go on? The host then repeats the check that found fault."""
+        return self.dice.random() < 0.5
 
     def retry(self) -> None:
         if not self.state.started:
@@ -826,7 +875,7 @@ class Game:
             self.interfere()
         if next_step(self.state, self.limits) != step:
             return
-        if step.needs in ("agent", "machine"):
+        if step.needs in ("agent", "machine") or (step.needs == "stalled" and self.again()):
             self.retry()
         elif step.needs == "limit":
             self.record(GRANTED)

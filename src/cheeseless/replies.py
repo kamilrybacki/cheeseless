@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from cheeseless import turn as turns
-from cheeseless.config import Config
+from cheeseless.config import Config, user_file
 from cheeseless.contract import CRITERIA_FILE, SPEC_FILE, ContractError
 from cheeseless.drivers import clean
 from cheeseless.engines import Engine
@@ -30,6 +30,7 @@ from cheeseless.state import (
     HOST,
     OPERATOR,
     REFERENCE,
+    UNTESTED,
     WRITER,
     Event,
     State,
@@ -129,10 +130,13 @@ class Story:
         name, took = turn_name(self.state, e["role"]), _span(e["seconds"])
         took += f", ${e['cost']:.2f}" if e.get("cost") else ""
         text = f"{name}: finished in {took}"
-        if not e["ok"]:
+        if e.get("stopped"):
+            text = f"{name}: stopped by you after {took}"
+        elif not e["ok"]:
             # The end of a test writer's output may be about its tests: show just the error.
             limit = 120 if e["role"] == WRITER and not self.hidden else 300
-            text = f"{name}: failed after {took}: {_short(e.get('reason', ''), limit)}"
+            after = f" after {took}" if e["seconds"] else ""  # nobody may be left who knows
+            text = f"{name}: failed{after}: {_short(e.get('reason', ''), limit)}"
         if e.get("refused"):
             text += f"; it asked for hosts it may not reach: {', '.join(e['refused'])}"
         return text
@@ -142,19 +146,26 @@ class Story:
 
     def _checked(self, e: Event) -> str:
         self.tests = e.get("tests", {})
+        count = f"{sum(self.tests.values())} tests for {len(self.tests)} criteria"
+        text = f"the host checked the tests: {count}, no problems"
         if e["problems"]:
             found = f"the host found {len(e['problems'])} problem(s) in the tests"
-            return f"{found}; the test writer gets the list"
-        count = f"{sum(self.tests.values())} tests for {len(self.tests)} criteria"
-        return f"the host checked the tests: {count}, no problems"
+            text = f"{found}{_late(e)}; the test writer gets the list"
+        if e.get("log"):
+            text += (
+                ". The project as it is now does not build in a box. That is fine if the build "
+                "needs what is still to be written. If not, no program can pass: correct `build`, "
+                f"or add what is missing to [sandbox] in {user_file()}\n{indent(e['log'])}"
+            )
+        return text
 
     def _crosschecked(self, e: Event) -> str:
+        if e.get("reason"):
+            return f"the reference's program {UNTESTED[e['reason']]}; the reference is told"
         if not e["failed"]:
             return "the reference's program passes all tests, twice"
-        if e["failed"] == ["build"]:
-            return "the reference's program does not build; it gets the build log"
         where = f" of {', '.join(e['criteria'])}" if e.get("criteria") else ""
-        found = f"the reference's program fails {len(e['failed'])} test(s){where}"
+        found = f"the reference's program fails {len(e['failed'])} test(s){where}{_late(e)}"
         return f"{found}; the test writer compares them with the spec"
 
     def _locked(self, e: Event) -> str:
@@ -162,17 +173,15 @@ class Story:
 
     def _judged(self, e: Event) -> str:
         head, total = f"round {self.state.rounds + 1}", len(self.tests)
-        if e.get("reason") == "build":
-            return f"{head}: the coder's program does not build, so nothing was tested"
         if e.get("reason"):
-            return f"{head}: the coder changed files that are not its own, so nothing was tested"
+            return f"{head}: the coder's program {UNTESTED[e['reason']]}, so nothing was tested"
         if e["passed"]:
             return f"{head}: all {total} criteria pass, held-back tests included"
         failing = [c for c in e["failed"] if c not in e["held"]]
         text = f"{head}: {total - len(e['failed'])} of {total} criteria pass"
         text += f"; failing: {', '.join(failing)}" if failing else ""
         text += f"; failing only held-back tests: {', '.join(e['held'])}" if e["held"] else ""
-        return text if e["failed"] else f"{text}, but a public test fails"
+        return f"{text}{_late(e)}" if e["failed"] else f"{text}, but a public test fails"
 
     def _review(self, _e: Event) -> str:
         return "the test writer is asked to look at the tests that the coder fails"
@@ -210,6 +219,12 @@ def _span(seconds: float) -> str:
         return f"{seconds:.0f} s"
     minutes = round(seconds / 60)
     return f"{minutes} min" if minutes < 90 else f"{minutes // 60} h {minutes % 60} min"
+
+
+def _late(e: Event) -> str:
+    """Tests that did not finish were not run, and that may be the fault of a limit."""
+    minutes = e.get("late")
+    return f" (they did not finish in {minutes:g} minutes, `suite_minutes`)" if minutes else ""
 
 
 def _short(text: str, limit: int) -> str:
@@ -261,6 +276,8 @@ _WHY = {  # by the kind of the first letter in the role's inbox
     "not delivered": "to reword its answer",
     "question": "to answer a question",
     "build": "to make its program build",
+    "start": "to make its program work at all",
+    "files": "to remove what cannot be handed over",
     "verdict": "to work on what failed",
     "answer": "with the answer to its question",
     "message": "with your message",
@@ -337,7 +354,8 @@ class View:
             return "code"
         if s.mail(OPERATOR) or s.due(WRITER) or s.checked != s.acceptance or s.problems:
             return "tests"
-        agreed = s.crossed == (s.acceptance, s.tree.get(REFERENCE, "")) and not s.disagreements
+        agreed = s.crossed == (s.acceptance, s.tree.get(REFERENCE, ""))
+        agreed = agreed and not s.disagreements and not s.untested.get(REFERENCE)
         return "reference" if s.with_reference and (s.due(REFERENCE) or not agreed) else "approval"
 
     # -- what is going on ------------------------------------------------------------------
@@ -345,7 +363,9 @@ class View:
     @cached_property
     def turn_dir(self) -> Path:
         """Where the turn that is due runs, once it was started."""
-        return self.task.turn_dir(sum(self.state.turns.values()) + 1, self.step.role)
+        return self.task.turn_dir(
+            sum(self.state.turns.values()) + 1, self.state.running or self.step.role
+        )
 
     @property
     def by_hand(self) -> bool:
@@ -375,7 +395,7 @@ class View:
 
     def _elapsed(self) -> str:
         begun = datetime.fromisoformat(self.lines[-1]["at"])
-        return _span((datetime.now(UTC) - begun).total_seconds())
+        return _span(max(0, (datetime.now(UTC) - begun).total_seconds()))
 
     def _criteria(self) -> list[dict[str, str]]:
         """Each criterion as the last verdict on the current tests has it."""
@@ -508,10 +528,19 @@ class View:
     def _agent(self) -> _Need:
         role, number = self.step.role, sum(self.state.turns.values())
         look = f" `cheeseless log --turn {number}` shows the last attempt."
+        why = self.step.reason
+        cause = "often an expired login, a used-up quota or a wrong model name"
+        if turns.VANISHED in why:
+            cause = "a restart, a lack of memory, or whatever ends programs in the engine you use"
+        elif turns.OUT_OF_TIME in why:
+            cause = (
+                f"a turn has {self.config.limits.turn_minutes:g} minutes: raise `turn_minutes` in "
+                f"{user_file()}, or make the task smaller; what the agent did so far is kept"
+            )
         return _Need(
             "agent",
-            _sentence(_short(self.step.reason, 160 if role == WRITER else 600)),
-            "remove the cause (often an expired login, a used-up quota or a wrong model name), "
+            _sentence(_short(why, 160 if role == WRITER else 600)),
+            f"remove the cause ({cause}), "
             "then run `cheeseless step` to try again. To give the role to another agent, first run "
             f"`cheeseless assign {role} AGENT` with one of: {', '.join(self.config.agents)}."
             f"{look if role != WRITER else ''}",
@@ -531,7 +560,19 @@ class View:
         text = _sentence(self.step.reason)
         writer, reference, coder = (_TELL.format(role) for role in AGENTS)
         clearer = f"make {FOLDER}/{SPEC_FILE} say what is meant (every role gets the difference)"
-        if self.step.role == CODER:
+        if fault := self.state.untested.get(self.step.role):
+            seen = self._last("judged" if self.step.role == CODER else "crosschecked")
+            text += f" The details:\n\n{_quoted(seen.event['log'])}" if seen else ""
+            say = f"{_TELL.format(self.step.role)}. Then run `cheeseless step`"
+            what = (
+                "find out whose fault it is. If something is missing in the box, such as a tool, a "
+                f"file or a host for the build, add it to [sandbox] in {user_file()}, or correct "
+                f"`build` and `run` in {FOLDER}/{CRITERIA_FILE}. If the program is wrong, say so "
+                f"with {say}, which tries it again."
+            )
+            if fault == "files":
+                what = f"tell the {NAMES[self.step.role]} what it has to undo, with {say}."
+        elif self.step.role == CODER:
             verdict = self._last("judged")
             text += f" Last verdict: {verdict.text}." if verdict else ""
             what = (

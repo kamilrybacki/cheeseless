@@ -30,9 +30,11 @@ from cheeseless.sandbox import (
     interpreter,
     run,
 )
+from cheeseless.suite import tools
 from cheeseless.trees import GitError
 
 _GIT = (2, 30)
+_FREE_BYTES = 2 * 10**9
 _RESTRICTED = Path("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
 _FIX = (
     "Ubuntu keeps programs without an AppArmor profile from making boxes. Add one:\n"
@@ -90,7 +92,7 @@ def examine(start: Path) -> Iterator[Check]:
     for role, agent in {agent.name: (role, agent) for role, agent in config.roles.items()}.values():
         yield from _agent(role, agent, config)
     if project and project.contract_dir.is_dir():
-        yield _contract(project)
+        yield _contract(project, config)
 
 
 def _boxes() -> Iterator[Check]:
@@ -134,9 +136,13 @@ def _state(project: Project | None) -> Check:
     try:
         home.mkdir(parents=True, exist_ok=True, mode=0o700)
         with tempfile.TemporaryFile(dir=home):
-            return Check("ok", "state", str(home))
+            free = shutil.disk_usage(home).free
     except OSError as exc:
         return Check("FAIL", "state", f"cannot write to it: {exc}", "or set XDG_STATE_HOME")
+    if free < _FREE_BYTES:
+        text = f"{home} has {free / 10**6:.0f} MB left. Agents and runs work on copies of a project"
+        return Check("warn", "state", text, "make room, or point XDG_STATE_HOME somewhere else")
+    return Check("ok", "state", str(project.root if project else home))
 
 
 def _engine(config: Config) -> Check:
@@ -145,9 +151,12 @@ def _engine(config: Config) -> Check:
         engines.load(config.engine)
     except EngineError as exc:
         return Check("FAIL", "engine", str(exc))
-    if name in ("herdr", "tmux") and not shutil.which(name):
+    program = name if name in ("herdr", "tmux") else ""
+    if name == "command":
+        program = config.engine.options["command"][0].removeprefix("{command...}")
+    if program and not shutil.which(program):
         fix = f'install it, or set engine = "process" in {user_file()}'
-        return Check("FAIL", "engine", f"{name} is not on PATH", fix)
+        return Check("FAIL", "engine", f"{program} is not on PATH", fix)
     return Check("ok", "engine", name)
 
 
@@ -196,9 +205,10 @@ def _probe(role: str, agent: AgentConfig, config: Config, *command: str) -> turn
         return turn.result(place) or turn.TurnResult(False, done.stderr.strip())
 
 
-def _contract(project: Project) -> Check:
+def _contract(project: Project, config: Config) -> Check:
     try:
         contract = project.contract()
-    except ContractError as exc:
-        return Check("FAIL", "contract", "; ".join(exc.problems))
+        tools(contract, config.sandbox, [*contract.build, contract.run])
+    except (ContractError, ConfigError, SandboxError) as exc:
+        return Check("FAIL", "contract", str(exc))
     return Check("ok", "contract", f"task {contract.task}, {len(contract.ids)} criteria")

@@ -72,7 +72,7 @@ TURNS: dict[str, tuple[dict[str, Any], list[str], str]] = {
     "once more": (
         {"letters": [RESULT], "cut": "it ran out of time"},
         [VERDICT, "# Your previous turn did not finish"],
-        "it ran out of time\n\nYour files are as you left them. Check what is already done and",
+        "it ran out of time\n\nYour files are as you left them, those in /outbox too. Check what",
     ),
     "a new session": ({"intro": BRIEF, "letters": [RESULT]}, [VERDICT, NOW], DONE),
     "one with a history": (

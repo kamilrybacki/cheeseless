@@ -539,13 +539,38 @@ def test_publishing_leaves_uncommitted_work_alone(trees: Trees, repo: Path, tmp_
     git(repo, "fsck", "--full", "--strict")
 
 
+def test_a_partial_clone_says_how_to_fetch_the_rest(repo: Path, tmp_path: Path) -> None:
+    git(repo, "config", "uploadpack.allowFilter", "true")
+    partial = tmp_path / "partial"
+    clone = ("clone", "-q", "--filter=blob:none", "--no-checkout")
+    git(tmp_path, *clone, repo.as_uri(), str(partial))
+    trees = Trees(partial, tmp_path / "other task")
+    with pytest.raises(GitError, match="partial clone(.|\n)*git archive HEAD > /dev/null"):
+        trees.head()
+    git(partial, "archive", "-o", str(tmp_path / "x.tar"), "HEAD")
+    assert trees.files(trees.head())
+
+
 def test_a_taken_branch_name_gets_a_number(trees: Trees, repo: Path) -> None:
     start = trees.head()
-    commits = [(trees.subtree(start, ""), "m")]
+    tree = trees.subtree(start, "")
     git(repo, "checkout", "-q", "-b", "cheeseless/x")
-    for expected in ("cheeseless/x-2", "cheeseless/x-3"):
-        assert trees.publish("cheeseless/x", start, commits)[0] == expected
+    for number in (2, 3):
+        found = trees.publish("cheeseless/x", start, [(tree, f"try {number}")])
+        assert found[0] == f"cheeseless/x-{number}"
     assert git(repo, "rev-parse", "cheeseless/x") == start
+
+
+def test_a_branch_that_was_made_before_a_crash_is_found_again(trees: Trees, repo: Path) -> None:
+    """Between making the branch and recording it a run can be killed, and does it all again."""
+    start = trees.head()
+    commits = [(trees.empty, "test: accept x\n"), (trees.subtree(start, ""), "feat: x\n\nDone.\n")]
+    git(repo, "branch", "cheeseless/x")  # somebody else's
+    first = trees.publish("cheeseless/x", start, commits)
+    assert first[0] == "cheeseless/x-2"
+    git(repo, "config", "user.name", "Somebody New")  # so the commit would be another one
+    assert trees.publish("cheeseless/x", start, commits) == first
+    assert trees.publish("cheeseless/x", start, commits[1:])[0] == "cheeseless/x-3"
 
 
 def test_a_branch_in_the_way_is_named(trees: Trees, repo: Path) -> None:
@@ -808,7 +833,7 @@ def test_errors_say_what_is_wrong(
     with pytest.raises(GitError, match="not a git repository"):
         find_repository(bare)
     git(bare, "init", "-q")
-    with pytest.raises(GitError, match=r"no commit 'HEAD' in .*no-commit .*commit your work first"):
+    with pytest.raises(GitError, match=r"no commit 'HEAD' in .*no-commit .*Commit what there is"):
         Trees(bare, tmp_path / "t").head()
     nothing = "1" * 40
     with pytest.raises(GitError, match=f"there is no version {nothing}"):

@@ -138,8 +138,16 @@ class Trees:
         It gets to read those of ``source`` as well, for as long as the command takes.
         """
         lent = {"GIT_ALTERNATE_OBJECT_DIRECTORIES": json.dumps(str(source), ensure_ascii=False)}
-        wanted = git("rev-list", "--objects", *revs, more=lent)
-        git("pack-objects", "-q", str(into / "pack" / "pack"), data=wanted, more=lent)
+        try:
+            wanted = git("rev-list", "--objects", *revs, more=lent)
+            git("pack-objects", "-q", str(into / "pack" / "pack"), data=wanted, more=lent)
+        except GitError as exc:
+            if "missing" not in str(exc) and "promisor" not in str(exc):
+                raise
+            raise GitError(
+                f"{exc}\nThe repository does not have all files of that commit, as after a partial "
+                "clone. `git archive HEAD > /dev/null` in it fetches them."
+            ) from exc
 
     @property
     def _objects(self) -> Path:
@@ -157,7 +165,8 @@ class Trees:
             commit = self._ask("rev-parse", "--verify", f"{rev}^{{commit}}")
         except GitError as exc:
             raise GitError(
-                f"there is no commit {rev!r} in {self.repo} to start from: commit your work first"
+                f"there is no commit {rev!r} in {self.repo} to start from. Commit what there is, "
+                "or make an empty one: `git commit --allow-empty -m start`"
             ) from exc
         self._copy(self._git, self._objects, self._their_objects, "--no-walk", commit)
         return commit
@@ -274,7 +283,7 @@ class Trees:
                 modules.setdefault(holder, self.empty)
             else:
                 files.append(path)
-        with tempfile.TemporaryDirectory(prefix="cheeseless-") as tmp:
+        with tempfile.TemporaryDirectory(dir=self.root) as tmp:
             index = Path(tmp) / "index"
             entries = [f"{_MODULE} {oid}\t".encode() + path for path, oid in modules.items()]
             if entries:
@@ -293,7 +302,7 @@ class Trees:
     def export(self, tree: str, dest: Path) -> Path:
         """Write the files of ``tree`` into ``dest``, which is created if needed."""
         dest.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix="cheeseless-") as tmp:
+        with tempfile.TemporaryDirectory(dir=self.root) as tmp:
             index = Path(tmp) / "index"
             self._git("read-tree", tree, index=index)
             self._git("checkout-index", "-a", "-f", index=index, tree=dest)
@@ -345,23 +354,32 @@ class Trees:
             args = ("commit-tree", tree, "-p", tip)
             tip = self._git(*args, data=message.encode(), more=who).decode().strip()
         self._copy(self._theirs, self._their_objects, self._objects, tip, "--not", "--all")
-        branch = self._free_branch(name)
-        self._theirs("branch", "--no-track", branch, tip)
-        return branch, tip
+        for branch in (name, *(f"{name}-{n}" for n in range(2, 1000))):
+            there = self._tip(branch)
+            if there and self._history(there, len(commits)) == self._history(tip, len(commits)):
+                return branch, there  # made by a run that was killed before it could say so
+            if not there:
+                self._theirs("branch", "--no-track", branch, tip)
+                return branch, tip
+        raise GitError(f"every branch name after {name} is taken")
+
+    def _tip(self, branch: str) -> str:
+        try:
+            return self._ask("rev-parse", "--verify", "-q", f"refs/heads/{branch}^{{commit}}")
+        except GitError:
+            return ""
+
+    def _history(self, tip: str, commits: int) -> tuple[list[bytes], bytes]:
+        """What the last commits hold and say, and the parent of the first one of them."""
+        args = ("log", "-z", "--no-show-signature", f"-{commits}", tip)
+        first = self._theirs(*args, "--format=%P").split(b"\0")[commits - 1 :]
+        return self._theirs(*args, "--format=%T %B").split(b"\0"), b"".join(first)
 
     def _setting(self, key: str) -> str:
         try:
             return self._ask("config", key)
         except GitError:
             return ""
-
-    def _free_branch(self, name: str) -> str:
-        for candidate in (name, *(f"{name}-{n}" for n in range(2, 1000))):
-            try:
-                self._theirs("rev-parse", "--verify", "-q", f"refs/heads/{candidate}")
-            except GitError:
-                return candidate
-        raise GitError(f"every branch name after {name} is taken")
 
 
 def _identity(name: str, email: str) -> dict[str, str]:

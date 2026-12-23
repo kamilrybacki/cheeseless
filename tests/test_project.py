@@ -73,7 +73,7 @@ def test_a_task_is_the_last_commit_and_the_contract_in_the_checkout(repo: Path) 
 
 def test_nothing_is_opened_without_a_commit_or_a_contract(repo: Path) -> None:
     git(repo, "checkout", "-q", "--orphan", "new")
-    with pytest.raises(GitError, match="commit your work first"):
+    with pytest.raises(GitError, match="Commit what there is"):
         Project.find(repo).open(reference=True)
     (repo / CONTRACT / "spec.md").unlink()
     with pytest.raises(ContractError, match=r"spec\.md is missing"):

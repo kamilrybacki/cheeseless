@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-from collections.abc import Iterable, Mapping
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from cheeseless.contract import Contract
@@ -75,7 +76,10 @@ def malformed(contract: Contract, report: Report) -> list[str]:
     """Problems with the tests themselves, whatever program they ran against."""
     problems = [f"could not be collected: {error}" for error in report.errors]
     if report.timed_out:
-        problems.append("the tests ran out of time: they need fewer or shorter calls")
+        problems.append(
+            f"the tests did not finish in {report.seconds / 60:.0f} minutes: they need fewer or "
+            "shorter calls"
+        )
     if not report.tests and not problems:
         problems.append("there are no tests: put them in acceptance/hidden/test_*.py")
     known = ", ".join(contract.ids)
@@ -171,6 +175,26 @@ def judge(contract: Contract, report: Report, seed: str) -> Verdict:
 def flaky(first: Report, second: Report) -> list[str]:
     before = {t.id: t.outcome for t in first.tests}
     return [t.id for t in second.tests if before.get(t.id) != t.outcome]
+
+
+def majority(runs: Sequence[Report]) -> Report:
+    """One report of several runs of the same tests: a test did what it did in most of them."""
+    passes = Counter(t.id for run in runs for t in run.tests if t.passed)
+    tests: dict[str, TestResult] = {}
+    for test in (t for run in runs for t in run.tests):
+        if test.passed == (2 * passes[test.id] > len(runs)):
+            tests[test.id] = test
+    late = 2 * sum(run.timed_out for run in runs) > len(runs)
+    return Report(tuple(tests.values()), (), late, sum(run.seconds for run in runs))
+
+
+def always(report: Report) -> Call | None:
+    """How every start of the program ended, if no test passed and it was the same each time."""
+    calls = [call for test in report.tests for call in test.calls]
+    ends = {(call.code, call.out, call.err) for call in calls}
+    if len(ends) != 1 or calls[0].timed_out or any(t.passed for t in report.tests):
+        return None
+    return calls[0]
 
 
 def hints(report: Report) -> Iterable[tuple[str, str]]:

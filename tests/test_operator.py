@@ -24,6 +24,7 @@ from cheeseless.engines.process import Process
 from cheeseless.journal import exclusive
 from cheeseless.operator import Operator, OperatorError, Reply, advance
 from cheeseless.state import CODER, OPERATOR, REFERENCE, WRITER
+from cheeseless.trees import GitError, Trees
 from tests.e2e.world import CRITERIA, GOOD, IGNORES_SEP, SPEC, TESTS, World, writes
 
 HIDDEN = "acceptance/hidden/test_slug.py"
@@ -123,7 +124,7 @@ def judged(world: World, tree: str, **more: Any) -> dict[str, Any]:
 
 
 def test_outside_a_repository(tmp_path: Path) -> None:
-    with pytest.raises(OperatorError, match="not in a git repository.*git init"):
+    with pytest.raises(OperatorError, match="not in a git repository.*git init(.|\n)*fatal: not a"):
         Operator(tmp_path)
 
 
@@ -159,8 +160,36 @@ def test_a_repository_without_a_commit(tmp_path: Path, world: World) -> None:
     fresh = tmp_path / "fresh"
     subprocess.run(["git", "init", "-q", str(fresh)], check=True)
     Operator(fresh).contract(SPEC, CRITERIA)
-    with pytest.raises(OperatorError, match="commit what there is"):
+    with pytest.raises(OperatorError, match="Commit what there is"):
         Operator(fresh).step(wait=0)
+
+
+def test_a_tool_that_no_box_has_is_named_before_anybody_is_paid(world: World) -> None:
+    needs = CRITERIA.replace("run: [python3,", "build: [[npn, ci]]\nrun: [python3,")
+    operator = Operator(world.repo)
+    written = operator.contract(criteria=needs).text
+    assert "is valid" in written
+    assert "this machine is not ready for it: npn: command not found in a box" in written
+    with pytest.raises(OperatorError, match=r"npn: command not found(.|\n)*config\.toml"):
+        operator.step(wait=0)
+    assert not world.project.tasks()
+
+
+def test_what_the_agents_will_not_find_in_their_project_is_named(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    library = world.root / "library"
+    subprocess.run(["git", "clone", "-q", str(world.repo), str(library)], check=True)
+    world.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", str(library), "lib")
+    world.git("commit", "-q", "-m", "a library")
+
+    def fails(_trees: Trees) -> list[str]:  # as with files for git-lfs where it is not installed
+        raise GitError("git status: fatal: the remote end hung up unexpectedly")
+
+    monkeypatch.setattr(Trees, "dirty", fails)
+    reply = Operator(world.repo).step(wait=0)
+    assert "submodules are empty directories for every agent: lib" in reply.text
+    assert "cannot tell whether something is not committed: git status: fatal:" in reply.text
 
 
 def test_what_is_not_committed_is_named_when_the_task_opens(world: World) -> None:
@@ -357,11 +386,38 @@ def test_stop_ends_the_work_and_step_goes_on(world: World) -> None:
     working(world, 1, WRITER)
     stopped = operator.stop()
     assert stopped.data["state"] == "ready"
-    assert "the operator stopped it" in stopped.text
+    assert "test writer, turn 1 (#1): stopped by you after" in stopped.text
     assert not turns.alive(world.task.turn_dir(1, WRITER))
     assert "nothing was running" in operator.stop().text
     assert "no problems" in operator.step(wait=60).text
     assert "the operator stopped it" in world.prompts(WRITER)[1]
+
+
+def test_stop_ends_only_workers(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another command may hold the task for a moment, in an MCP server that has to live on."""
+    killed: list[int] = []
+    monkeypatch.setattr("cheeseless.operator.os.kill", lambda pid, _signal: killed.append(pid))
+    monkeypatch.setattr("cheeseless.operator._STOP_SECONDS", 0.3)
+    with exclusive(world.task.lock):
+        Operator(world.repo).stop()
+    assert killed == []
+
+
+def test_after_switching_branches_the_other_task_is_not_forgotten(world: World) -> None:
+    world.play(WRITER, HOLD)
+    operator = Operator(world.repo)
+    operator.step(wait=0)
+    working(world, 1, WRITER)
+    world.contract(criteria=CRITERIA.replace("task: slug", "task: other"))
+    found = operator.status()
+    assert found.data["task"] == "other" and found.data["state"] == "no-task"
+    assert "task slug is running as well" in found.text
+    world.play(WRITER, "pass")
+    assert "task slug is running as well" in operator.step(wait=0).text
+    operator.stop()
+    world.contract()
+    assert operator.status().data["state"] == "running"
+    assert "stopped by you" in operator.stop().text
 
 
 def test_a_turn_that_the_operator_starts_by_hand(world: World) -> None:
@@ -480,6 +536,78 @@ def test_a_limit_is_lifted_only_on_request(world: World) -> None:
     assert "more turns were allowed" in lifted.text and lifted.data["state"] == "running"
 
 
+@pytest.mark.parametrize(
+    ("reason", "cure"),
+    [
+        (turns.OUT_OF_TIME, "a turn has 1 minutes: raise `turn_minutes` in"),
+        (turns.VANISHED, "a restart, a lack of memory"),
+        ("it exited with status 1: 401", "often an expired login"),
+    ],
+)
+def test_an_agent_that_fails_for_different_reasons(world: World, reason: str, cure: str) -> None:
+    ready_to_lock(world)
+    operator = Operator(world.repo)
+    operator.approve(by="Kamil")
+    record(world, *[turn(CODER, world.state.spec, ok=False, reason=reason)] * 3)
+    needs = operator.status()
+    assert needs.data["needs"]["kind"] == "agent" and reason in needs.data["needs"]["text"]
+    assert cure in needs.data["next"]
+
+
+def test_a_build_that_needs_something_of_this_machine(world: World) -> None:
+    """Nobody but the operator can help: the log says what is missing, and `step` tries again."""
+    tool = world.root / "tools" / "compiler"
+    tool.parent.mkdir()
+    tool.touch()
+    world.contract(criteria=CRITERIA.replace("run:", f"build: [[ls, {tool}]]\nrun:"))
+    world.happy()
+    operator = Operator(world.repo)
+    checked = operator.step(wait=60)
+    assert "The project as it is now does not build in a box." in checked.text
+    assert f"    $ ls {tool}\n" in checked.text
+    operator.step(wait=60)
+    stalled = operator.step(wait=60)
+    assert (stalled.data["needs"]["kind"], stalled.data["stage"]) == ("stalled", "reference")
+    assert "The reference's program does not build" in stalled.data["needs"]["text"]
+    assert f"> $ ls {tool}\n" in stalled.data["needs"]["text"]
+    assert "add it to [sandbox] in" in stalled.data["next"]
+    settings = world.root / "config" / "cheeseless" / "config.toml"
+    settings.write_text(f'{settings.read_text()}[sandbox]\nmounts = ["{tool.parent}"]\n')
+    again = Operator(world.repo).step(wait=60)
+    assert again.data["needs"]["kind"] == "approval", again.text
+    assert len(world.prompts(REFERENCE)) == 2 and len(world.prompts(WRITER)) == 1
+
+
+def test_a_coder_that_does_not_keep_its_hands_off(world: World) -> None:
+    ready_to_lock(world)
+    world.play(CODER, writes(".github/x.yml", "a: b\n") + writes("slug.py", GOOD), "pass")
+    operator = Operator(world.repo)
+    operator.approve(by="Kamil")
+    assert "the coder's program cannot be handed over as it is" in operator.step(wait=60).text
+    stalled = operator.step(wait=60)
+    assert "> - .github/x.yml" in stalled.data["needs"]["text"]
+    assert stalled.data["next"].startswith("tell the coder what it has to undo, with")
+
+
+def test_a_contract_that_the_test_writer_broke_stays_out_of_the_checkout(world: World) -> None:
+    broken = CRITERIA.replace("description: Words", "description: Note: words")
+    world.play(WRITER, writes(HIDDEN, TESTS) + writes("acceptance/contract/criteria.yaml", broken))
+    world.play(WRITER, writes("acceptance/contract/criteria.yaml", CRITERIA))
+    operator = Operator(world.repo)
+    assert "1 problem(s)" in operator.step(wait=60).text
+    assert (world.repo / "acceptance/contract/criteria.yaml").read_text() == CRITERIA
+    assert "no problems" in operator.step(wait=60).text
+
+
+def test_an_edit_that_cannot_be_used_is_named_while_the_work_goes_on(world: World) -> None:
+    world.play(WRITER, HOLD)
+    operator = Operator(world.repo)
+    operator.step(wait=0)
+    working(world, 1, WRITER)
+    world.contract(criteria="task: slug\n")
+    assert "acceptance/contract cannot be used as it is" in operator.wait(0).text
+
+
 def test_the_test_writer_leaves_its_problems(world: World) -> None:
     whole = world.state.acceptance
     problem = "hidden/test_slug.py::test_underscore is skipped"
@@ -490,6 +618,17 @@ def test_the_test_writer_leaves_its_problems(world: World) -> None:
     assert "1 problem(s)" in stalled.data["needs"]["text"]
     assert "cheeseless log --hidden" in stalled.data["next"]
     assert "test_underscore" not in seen(stalled)
+
+
+def test_time_that_runs_backwards_is_no_time(world: World) -> None:
+    """The clock of a laptop is set right after it wakes up."""
+    world.play(WRITER, HOLD)
+    operator = Operator(world.repo)
+    operator.step(wait=0)
+    working(world, 1, WRITER)
+    view = operator._view(world.task)
+    view.lines[-1]["at"] = "2999-01-01T00:00:00+00:00"
+    assert view.data(0)["doing"].endswith(", 0 s")
 
 
 def test_nobody_moves_after_the_reference_failed(world: World) -> None:
@@ -600,7 +739,9 @@ def test_events_in_words() -> None:
         {"type": "mail", "from": "host", "to": WRITER, "kind": "problems", "text": "x is wrong"},
         {"type": "checked", "acceptance": "a1", "problems": [], "tests": {"a": 2, "b": 3}},
         turn(REFERENCE, "s1", ok=False, reason="API error\n429", seconds=12, refused=["pypi.org"]),
-        {"type": "crosschecked", "acceptance": "a1", "tree": "r", "failed": ["build"]},
+        {"type": "crosschecked", "acceptance": "a1", "tree": "r", "failed": [], "reason": "build"},
+        {"type": "crosschecked", "acceptance": "a1", "tree": "r", "failed": ["x", "y"],
+         "criteria": ["a"], "late": 20},
         {"type": "locked", "acceptance": "a1", "by": "Kamil", "seed": "secret-seed"},
         {"type": "judged", "acceptance": "a1", "tree": "c", "passed": False, "failed": [],
          "held": [], "reason": "build"},
@@ -618,7 +759,9 @@ def test_events_in_words() -> None:
         "the host checked the tests: 5 tests for 2 criteria, no problems",
         "reference, turn 1 (#2): failed after 12 s: API error 429; it asked for hosts it may not "
         "reach: pypi.org",
-        "the reference's program does not build; it gets the build log",
+        "the reference's program does not build; the reference is told",
+        "the reference's program fails 2 test(s) of a (they did not finish in 20 minutes, "
+        "`suite_minutes`); the test writer compares them with the spec",
         "the tests were approved by Kamil and locked",
         "round 1: the coder's program does not build, so nothing was tested",
         "round 2: all 2 criteria pass, held-back tests included",

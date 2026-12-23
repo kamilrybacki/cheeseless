@@ -82,6 +82,14 @@ def test_a_pipe_that_closes_early_is_no_error(world: World) -> None:
     assert done.stdout.startswith("# Guide") and done.stderr == ""
 
 
+def test_a_character_that_the_terminal_does_not_have(world: World) -> None:
+    world.contract(criteria=CRITERIA.replace("id: sep", "id: żółw"))
+    argv = [sys.executable, "-m", "cheeseless", "status"]
+    env = {**os.environ, "PYTHONIOENCODING": "iso8859-1"}
+    done = subprocess.run(argv, env=env, capture_output=True)
+    assert done.returncode == 0 and b"?\xf3?w" in done.stdout
+
+
 def test_help_lists_what_people_use(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit):
         cli.main(["--help"])
@@ -205,6 +213,14 @@ def test_init_keeps_what_is_there_and_its_contract_cannot_start_by_accident(
     filled = filled.replace("task: ", "task: slug").replace("id:", "id: join")
     world.contract(SPEC, filled.replace("description:", "description: joins words"))
     assert cli.main(["contract"]) == 0
+
+
+def test_init_where_nothing_can_be_written(
+    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(world.repo / "README.md"))
+    assert cli.main(["init"]) == 1
+    assert "cheeseless: cannot write" in capsys.readouterr().err
 
 
 def test_init_outside_a_repository(

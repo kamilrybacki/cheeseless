@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import io
 import json
 import os
 import shutil
@@ -27,6 +28,9 @@ _NEEDED = 3
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    for stream in (sys.stdin, sys.stdout):  # not every terminal has every character
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(errors="replace")
     try:
         code = int(args.run(args))
         sys.stdout.flush()
@@ -140,7 +144,7 @@ def _read(name: str | None) -> str:
     if not name:
         return ""
     try:
-        return sys.stdin.read() if name == "-" else Path(name).read_text()
+        return sys.stdin.read() if name == "-" else Path(name).read_text("utf-8", "replace")
     except OSError as exc:
         raise OperatorError(str(exc)) from exc
 
@@ -188,7 +192,7 @@ def _advance(args: argparse.Namespace) -> int:
 
 
 def _guide(_args: argparse.Namespace) -> int:
-    print(Path(__file__).with_name("guide.md").read_text(), end="")
+    print(Path(__file__).with_name("guide.md").read_text("utf-8"), end="")
     return 0
 
 
@@ -260,27 +264,30 @@ Prefer to do it yourself? Fill in acceptance/contract, then: cheeseless run"""
 
 
 def _init(_args: argparse.Namespace) -> int:
-    file = user_file()
-    if file.exists():
-        print(f"kept     {file}")
-    else:
-        file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_text(_settings())
-        print(f"written  {file}")
+    settings = user_file()
+    _create(settings, {settings: _settings()})
     try:
         folder = _here().project.contract_dir
     except OperatorError:
         print("skipped  the contract to fill in: this directory is not in a git repository")
     else:
-        if folder.exists():
-            print(f"kept     {folder}")
-        else:
-            folder.mkdir(parents=True)
-            (folder / SPEC_FILE).write_text(_SPEC)
-            (folder / CRITERIA_FILE).write_text(_CRITERIA)
-            print(f"written  {folder}")
+        _create(folder, {folder / SPEC_FILE: _SPEC, folder / CRITERIA_FILE: _CRITERIA})
     print(_NEXT)
     return 0
+
+
+def _create(place: Path, files: Mapping[Path, str]) -> None:
+    """Write ``files``, unless there is something at ``place`` already."""
+    try:
+        if place.exists():
+            print(f"kept     {place}")
+            return
+        for file, text in files.items():
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(text)
+        print(f"written  {place}")
+    except OSError as exc:
+        raise OperatorError(f"cannot write {place}: {exc.strerror}") from exc
 
 
 def _settings() -> str:

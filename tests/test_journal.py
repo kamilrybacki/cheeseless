@@ -165,17 +165,18 @@ with exclusive(Path(sys.argv[1])):
 """
 
 
-def test_the_lock_names_its_holder_and_dies_with_it(tmp_path: Path) -> None:
+def test_the_lock_dies_with_its_holder(tmp_path: Path) -> None:
     lock = tmp_path / "task" / "lock"
     with _child(_HOLDER, lock) as holder:
-        with pytest.raises(JournalError, match=rf"active \(pid {holder.pid}\)"), exclusive(lock):
+        with pytest.raises(JournalError, match="another run"), exclusive(lock):
             pytest.fail("two runs at once")
         holder.send_signal(signal.SIGKILL)
         holder.wait()
-        with exclusive(lock):
-            assert lock.read_text() == str(os.getpid())
+        with exclusive(lock) as handle:
+            assert lock.read_text() == ""
+            print("the pid of a child", file=handle, flush=True)
     with exclusive(lock):
-        pass
+        assert lock.read_text() == ""
 
 
 def test_the_lock_is_free_after_an_error_inside(tmp_path: Path) -> None:

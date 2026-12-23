@@ -31,7 +31,9 @@ from cheeseless.journal import JournalError, exclusive
 from cheeseless.loop import Loop
 from cheeseless.project import Project, Task, summary
 from cheeseless.replies import FOLDER, NAMES, Reply, Story, View, bullets, no_task, reply
+from cheeseless.sandbox import SandboxError
 from cheeseless.state import AGENTS, REFERENCE, WRITER, State, next_step
+from cheeseless.suite import tools
 from cheeseless.trees import GitError
 
 __all__ = ["Operator", "OperatorError", "Reply", "advance"]
@@ -41,7 +43,10 @@ _LOCK_PATIENCE = 0.5
 _STOP_SECONDS = 10.0
 _LOG = "worker.log"
 _HEARD = "heard"
-_KNOWN = (ConfigError, ContractError, EngineError, GitError, JournalError, OSError)
+_KNOWN = (
+    *(ConfigError, ContractError, EngineError, GitError),
+    *(JournalError, SandboxError, OSError),
+)
 
 
 class OperatorError(RuntimeError):
@@ -73,8 +78,9 @@ class Operator:
             self.project = Project.find(start)
         except GitError as exc:
             raise OperatorError(
-                f"{start} is not in a git repository. cheeseless works on a repository with at "
-                "least one commit: go to the project, or create one with `git init`."
+                f"{start} is not in a git repository that can be used. cheeseless works on one "
+                "with at least one commit: go to the project, or create one with `git init`.\n"
+                f"{exc}"
             ) from exc
 
     @cached_property
@@ -139,14 +145,17 @@ class Operator:
         for name, text in ((SPEC_FILE, spec), (CRITERIA_FILE, criteria)):
             if text.strip():
                 folder.mkdir(parents=True, exist_ok=True)
-                (folder / name).write_text(text.rstrip("\n") + "\n")
+                (folder / name).write_text(text.rstrip("\n") + "\n", "utf-8", "replace")
         found = self._contract()
-        return self._status(
-            [
-                f"{FOLDER} is valid: task {found.task}, started with `{' '.join(found.run)}`, "
-                f"{len(found.ids)} criteria: {', '.join(found.ids)}"
-            ]
-        )
+        notes = [
+            f"{FOLDER} is valid: task {found.task}, started with `{' '.join(found.run)}`, "
+            f"{len(found.ids)} criteria: {', '.join(found.ids)}"
+        ]
+        try:
+            self._tools(found)
+        except SandboxError as exc:
+            notes.append(f"this machine is not ready for it: {exc}")
+        return self._status(notes)
 
     @_plainly
     def step(
@@ -159,7 +168,8 @@ class Operator:
         ``approved`` locks tests that pass every check without asking.
         """
         if self.project.contract_dir.is_dir():
-            self._contract()  # an edit that cannot be used must not go unnoticed
+            # An edit that cannot be used must not go unnoticed, and no turn is paid for in vain.
+            self._tools(self._contract())
         notes: list[str] = []
         task = self.project.task()
         if task is None:
@@ -285,25 +295,38 @@ class Operator:
                 "contract`. `cheeseless guide` shows what belongs in it."
             ) from exc
 
+    def _tools(self, contract: Contract) -> None:
+        tools(contract, self.config.sandbox, [*contract.build, contract.run])
+
     def _open(self) -> Task:
         task = Task(self.project, self.project.root / self._contract().task)
         task.root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        try:
-            with _hold(task):  # somebody else may be opening it as well
-                return self.project.task() or self.project.open(reference=self.config.reference)
-        except GitError as exc:
-            raise OperatorError(
-                f"{exc}\nA task starts from the last commit. If there is none yet, commit what "
-                "there is, or `git commit --allow-empty -m start`."
-            ) from exc
+        with _hold(task):  # somebody else may be opening it as well
+            return self.project.task() or self.project.open(reference=self.config.reference)
 
     def _left_out(self, task: Task) -> list[str]:
-        """The task starts from a commit, so work that is not committed is not part of it."""
-        if not (paths := task.trees.dirty()):
-            return []
+        """What the project has and no agent will see: a task starts from the files of a commit."""
+        notes = []
+        if modules := task.trees.nested(task.projection(task.state().baseline)):
+            notes.append(f"submodules are empty directories for every agent: {summary(modules)}")
+        try:
+            paths = task.trees.dirty()
+        except GitError as exc:
+            return [*notes, f"cheeseless cannot tell whether something is not committed: {exc}"]
+        if paths:
+            notes.append(
+                f"not committed, so no agent will see it: {summary(paths)}. If it matters, run "
+                f"`cheeseless stop`, commit it, and start over with another `task` name in {FOLDER}"
+            )
+        return notes
+
+    def _elsewhere(self, name: str) -> list[str]:
+        """To switch branches can switch tasks, too, and what was running keeps running."""
+        others = [task.name for task in self.project.tasks() if task.name != name and _busy(task)]
         return [
-            f"not committed, so no agent will see it: {summary(paths)}. If it matters, run "
-            f"`cheeseless stop`, commit it, and start over with another `task` name in {FOLDER}"
+            f"task {other} is running as well. Commands are about the task that {FOLDER} names "
+            f"now: to follow {other} or to stop it, go back to the branch where you started it"
+            for other in others
         ]
 
     def _turn(self, view: View, number: int, last: int, hidden: bool) -> dict[str, str]:
@@ -321,17 +344,20 @@ class Operator:
             )
         directory = view.task.turn_dir(number, role)
         transcript, end = directory / turns.TRANSCRIPT, turns.result(directory)
-        lines = transcript.read_text().splitlines() if transcript.exists() else []
+        there = transcript.exists()
+        lines = transcript.read_text("utf-8", "replace").splitlines() if there else []
         more = [f"[... {len(lines) - last} lines before this: use -n]"] if len(lines) > last else []
         return {"transcript": "\n".join([*more, *lines[-last:]]), "said": end.text if end else ""}
 
     def _end_worker(self, task: Task) -> None:
         for number in (signal.SIGTERM, signal.SIGKILL):
-            deadline = time.monotonic() + _STOP_SECONDS
-            with suppress(ProcessLookupError):
-                if _busy(task):
-                    os.kill(int(task.lock.read_text()), number)
+            deadline, told = time.monotonic() + _STOP_SECONDS, False
             while _busy(task) and time.monotonic() < deadline:
+                pid = task.lock.read_text().strip()  # of a worker; other commands write none
+                if pid and not told:
+                    with suppress(ProcessLookupError):
+                        os.kill(int(pid), number)
+                    told = True
                 time.sleep(0.05)
         (task.root / _LOG).unlink(missing_ok=True)  # it did not crash
 
@@ -344,7 +370,8 @@ class Operator:
         agent = view.state.agent.get(role) or self.config.roles[role].name
         event = {"type": "turn", "role": role, "agent": agent, "ok": False, "session": end.session}
         event |= {"seconds": round(end.seconds), "cost": end.cost, "refused": list(end.refused)}
-        view.task.journal.append("turn", [{**event, "reason": "the operator stopped it"}])
+        event |= {"reason": "the operator stopped it", "stopped": True}
+        view.task.journal.append("turn", [event])
 
     def _check_role(self, role: str, state: State) -> None:
         roles = [r for r in AGENTS if r != REFERENCE or state.with_reference]
@@ -355,14 +382,18 @@ class Operator:
         task = self.project.task()
         if task is not None:
             view = self._view(task)
-            return reply(view.data(view.decided() - 1, [*notes, *self._edited(task, view.state)]))
+            return reply(view.data(view.decided() - 1, [*notes, *self._aside(task, view.state)]))
         try:
             name = self.project.contract().task
         except ContractError as exc:
             name = ""
             if self.project.contract_dir.is_dir():
                 notes = [*notes, f"{FOLDER} cannot be used yet: {exc}"]
-        return reply(no_task(name, notes))
+        return reply(no_task(name, [*notes, *self._elsewhere(name)]))
+
+    def _aside(self, task: Task, state: State) -> list[str]:
+        """What is no event of this task, but may be news to the operator."""
+        return [*self._edited(task, state), *self._elsewhere(task.name)]
 
     def _edited(self, task: Task, state: State) -> list[str]:
         """What becomes of a contract in the checkout that is not the one the task has."""
@@ -380,7 +411,7 @@ class Operator:
         loop = self._loop(task)
         loop.absorb()
         step = next_step(loop.state, self.config.limits)
-        if step.needs in ("agent", "machine"):
+        if step.needs in ("agent", "machine", "stalled"):
             task.journal.append("retry", [{"type": "retry"}])
         elif step.needs == "limit" and more:
             task.journal.append("granted", [{"type": "granted"}])
@@ -430,7 +461,7 @@ class Operator:
         """Everything the operator has not heard yet."""
         view, heard = self._view(task), self._heard(task)
         self._mark(task, len(view.lines))
-        return reply(view.data(heard, notes))
+        return reply(view.data(heard, [*notes, *self._aside(task, view.state)]))
 
     @staticmethod
     def _heard(task: Task) -> int:

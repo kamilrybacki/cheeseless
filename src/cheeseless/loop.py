@@ -18,6 +18,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from cheeseless import prompts, suite, turn
 from cheeseless.config import AgentConfig, Config, ConfigError
@@ -29,9 +30,11 @@ from cheeseless.results import (
     Report,
     TestResult,
     Verdict,
+    always,
     flaky,
     hints,
     judge,
+    majority,
     malformed,
     too_weak,
 )
@@ -51,18 +54,21 @@ from cheeseless.trees import ACCEPTANCE, CONTRACT, FILE_LIMIT, TREE_LIMIT, GitEr
 
 _POLL_SECONDS = 0.5
 _LETTER_LIMIT = 20_000
+_LOG_LIMIT = 1500  # characters of a build log that the operator gets to see: the last ones
 _GIVEN = "given.json"  # in a turn's directory: what the turn was prepared from
 _DOES_NOTHING = ("/bin/true",)
 
 
 @dataclass(frozen=True, slots=True)
 class _Ruling:
-    """What the coder is told about one version of its code, and what that is based on."""
+    """What the author of one version of the code is told about it, and what that is based on."""
 
     text: str
     found: Verdict = field(default_factory=Verdict)
     failing: tuple[TestResult, ...] = ()
-    reason: str = ""  # why nothing was tested: "files" or "build"
+    reason: str = ""  # why it could not be tested, one of state.UNTESTED
+    log: str = ""  # ... and what the machine said, for the operator
+    late: float = 0  # the tests did not finish in so many minutes
 
 
 def _mail(sender: str, to: str, kind: str, text: str, about: str = "") -> Event:
@@ -138,7 +144,7 @@ class Loop:
             replaced = task.trees.diff(state.shown, state.spec) if state.shown != state.spec else ""
             event = {**task.acceptance_event(OPERATOR), "replaced": replaced[:_LETTER_LIMIT]}
             self._record("edit", [event])
-        elif state.shown != state.spec and not self._strays():
+        elif state.shown != state.spec and not self._unusable():
             if theirs != state.spec:
                 task.give_contract(state.spec)
             self._record("show", [{"type": "shown", "spec": state.spec}])
@@ -234,8 +240,9 @@ class Loop:
         """What makes a role a role: the only difference between their boxes."""
         work = self._workspace(role)
         outbox = self.task.root / "outbox" / role
-        clear(outbox)
-        outbox.mkdir(parents=True)
+        if role not in self.state.last_failure:  # or the last try may have left a letter there
+            clear(outbox)
+        outbox.mkdir(parents=True, exist_ok=True)
         out = Mount(outbox, prompts.OUTBOX, "rw")
         inside = f"{WORK}/{ACCEPTANCE}"
         if role == WRITER:
@@ -269,7 +276,8 @@ class Loop:
             if found is not None:
                 return found
             if running and not alive:
-                return turn.TurnResult(False, "its process ended without leaving a result")
+                turn.stop(directory)  # which cleans up what it could not
+                return turn.TurnResult(False, turn.VANISHED)
             running = running or alive
             if not running and time.monotonic() - begun > self.engine.patience:
                 turn.stop(directory)  # so that it cannot start late, next to its successor
@@ -387,13 +395,13 @@ class Loop:
     def _check(self, _step: Step) -> None:
         state = self.state
         told: list[str] = []
-        counts: dict[str, int] = {}
+        seen: dict[str, Any] = {}
         if not (found := self._unusable()):
             contract = self.task.contract(state.acceptance)
             told = self._giveaways()
-            found, counts = self._try_out(contract)
+            found, seen = self._try_out(contract)
         fact = {"type": "checked", "acceptance": state.acceptance, "problems": found}
-        events: list[Event] = [{**fact, "tests": counts, "told": told}]
+        events: list[Event] = [{**fact, **seen, "told": told}]
         if found:
             events.append(_mail(HOST, WRITER, "problems", prompts.problems(found)))
         if told:
@@ -418,11 +426,15 @@ class Loop:
         same = contract.task == state.task
         return [] if same else [f"criteria.yaml: the task must stay {state.task!r}"]
 
-    def _try_out(self, contract: Contract) -> tuple[list[str], dict[str, int]]:
-        """Run the tests where most of them have to fail. What is wrong, and tests per criterion."""
+    def _try_out(self, contract: Contract) -> tuple[list[str], dict[str, Any]]:
+        """Run the tests where most of them have to fail. What is wrong, and what was seen."""
         state = self.state
         with self._bench(self._projection()) as (tests, code):
-            self._build(contract, code)  # a starting point that does not build fails every test
+            built = self._build(contract, code)
+            log = built.log[-_LOG_LIMIT:]
+            if not built.ok and any(c.regression for c in contract.criteria):
+                raise SandboxError(f"the project as it is now does not build in a box: {log}")
+            # Otherwise that fails every test, as it should. The build may need what is not written.
             start = self._try(contract, tests, code)
             found = malformed(contract, start)
             for hint, test in {hint: test for test, hint in hints(start)}.items():
@@ -433,7 +445,8 @@ class Loop:
             if not found:
                 nothing = self._try(contract, tests, code, _DOES_NOTHING)
                 found = too_weak(contract, start, nothing)
-        return found, {c: sum(t.criterion == c for t in start.tests) for c in contract.ids}
+        counts = {c: sum(t.criterion == c for t in start.tests) for c in contract.ids}
+        return found, {"tests": counts, "log": log, "late": self._late(start)}
 
     def _giveaways(self) -> list[str]:
         """Hidden values in text that was added to the public contract.
@@ -453,27 +466,66 @@ class Loop:
         contract = self.task.contract(state.acceptance)
         tree = state.tree[REFERENCE]
         fact = {"type": "crosschecked", "acceptance": state.acceptance, "tree": tree}
-        if nested := self._nested(tree):
-            note = _mail(HOST, REFERENCE, "files", prompts.nested(nested))
-            self._record("crosscheck", [{**fact, "failed": ["files"]}, note])
+        nested = self._nested(tree)
+        fault = self._refused(prompts.nested(nested)) if nested else None
+        if not fault:
+            with self._bench(tree) as (tests, code):
+                fault = self._unbuilt(contract, code)
+                if not fault:
+                    first, second = self._twice(contract, tests, code)
+                    fault = self._dead(contract, second, code)
+        if fault:
+            event: Event = {**fact, "failed": [], "reason": fault.reason, "log": fault.log}
+            self._record("crosscheck", [event, _mail(HOST, REFERENCE, fault.reason, fault.text)])
             return
-        with self._bench(tree) as (tests, code):
-            built = self._build(contract, code)
-            if not built.ok:
-                note = _mail(HOST, REFERENCE, "build", prompts.build_failed(built.log))
-                self._record("crosscheck", [{**fact, "failed": ["build"]}, note])
-                return
-            first = self._try(contract, tests, code)
-            second = self._try(contract, tests, code)
-        shaky = flaky(first, second)
+        late = self._late(first, second)
+        shaky = [] if late else flaky(first, second)  # what did not run is no riddle
         failing = [t for t in second.failing() if t.id not in shaky]
         names = [*shaky, *(t.id for t in failing), *second.errors]
         criteria = sorted({t.criterion for t in second.tests if t.id in names and t.criterion})
-        events: list[Event] = [{**fact, "failed": names, "criteria": criteria}]
+        events: list[Event] = [{**fact, "failed": names, "criteria": criteria, "late": late}]
         if names:
-            text = prompts.disagreement(failing, shaky, second.errors)
+            text = prompts.disagreement(failing, shaky, second.errors, late)
             events.append(_mail(HOST, WRITER, "crosscheck", text, about=REFERENCE))
         self._record("crosscheck", events)
+
+    def _twice(self, contract: Contract, tests: Path, code: Path) -> tuple[Report, Report]:
+        """Two runs that should be the same. One that uses up all the time says enough."""
+        for _ in range(2):  # a bad moment of this machine is no flaky test
+            first = self._try(contract, tests, code)
+            second = first if first.timed_out else self._try(contract, tests, code)
+            if second.timed_out or not flaky(first, second):
+                break
+        return first, second
+
+    def _late(self, *runs: Report) -> float:
+        """The minutes that the tests had, if they did not finish in them; or 0."""
+        return self.config.limits.suite_minutes if any(run.timed_out for run in runs) else 0
+
+    @staticmethod
+    def _refused(text: str) -> _Ruling:
+        return _Ruling(text, reason="files", log=text[:_LOG_LIMIT])
+
+    def _unbuilt(self, contract: Contract, code: Path) -> _Ruling | None:
+        built = self._build(contract, code)
+        if built.ok:
+            return None
+        return _Ruling(prompts.build_failed(built.log), reason="build", log=built.log[-_LOG_LIMIT:])
+
+    def _dead(self, contract: Contract, report: Report, code: Path) -> _Ruling | None:
+        """A program that ends the same way whatever it is given: that is no verdict on the spec.
+
+        What its author is told comes from one more start, without anything that a test uses.
+        """
+        ends = always(report)
+        if ends is None:
+            return None
+        limit = self.config.limits.call_seconds
+        bare = suite.bare_start(contract, code, self.config.sandbox, timeout=limit)
+        if (bare.code, bare.out, bare.err) != (ends.code, ends.out, ends.err):
+            return None
+        log = "\n".join([bare.out, bare.err, f"[exit code {bare.code}]"]).strip()
+        return _Ruling(prompts.dead(contract, bare), reason="start", log=log[-_LOG_LIMIT:])
 
     def _lock(self, _step: Step) -> None:
         self.approve("cheeseless (approved in advance)")
@@ -496,6 +548,8 @@ class Loop:
             "failed": list(found.failed),
             "held": list(found.held),
             "reason": ruling.reason,
+            "log": ruling.log,
+            "late": ruling.late,
         }
         events: list[Event] = [fact]
         if not fact["passed"]:
@@ -505,24 +559,37 @@ class Loop:
         stuck = [c for c, count in rounds.items() if count >= limit]
         about = [t for t in ruling.failing if t.criterion in (stuck or found.failed)]
         review = prompts.review(about, max(rounds.values(), default=1))
-        self._review_file().write_text(review)
+        self._review_file().write_text(review, "utf-8", "replace")
         if stuck:
             events += self._ask_for_review(review, code)
         self._record("judge", events)
 
     def _rule(self, contract: Contract, code: str) -> _Ruling:
         if refusal := self._refusal(code):
-            return _Ruling(refusal, reason="files")
+            return self._refused(refusal)
         with self._bench(code) as (tests, project):
-            built = self._build(contract, project)
-            if not built.ok:
-                return _Ruling(prompts.build_failed(built.log), reason="build")
-            report = self._try(contract, tests, project)
-        if report.errors:  # these tests have run before, so this is not the program's doing
-            raise SandboxError(f"the tests could not be run: {report.errors[0]}")
+            if fault := self._unbuilt(contract, project):
+                return fault
+            report = self._settled(contract, tests, project)
+            if fault := self._dead(contract, report, project):
+                return fault
         found = judge(contract, report, self.state.seed)
         text = prompts.verdict(contract, found, timed_out=report.timed_out)
-        return _Ruling(text, found, report.failing())
+        return _Ruling(text, found, report.failing(), late=self._late(report))
+
+    def _settled(self, contract: Contract, tests: Path, project: Path) -> Report:
+        """What the tests say. A failure counts when it happens twice, in case it was a bad moment
+        of this machine; when two runs differ, a third one decides. Only a run that uses up all the
+        time is enough by itself."""
+        runs: list[Report] = []
+        while len(runs) < 3:
+            runs.append(self._try(contract, tests, project))
+            if errors := runs[-1].errors:  # they have run before: this is not the program's doing
+                raise SandboxError(f"the tests could not be run: {errors[0]}")
+            settled = runs[-1].timed_out or (len(runs) == 2 and not flaky(*runs))
+            if settled or not runs[0].failing():
+                break
+        return majority(runs)
 
     def _refusal(self, code: str) -> str:
         """Why this code cannot be judged at all, or ""."""
@@ -552,7 +619,7 @@ class Loop:
 
     def _review(self, _step: Step) -> None:
         """The coder changed nothing after a failed verdict: have its complaint looked at."""
-        text = self._review_file().read_text()
+        text = self._review_file().read_text("utf-8")
         self._record("review", self._ask_for_review(text, self.state.tree[CODER]))
 
     def _publish(self, _step: Step) -> None:

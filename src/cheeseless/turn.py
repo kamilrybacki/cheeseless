@@ -40,6 +40,8 @@ _TICKET, _PROMPT, _RESULT, _LOCK = "ticket.json", "prompt.md", "result.json", "l
 _SECRETS, _LOGIN, _ERRORS = "secrets.json", "login-", "stderr.txt"
 _LINE_LIMIT = 64 * 1024 * 1024
 _REASON_LIMIT = 2000
+OUT_OF_TIME = "it ran out of time"
+VANISHED = "its process ended without leaving a result"
 _LINGER_SECONDS = 10.0  # for a CLI to exit by itself once it said that its turn is over
 
 
@@ -186,7 +188,7 @@ class _Ended(Exception):
 
 def _end(number: int, _frame: object) -> None:
     name = signal.Signals(number).name
-    raise _Ended("it ran out of time" if name == "SIGALRM" else f"it was stopped ({name})")
+    raise _Ended(OUT_OF_TIME if name == "SIGALRM" else f"it was stopped ({name})")
 
 
 def _on_signals(action: Callable[[int, object], None] | signal.Handlers) -> None:

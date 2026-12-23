@@ -229,11 +229,11 @@ def compose(
     elif intro or not cut:
         asked = role == WRITER and any(mail.kind == "question" for mail in letters)
         how = f"{_ANSWER_IT}\n\n" if asked else ""
-        parts.append(f"# Now\n\n{how}{_CARRY_ON[role]} /outbox is empty again.")
+        parts.append(f"# Now\n\n{how}{_CARRY_ON[role]}{'' if cut else ' /outbox is empty again.'}")
     if cut:
         parts.append(
-            f"# Your previous turn did not finish\n\n{cut}\n\nYour files are as you left them. "
-            "Check what is already done and carry on from there."
+            f"# Your previous turn did not finish\n\n{cut}\n\nYour files are as you left them, "
+            "those in /outbox too. Check what is already done and carry on from there."
         )
     return "\n\n".join(part.strip() for part in parts) + "\n"
 
@@ -303,9 +303,19 @@ def in_full(failing: Sequence[TestResult]) -> str:
 
 
 def disagreement(
-    failing: Sequence[TestResult], flaky: Sequence[str], errors: Sequence[str] = ()
+    failing: Sequence[TestResult],
+    flaky: Sequence[str],
+    errors: Sequence[str] = (),
+    late: float = 0,
 ) -> str:
     text = ""
+    if late:
+        text += (
+            f"All tests together have {late:g} minutes, and on the reference's program they did "
+            "not finish in that. Look at the calls that take long before you look at anything "
+            "else: make the tests do with fewer and smaller ones, or let the spec say how fast "
+            "the program has to be.\n\n"
+        )
     if errors:
         text += (
             "The run of your tests on the reference's program broke off. Make them cope with "
@@ -357,6 +367,18 @@ def build_failed(log: str) -> str:
         "The project does not build in a clean box, so nothing was tested:\n\n"
         f"```\n{log.strip()}\n```\n\nThe build sees only your files (not the ones .gitignore "
         "excludes) and what the contract installs."
+    )
+
+
+def dead(contract: Contract, bare: Call) -> str:
+    """``bare`` is a start without arguments or input, and every other one ended like it."""
+    printed = "\n".join(part.strip() for part in (bare.out, bare.err) if part.strip())
+    return (
+        "Your program ends the same way whatever it is given, so nothing that it should do was "
+        f"tested. This is what a start in a clean box gives:\n\n"
+        f"```\n$ {shlex.join(contract.run)}\n{printed or '(it prints nothing)'}\n"
+        f"[exit code {bare.code}]\n```\n\nThe box has your files (not the ones .gitignore "
+        "excludes) at /work, and what the build made of them."
     )
 
 

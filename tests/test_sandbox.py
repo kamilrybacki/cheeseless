@@ -80,6 +80,7 @@ def project(tmp_path: Path) -> Path:
     folder = tmp_path / "a project, with: odd\\characters"
     (folder / "data" / "deep").mkdir(parents=True)
     (folder / "text").write_text("before\n")
+    (folder / "text").chmod(0o644)
     (folder / "data" / "deep" / "file").write_text("deep\n")
     (folder / "run.sh").write_text("#!/bin/sh\necho ran\n")
     (folder / "run.sh").chmod(0o755)
@@ -322,7 +323,9 @@ def test_a_variable_cannot_smuggle_in_a_mount(tmp_path: Path) -> None:
 
 def test_secrets_are_not_in_a_command_line_that_everybody_can_read() -> None:
     command = endless_sleep()
+    lines: list[str] = []
     with Process(Box(env={"KEY": "secret-value"}, cwd="/"), command):
+        assert until(lambda: bool(running(command)))
         lines = running(command)
     assert lines and not any("secret-value" in line for line in lines)
 

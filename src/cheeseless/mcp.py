@@ -279,7 +279,7 @@ class Server:
 
     def _call(self, tool: Tool, given: Given) -> dict[str, Any]:
         if tool.run is None:
-            return {"content": _content(Path(__file__).with_name("guide.md").read_text())}
+            return {"content": _content(Path(__file__).with_name("guide.md").read_text("utf-8"))}
         try:
             if missing := [name for name in self._needs(tool) if name not in given]:
                 raise OperatorError(f"missing: {', '.join(missing)}")

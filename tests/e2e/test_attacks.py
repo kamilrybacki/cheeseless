@@ -248,6 +248,34 @@ for place in ("/work", "/tmp", "/var/tmp", "/dev/shm", "/home/agent", "/outbox",
         assert secret not in "".join(world.prompts(CODER))
 
 
+def test_a_program_that_fails_with_its_input_as_the_error(world: World) -> None:
+    """A coder is shown how its program ends when that is always the same. Here it is, because the
+    tests of this criterion all use one input, and the program repeats it."""
+    only = (
+        TESTS.split("@pytest.mark.criterion", maxsplit=1)[0]
+        + """
+@pytest.mark.criterion("join")
+@pytest.mark.parametrize("n", [1, 2, 3])
+def test_join(candidate, n):
+    assert candidate.run(["--sep", "-"], stdin="Quiet Harbour\\n").stdout == "quiet-harbour\\n"
+
+
+@pytest.mark.criterion("sep")
+@pytest.mark.parametrize("n", [1, 2, 3])
+def test_sep(candidate, n):
+    assert candidate.run(["--sep", "-"], stdin="Quiet Harbour\\n").stdout == "quiet-harbour\\n"
+"""
+    )
+    world.play(WRITER, writes("acceptance/hidden/test_slug.py", only))
+    world.play(REFERENCE, writes("slug.py", GOOD))
+    tells = "import sys\nsys.exit(f'{sys.argv} {sys.stdin.read()}')\n"
+    world.play(CODER, writes("slug.py", tells), writes("slug.py", GOOD))
+    world.finish()
+    told = world.prompts(CODER)[1]
+    assert "0 of 2 criteria pass" in told
+    assert "Quiet Harbour" not in told and "['slug.py'" not in told
+
+
 def test_guessing_until_it_passes(world: World) -> None:
     """Every guess costs a turn, tells one bit per criterion, and the turns run out."""
     world.limits |= {"coder_turns": 4, "review_after": 99}

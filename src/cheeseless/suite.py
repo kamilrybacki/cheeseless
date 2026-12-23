@@ -29,7 +29,7 @@ from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
 from typing import IO
 
-from cheeseless.config import ConfigError, SandboxConfig
+from cheeseless.config import ConfigError, SandboxConfig, user_file
 from cheeseless.contract import Contract
 from cheeseless.egress import open_egress
 from cheeseless.project import exposes_tasks
@@ -76,24 +76,29 @@ def toolchain(settings: SandboxConfig) -> tuple[tuple[Mount, ...], tuple[str, ..
     return tuple(Mount(m, str(m)) for m in mounts), tuple(path), env
 
 
-def _program_box(
-    contract: Contract, settings: SandboxConfig, project: Mount, commands: Sequence[Sequence[str]]
-) -> Box:
-    """The box for builds and program runs, once it is certain that their tools are in it.
+def tools(contract: Contract, settings: SandboxConfig, commands: Sequence[Sequence[str]]) -> Box:
+    """A box for ``commands`` of the contract, once it is certain that their tools are in it.
 
     A tool that is missing here is no fault of the program, and no program can fix it (unless
     the operator put directories of the project on PATH).
     """
     mounts, path, env = toolchain(settings)
-    tools = Box(mounts, {**env, **contract.env}, path, cwd="/")
+    box = Box(mounts, {**env, **contract.env}, path, cwd="/")
     names = {command[0] for command in commands if "/" not in command[0]}
     for name in () if any(entry.startswith(WORK) for entry in path) else sorted(names):
-        if run(tools, ["/bin/sh", "-c", 'command -v "$1"', "sh", name], timeout=60).code != 0:
+        if run(box, ["/bin/sh", "-c", 'command -v "$1"', "sh", name], timeout=60).code != 0:
             raise SandboxError(
-                f"{name}: command not found in a box. A tool has to be added to [sandbox] in the "
-                "settings (mounts and path); a program has to be started by its path"
+                f"{name}: command not found in a box. A tool has to be added to [sandbox] in "
+                f"{user_file()} (mounts and path); a program has to be started by its path"
             )
-    return replace(tools, mounts=(*mounts, project), cwd=WORK)
+    return box
+
+
+def _program_box(
+    contract: Contract, settings: SandboxConfig, project: Mount, commands: Sequence[Sequence[str]]
+) -> Box:
+    box = tools(contract, settings, commands)
+    return replace(box, mounts=(*box.mounts, project), cwd=WORK)
 
 
 def _text(value: object) -> str:
@@ -169,6 +174,15 @@ def run_suite(
     return Report(tuple(results), errors, suite.timed_out, time.monotonic() - began)
 
 
+def bare_start(
+    contract: Contract, project: Path, settings: SandboxConfig, *, timeout: float
+) -> Call:
+    """One start of the program without arguments or input, seen the way a test sees it."""
+    box = _program_box(contract, settings, Mount(project, WORK, "scratch"), [contract.run])
+    done = run(box, contract.run, timeout=timeout)
+    return Call((), "", done.code, _text(done.out), _text(done.err), done.timed_out)
+
+
 def _test_box(acceptance: Path, fd: int) -> tuple[Box, list[str]]:
     """Where the tests run, and how: with Python, pytest, the acceptance files and a line to us."""
     python, mounts = interpreter()
@@ -209,10 +223,11 @@ def trial(script: Path) -> tuple[Mount, ...]:
             wants = (want for want in found.requires or () if "extra ==" not in want)
             names += {re.split(r"[^\w.-]", want)[0] for want in wants} - set(names)
     code = f"import sys; sys.path += {sorted(roots)}; import cheeseless.inside.trial as t; t.main()"
-    script.write_text(
+    text = (
         "#!/bin/sh\nexport PYTEST_DISABLE_PLUGIN_AUTOLOAD=1\n"
         f'exec {shlex.quote(python)} -ISBc {shlex.quote(code)} "$@"\n'
     )
+    script.write_bytes(os.fsencode(text))
     script.chmod(0o755)
     mounts += tuple(Mount(p, str(p)) for p in needed if not p.is_relative_to("/usr"))
     return (*mounts, Mount(script, f"{INSIDE}/try-tests"))
@@ -321,6 +336,7 @@ class _Suite:
             limit = self._call_timeout
         left = min(limit, self._left())
         done = run(self._box, [*self._start, *args], stdin=stdin, timeout=left)
+        self._deadline += done.copying  # the tests cannot help it
         given, printed = tuple(map(_text, args)), (_text(done.out), _text(done.err))
         self.calls[test].append(Call(given, _text(stdin), done.code, *printed, done.timed_out))
         out, err = (base64.b64encode(data).decode() for data in (done.out, done.err))

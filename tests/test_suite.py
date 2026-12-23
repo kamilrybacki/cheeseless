@@ -714,6 +714,31 @@ def test_the_time_for_all_tests_ends_during_a_call(bench: Bench) -> None:
     assert call.timed_out and call.out == "begun\n"
 
 
+@pytest.mark.skipif(not WITHOUT_OVERLAYS.exists(), reason="needs an old bubblewrap")
+def test_the_copies_that_a_machine_needs_take_nothing_from_the_tests(
+    bench: Bench, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    use_bwrap(f'exec {WITHOUT_OVERLAYS} "$@"', tmp_path, monkeypatch)
+    slow = tmp_path / "bin" / "cp"
+    slow.write_text('#!/bin/sh\nsleep 1\nexec /bin/cp "$@"\n')
+    slow.chmod(0o755)
+    has_overlay.cache_clear()
+    tests = "def test_x(candidate):\n" + "    assert candidate.run().stdout\n" * 4
+    try:
+        report = bench.run(tests, timeout=3)
+    finally:
+        has_overlay.cache_clear()
+    assert report.seconds > 4 and not report.timed_out
+    assert by_name(report)["test_x"].passed
+
+
+def test_a_start_without_anything(bench: Bench) -> None:
+    says = "import sys\nprint(len(sys.argv), repr(sys.stdin.read()))\nsys.exit('that is all')"
+    bench.write("project/app.py", says)
+    bare = suite.bare_start(task(), bench.project, NOTHING, timeout=10)
+    assert (bare.code, bare.out, bare.err) == (1, "1 ''\n", "that is all\n")
+
+
 def test_tests_that_die_during_a_call(bench: Bench) -> None:
     tests = """
 import os, threading

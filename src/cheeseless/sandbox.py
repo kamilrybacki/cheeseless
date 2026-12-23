@@ -86,6 +86,7 @@ class Done:
     err: bytes = b""
     timed_out: bool = False
     flooded: bool = False  # stopped because it printed more than the limit
+    copying: float = field(default=0.0, compare=False)  # seconds, see _materialised
 
 
 def find_bwrap() -> str:
@@ -296,9 +297,13 @@ def run(
     A command that cannot be started is an exit code, not an exception. One that runs for more
     than ``timeout`` seconds, or prints more than ``limit`` bytes, is stopped.
     """
+    began = time.monotonic()
     try:
         with _materialised(box) as ready:
-            return _run(ready, command, stdin, timeout, limit)
+            begun = time.monotonic()
+            done = _run(ready, command, stdin, timeout, limit)
+            ran = time.monotonic() - begun
+        return replace(done, copying=time.monotonic() - began - ran)
     except NotStarted as exc:
         return Done(NOT_FOUND, b"", f"{exc}\n".encode(errors="replace"))
     except OSError as exc:

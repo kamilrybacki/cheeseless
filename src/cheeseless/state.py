@@ -30,7 +30,7 @@ Kind = Literal["turn", "check", "crosscheck", "lock", "judge", "review", "publis
 class Limits:
     """Bounds that turn every possible loop into a pause for the operator."""
 
-    writer_turns: int = 12
+    writer_turns: int = 12  # turns that failed do not count: for those there is ``retries``
     reference_turns: int = 6
     coder_turns: int = 12
     retries: int = 3  # failed turns in a row before the loop stops asking that agent
@@ -92,6 +92,8 @@ class State:
     failed: tuple[str, ...] = ()
     streak: dict[str, int] = field(default_factory=dict)  # criterion -> failed rounds in a row
     reviewed: tuple[str, str] = ("", "")  # the verdict the test writer was asked to review
+    # Coders whose program could not be tested when it was last tried, and why: see UNTESTED.
+    untested: dict[str, str] = field(default_factory=dict)
     rounds: int = 0
     published: str = ""
     tree: dict[str, str] = field(default_factory=dict)
@@ -198,8 +200,10 @@ class State:
         if e.get("session") and (e["ok"] or role not in self.session):
             self.session[role] = e["session"]
         if not e["ok"]:
-            self.failures[role] = self.failures.get(role, 0) + 1
+            self.granted[role] = self.granted.get(role, 0) + 1
             self.last_failure[role] = str(e.get("reason", ""))
+            if not e.get("stopped"):  # that the operator stops a turn is not the agent's failure
+                self.failures[role] = self.failures.get(role, 0) + 1
             return
         self.failures[role] = 0
         self.last_failure.pop(role, None)
@@ -223,6 +227,7 @@ class State:
     def _on_crosschecked(self, e: Event) -> None:
         self.crossed = (e["acceptance"], e["tree"])
         self.disagreements = len(e["failed"])
+        self.untested[REFERENCE] = e.get("reason", "")
 
     def _on_locked(self, e: Event) -> None:
         self.locked, self.seed = e["acceptance"], e["seed"]
@@ -232,6 +237,7 @@ class State:
     def _on_judged(self, e: Event) -> None:
         self.judged = (e["acceptance"], e["tree"])
         self.passed, self.failed = bool(e["passed"]), tuple(e["failed"])
+        self.untested[CODER] = e.get("reason", "")
         self.rounds += 1
         self.streak = {c: self.streak.get(c, 0) + 1 for c in self.failed}
 
@@ -244,6 +250,14 @@ class State:
 
     def _on_retry(self, e: Event) -> None:
         self.failures, self.trouble = {}, ""
+        # What a check found wrong may have been this machine's fault, or is put right by now.
+        if self.problems:
+            self.checked, self.problems = "", 0
+        if self.disagreements or self.untested.get(REFERENCE):
+            self.crossed, self.disagreements = ("", ""), 0
+        if not self.passed:
+            self.judged = self.reviewed = ("", "")
+        self.untested = {}
         if not self.started:  # what was prepared may be out of date by now
             self.running = ""
 
@@ -260,6 +274,13 @@ def fold(events: Iterable[Event]) -> State:
     for event in events:
         state.apply(event)
     return state
+
+
+UNTESTED = {
+    "files": "cannot be handed over as it is",
+    "build": "does not build",
+    "start": "ends the same way whatever it is given",
+}
 
 
 def _turn(s: State, role: str, limits: Limits) -> Step:
@@ -294,6 +315,9 @@ def next_step(s: State, limits: Limits) -> Step:
             return _turn(s, REFERENCE, limits)
         if s.crossed != (s.acceptance, s.tree.get(REFERENCE, "")):
             return Step("crosscheck")
+        if fault := s.untested.get(REFERENCE):
+            why = f"the reference's program {UNTESTED[fault]}, and the reference changed nothing"
+            return Step("wait", REFERENCE, "stalled", why)
         if s.disagreements:
             why = f"the reference still fails {s.disagreements} test(s) and nobody changed anything"
             return Step("wait", WRITER, "stalled", why)
@@ -309,6 +333,8 @@ def next_step(s: State, limits: Limits) -> Step:
     if s.failed and s.reviewed != s.current:
         return Step("review")
     why = "the coder changed nothing after its last verdict"
+    if fault := s.untested.get(CODER):
+        why = f"the coder's program {UNTESTED[fault]}, and the coder changed nothing"
     if s.failed:
         why += f", and the test writer stands by the tests of {', '.join(s.failed)}"
     return Step("wait", CODER, "stalled", why)

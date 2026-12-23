@@ -5,12 +5,22 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import replace
 from itertools import product
+from typing import Any
 
 import pytest
 
 from cheeseless import prompts, results
 from cheeseless.contract import Contract, Criterion
-from cheeseless.results import Call, Report, TestResult, Verdict, held_back, judge
+from cheeseless.results import (
+    Call,
+    Report,
+    TestResult,
+    Verdict,
+    always,
+    held_back,
+    judge,
+    majority,
+)
 
 OLD = Criterion("old", "Prints help.", regression=True)
 CRITERIA = (Criterion("rows", "Counts rows."), Criterion("names", "Sorts names."), OLD)
@@ -98,8 +108,11 @@ MALFORMED = {
     "nothing": (Report((*FINE, FREE)), ""),
     "no tests": (Report(), "there are no tests: put them in acceptance/hidden/test_*.py"),
     "a broken file": (Report(errors=("test_x.py: Error",)), "not be collected: test_x.py: Error"),
-    "a file that hangs": (Report(timed_out=True), "the tests ran out of time"),
-    "slow tests": (Report(FINE, timed_out=True), "the tests ran out of time"),
+    "a file that hangs": (Report(timed_out=True), "the tests did not finish in 0 minutes"),
+    "slow tests": (
+        Report(FINE, timed_out=True, seconds=1203),
+        "the tests did not finish in 20 minutes: they need fewer or shorter calls",
+    ),
     "no criterion": (Report((*FINE, made("x", "passed", ""))), "test_x must have exactly one @"),
     "two criteria": (Report((*FINE, made("x", "passed", "rows old"))), "test_x must have exactly"),
     "a wrong one": (Report((*FINE, made("x", "passed", "row"))), "'row'; the criteria are: rows,"),
@@ -149,3 +162,41 @@ def test_flaky_tests_are_those_with_two_different_outcomes() -> None:
     assert results.flaky(first, first) == []
     assert results.flaky(first, second) == [made(name).id for name in "cbe"]
     assert list(results.hints(first)) == [(made("d").id, "tabs")]
+
+
+# -- several runs ----------------------------------------------------------------------------
+
+
+def outcomes(report: Report) -> dict[str, str]:
+    return {test.id.split("::")[-1]: test.outcome for test in report.tests}
+
+
+def test_most_runs_decide() -> None:
+    good, bad = made("a", "passed"), made("a", "failed")
+    other = made("b", "failed")
+    assert majority([Report((good, other))]) == Report((good, other))
+    found = majority([Report((bad, other)), Report((good, other)), Report((good, other))])
+    assert outcomes(found) == {"test_a": "passed", "test_b": "failed"}
+    found = majority([Report((bad,), timed_out=True), Report((good,)), Report((bad,))])
+    assert outcomes(found) == {"test_a": "failed"} and not found.timed_out
+    late = Report((made("a", "not run"),), timed_out=True, seconds=2)
+    assert majority([late, late]).timed_out and majority([late, late]).seconds == 4
+
+
+def ended(code: int = 1, out: str = "", err: str = "no such file", **more: Any) -> Call:
+    return Call(("x",), "in", code, out, err, **more)
+
+
+def test_a_program_that_always_ends_the_same_way() -> None:
+    def ran(*calls: Call, outcome: str = "failed") -> Report:
+        silent = replace(made("b", "failed"), calls=())
+        return Report((replace(made("a", outcome), calls=calls), silent))
+
+    dead = ended()
+    assert always(ran(dead, replace(dead, args=("--other",), stdin=""))) == dead
+    assert always(ran(ended(0, "", ""), ended(0, "", ""))) == ended(0, "", "")
+    assert always(ran()) is None
+    assert always(ran(dead, ended(2))) is None
+    assert always(ran(dead, ended(out="something"))) is None
+    assert always(ran(dead, outcome="passed")) is None
+    assert always(ran(ended(timed_out=True))) is None  # it hangs: that is said elsewhere

@@ -39,8 +39,10 @@ criteria:                  # 3 to 10, one for each thing that can fail on its ow
 ```
 
 The coder hears little more than "bad-row fails", so keep criteria small and name them well. About a
-third of the tests are held back: they count, but a coder that fails only those gets no hint. Check
-both files with `cheeseless contract`. A task starts from the last commit: commit other work first.
+third of the tests are held back: they count, but a coder that fails only those gets no hint.
+`cheeseless contract` checks both files. It also names tools that are missing in the boxes: the user
+adds them to `[sandbox]` in `~/.config/cheeseless/config.toml`, with the hosts a build needs
+(`build_hosts = ["registry.npmjs.org"]` for `npm ci`). A task starts from the last commit.
 
 ## 2. Start one stage after another
 
@@ -54,7 +56,7 @@ needed. When you are, the reply says why:
 | --- | --- | --- |
 | approval | the tests passed every check and can be locked | ask the user, see below |
 | answer | the test writer asks what the spec leaves open | ask the user, unless you know the answer |
-| stalled | two roles read the spec differently, or one is stuck | make the spec clearer with the user |
+| stalled | two roles read the spec differently, or a build lacks something here | make the spec clearer with the user, or get what is missing; `step` checks again |
 | limit | a role used up its turns | ask the user: go on, or change the contract |
 | agent, machine | a login, a quota or a program is missing | get it fixed, then step again |
 
