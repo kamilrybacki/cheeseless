@@ -1,0 +1,154 @@
+# Reference
+
+## Commands
+
+Run them anywhere inside the repository. All but the last five take `--json`.
+
+| Command | What it does |
+| --- | --- |
+| `contract [--spec FILE] [--criteria FILE]` | checks the contract; with a file (or `-` for stdin) replaces that half first |
+| `status` | where the task stands and what to do next |
+| `step [--wait S] [--all] [--more]` | starts the next agent's turn with the checks around it and watches for S seconds (90). `--all` goes on until you are needed, `--more` allows more turns after a limit |
+| `wait [S]` | watches what is running |
+| `tell ROLE TEXT [--force]` | sends a message to `test-writer`, `reference` or `coder`; `-` reads it from stdin |
+| `approve [--by NAME]` | locks the tests, so that the coder can start |
+| `assign ROLE AGENT` | gives a role to another agent from its next turn on |
+| `stop` | ends what is running; `step` goes on from there |
+| `log [-n N] [--turn N] [--hidden]` | what happened, or one turn in full |
+| `run [--yes]` | all of it, for a person at a terminal |
+| `init` | writes the settings file, and a contract to fill in |
+| `doctor` | checks this machine, the settings and the agents' logins |
+| `guide` | prints the instructions for an operator agent |
+| `ci [COMMIT]` | judges a commit by the tests it carries, see [ci.md](ci.md) |
+| `mcp [--repo DIR]` | serves the commands as MCP tools over stdio |
+
+Exit codes: 0 fine or done, 1 error, 2 wrong usage, 3 you are needed. `ci` has its own: 0 every
+criterion passes, 1 something fails, 2 the machine could not find out.
+
+## MCP
+
+`contract`, `status`, `step`, `wait`, `tell`, `approve`, `assign`, `stop`, `log` and `guide` are the
+same commands with the same texts. `step` and `wait` return after 45 seconds by default and after 50
+at most, because some clients give up on a tool after a minute. The work goes on meanwhile.
+
+Started inside a repository, or with `--repo`, the server serves that one. Started anywhere else, for
+example behind a gateway, every tool takes a `repo` argument, so one server is enough for all your
+projects.
+
+## What a reply contains
+
+The text and the data say the same. `--json`, and `structuredContent` over MCP, give:
+
+| Key | Meaning |
+| --- | --- |
+| `task` | the task's name |
+| `state` | `no-task`, `ready`, `running`, `needs-operator` or `done` |
+| `stage` | `tests`, `reference`, `approval`, `code` or `done` |
+| `doing` | what is running, for how long, and the last thing it was seen doing |
+| `needs` | nothing, or `kind` and `text`; the kinds are explained in [using.md](using.md#when-it-stops) |
+| `happened` | what is new since the last reply, one line each |
+| `criteria` | each criterion with `pass`, `fail`, `held` (only held-back tests fail) or `unknown` |
+| `branch` | the finished branch, once there is one |
+| `next` | what to do now |
+
+Nothing in a reply comes from the hidden tests unless you ask with `--hidden`. Words that an agent
+wrote are quoted, so they cannot pass for an instruction from cheeseless.
+
+## The contract
+
+`acceptance/contract/spec.md` is free text. `acceptance/contract/criteria.yaml` has these keys:
+
+| Key | |
+| --- | --- |
+| `task` | a name in lowercase letters, digits and `-`; names the branch too |
+| `run` | the command that starts the program, as a list. It runs in `/work`, the top of the project |
+| `criteria` | a list of `id` and `description`. Optional: `regression: true` for what works already, and `examples`, a list of `input` and `expected_output` |
+| `build` | optional: commands to run first, each a list. Each one gets a fresh box, and what it leaves in the project is there for the next |
+| `env` | optional: variables for the build and the program |
+
+Every value is read as it is written: `12:30` stays `12:30`, `007` stays `007`, `no` stays `no`.
+
+## A test
+
+Tests live in `acceptance/hidden/test_*.py` and run under pytest, in a box where the project does
+not exist.
+
+```python
+import pytest
+
+
+@pytest.mark.criterion("bad-line", hint="a line with a missing field")
+def test_missing_duration(candidate):
+    result = candidate.run(["report"], stdin="2026-12-01 blog\n")
+    assert result.returncode == 1
+    assert result.stderr.startswith("worklog: line 1: ")
+```
+
+- `candidate.run(args, stdin=None, timeout=None)` starts the program in a box of its own, in a fresh
+  copy of the project, without network. It returns `returncode`, `stdout` and `stderr`.
+- A test proves exactly one criterion. A criterion needs at least two tests, and parametrized cases
+  count.
+- `hint` is optional and public: the coder reads it when the test fails.
+- A test that skips itself or expects to fail is sent back.
+- Tests in `acceptance/contract/` are public. Only you can put them there, and a coder sees their
+  failures in full.
+
+## Settings
+
+Yours are in `~/.config/cheeseless/config.toml`. All of them are optional.
+
+```toml
+engine = "herdr"                    # process (default), herdr, tmux, command, manual
+reference = true                    # false: no reference, and you look at the tests yourself
+protected = ["deploy/"]             # paths the coder may not change, besides acceptance/ and .github/
+
+[roles]                             # default: the first of claude and codex that is installed
+test-writer = "claude"
+reference = "codex"
+coder = "claude-fast"
+
+[agents.claude-fast]
+driver = "claude"                   # claude, codex, or command: any CLI that reads a prompt on stdin
+model = "..."
+```
+
+An agent can also have `command` and `args` (how to start it), `env` (names of variables to hand
+over), `secrets` (variables whose values are in files), `files` (login files, given to it as private
+copies), `hosts` (what it may reach) and `mounts` (more of your machine, read-only). An agent that
+names a `driver` starts from the built-in agent of that name, so you only write what differs.
+
+```toml
+[sandbox]                           # what every box gets besides /usr
+mounts = ["~/.local/share/uv"]
+path = ["~/.local/share/uv/tools/bin"]
+env = { CI = "1" }
+build_hosts = ["pypi.org", "files.pythonhosted.org"]   # for the contract's build commands only
+
+[limits]
+writer_turns = 12
+reference_turns = 6
+coder_turns = 12
+retries = 3                         # failed turns in a row before cheeseless asks you
+review_after = 2                    # failed rounds before the test writer looks at its own tests
+turn_minutes = 45
+suite_minutes = 20
+build_minutes = 10
+call_seconds = 60                   # one start of the program
+```
+
+A repository can carry a `cheeseless.toml` with `reference`, `protected` and `[limits]`. It can lower
+the number and length of an agent's turns, not raise them, and it can never choose agents, mounts or
+hosts. So a cloned repository cannot spend your money or look at your files.
+
+## Files
+
+```
+~/.config/cheeseless/config.toml     your settings
+~/.config/cheeseless/claude-token    a token from `claude setup-token`
+~/.local/state/cheeseless/           one directory per repository, one per task inside
+```
+
+A task's directory holds the hidden tests, every version of the code, the agents' home directories
+and the log. cheeseless refuses to mount it into a coder's box, even if a setting asks for it. Once
+the branch exists it is no longer needed, and you can delete it. The [architecture](architecture.md#files)
+page lists what is inside.

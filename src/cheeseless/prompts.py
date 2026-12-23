@@ -7,6 +7,7 @@ reader can do about it, because nobody can answer a question while a turn is run
 
 from __future__ import annotations
 
+import shlex
 from collections.abc import Iterable, Sequence
 
 from cheeseless.contract import Contract
@@ -18,6 +19,7 @@ ANSWER = "answer.md"
 OUTBOX = "/outbox"
 _TESTS_SHOWN = 12
 _CALLS_SHOWN = 3
+_VALUES_SHOWN = 8
 
 _WRITER = """\
 You are the test writer. You turn a spec into acceptance tests.
@@ -171,10 +173,10 @@ def brief(
     """What a role is told once, at the start of its session."""
     if role == WRITER or contract is None:
         return _WRITER.format(call_seconds=f"{call_seconds:g}")
-    commands = [" ".join(step) for step in contract.build]
+    commands = [shlex.join(step) for step in contract.build]
     return {CODER: _CODER, REFERENCE: _REFERENCE}[role].format(
         build="; ".join(commands) or "nothing to build",
-        run=" ".join(contract.run),
+        run=shlex.join(contract.run),
         env=" ".join(f"{k}={v}" for k, v in contract.env.items()) or "nothing special",
         protected=", ".join(protected),
     )
@@ -199,32 +201,39 @@ _NAMES |= {REFERENCE: "the reference coder", CODER: "the coder"}
 
 
 def compose(
-    intro: str, role: str, letters: Sequence[Mail], *, earlier: Sequence[Mail], news: str, cut: str
+    intro: str,
+    role: str,
+    letters: Sequence[Mail],
+    *,
+    first: bool,
+    earlier: Sequence[Mail],
+    news: str,
+    cut: str,
 ) -> str:
     """One turn's prompt.
 
-    ``intro`` is the brief, or "" when the session already had it. ``earlier`` is mail this
-    session has not seen because it is new, ``news`` the difference in the spec, ``cut`` why
-    the previous attempt at this turn ended early.
+    ``intro`` is the brief, or "" when the session already had it. ``first``: the role has done
+    nothing in this task yet. ``earlier`` is mail this session has not seen because it is new,
+    ``news`` the difference in the spec, ``cut`` why the previous attempt at this turn ended early.
     """
     parts = [intro] if intro else []
-    if intro and not earlier:
-        parts.append(f"# Now\n\n{_START[role]}")
     if earlier:
         parts.append("# What was said before\n\nYou start fresh; the files in /work are yours.")
         parts += [_letter(mail) for mail in earlier]
     if news:
         parts.append(f"# The spec changed since your last turn\n\n```diff\n{news.strip()}\n```")
     parts += [_letter(mail) for mail in letters]
+    if first:
+        parts.append(f"# Now\n\n{_START[role]}")
+    elif intro or not cut:
+        asked = role == WRITER and any(mail.kind == "question" for mail in letters)
+        how = f"{_ANSWER_IT}\n\n" if asked else ""
+        parts.append(f"# Now\n\n{how}{_CARRY_ON[role]} /outbox is empty again.")
     if cut:
         parts.append(
             f"# Your previous turn did not finish\n\n{cut}\n\nYour files are as you left them. "
             "Check what is already done and carry on from there."
         )
-    elif news or letters:
-        asked = role == WRITER and any(mail.kind == "question" for mail in letters)
-        how = f"{_ANSWER_IT}\n\n" if asked else ""
-        parts.append(f"# Now\n\n{how}{_CARRY_ON[role]} /outbox is empty again.")
     return "\n\n".join(part.strip() for part in parts) + "\n"
 
 
@@ -250,6 +259,19 @@ def problems(found: Sequence[str]) -> str:
     )
 
 
+def giveaway(values: Sequence[str]) -> str:
+    """The spec quotes the tests. That is right for a rule and wrong for an example."""
+    shown = [repr(value) for value in values[:_VALUES_SHOWN]]
+    if len(values) > _VALUES_SHOWN:
+        shown.append(f"and {len(values) - _VALUES_SHOWN} more")
+    return (
+        "You added text to the public contract that hidden tests use as well:\n\n"
+        f"{_bullets(shown)}\n\n"
+        "- If it is a rule, such as a fixed text the program has to print, leave it as it is.\n"
+        "- If it is an example, take other values for it: a case that is public proves nothing."
+    )
+
+
 def _call(call: Call) -> str:
     shown = " ".join(call.args) or "(no arguments)"
     given = f"\n    stdin:  {call.stdin!r}" if call.stdin else ""
@@ -259,11 +281,15 @@ def _call(call: Call) -> str:
 
 
 def in_full(failing: Sequence[TestResult]) -> str:
-    """Failed tests with what they did and saw. Never for a coder, unless the tests are public."""
+    """Failed tests with what they did and saw. Never for a coder, unless the tests are public.
+
+    A message can hold what the program printed, so it is indented like everything a program says.
+    """
     blocks = []
     for test in failing[:_TESTS_SHOWN]:
         calls = "\n".join(_call(c) for c in test.calls[-_CALLS_SHOWN:])
-        blocks.append(f"{test.id} ({test.criterion}): {test.outcome}\n{test.message}\n{calls}")
+        message = "\n".join(f"    {line}" for line in test.message.splitlines())
+        blocks.append(f"{test.id} ({test.criterion}): {test.outcome}\n{message}\n{calls}")
     if len(failing) > _TESTS_SHOWN:
         blocks.append(f"... and {len(failing) - _TESTS_SHOWN} more")
     return "\n\n".join(b.strip() for b in blocks)
@@ -313,8 +339,9 @@ def not_delivered(values: Sequence[str], answer: str) -> str:
     return (
         "Your answer was not delivered, because it gives away values or names from hidden "
         f"files:\n\n{_bullets(repr(v) for v in values)}\n\nYou wrote:\n\n{answer.strip()}\n\n"
-        "Say the same with the rule itself, or with an example that no test uses. Write it to "
-        "/outbox/answer.md again."
+        "Say the same with the rule itself, or with an example that no test uses. If it is a "
+        "fixed text that the program has to print, put it into the spec, where everybody can read "
+        "it. Write the answer to /outbox/answer.md again."
     )
 
 
@@ -347,7 +374,7 @@ def verdict(contract: Contract, found: Verdict, *, timed_out: bool) -> str:
     lines = [f"{len(good)} of {len(contract.ids)} criteria pass.", ""]
     for criterion, hints in found.failing.items():
         lines.append(f"FAIL  {criterion}: {contract.describe(criterion)}")
-        lines += [f"      hint: {hint}" for hint in dict.fromkeys(hints)]
+        lines += [f"      hint: {' '.join(hint.split())}" for hint in dict.fromkeys(hints)]
     for criterion in found.held:
         lines.append(f"HELD  {criterion}: {contract.describe(criterion)}")
         lines.append("      the main checks pass, a held-back one does not: your program may fit")

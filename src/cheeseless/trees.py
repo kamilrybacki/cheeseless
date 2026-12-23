@@ -26,6 +26,7 @@ from functools import cached_property
 from pathlib import Path
 
 ACCEPTANCE = "acceptance"
+FILE_LIMIT, TREE_LIMIT = 5_000_000, 50_000_000
 CONTRACT = "contract"
 _LINK, _MODULE = "120000", "160000"
 _IGNORED = """\
@@ -190,11 +191,12 @@ class Trees:
         return entries
 
     def files(self, tree: str) -> dict[str, bytes]:
-        """Path to content for every regular file in ``tree``."""
-        entries = [e for e in self._entries(tree) if e[0] not in (_LINK, _MODULE)]
+        """Path to content for every regular file in ``tree`` that is not :meth:`huge`."""
+        out: dict[str, bytes] = {}
+        without = {*self.huge(tree), *self.odd_entries(tree)}
+        entries = [entry for entry in self._entries(tree) if _text(entry[2]) not in without]
         wanted = "".join(f"{oid}\n" for _, oid, _ in entries).encode()
         raw = self._git("cat-file", "--batch", data=wanted)
-        out: dict[str, bytes] = {}
         at = 0
         for _mode, oid, path in entries:
             end = raw.index(b"\n", at)
@@ -205,6 +207,18 @@ class Trees:
             out[_text(path)] = raw[end + 1 : at]
             at += 1
         return out
+
+    def huge(self, tree: str) -> list[str]:
+        """Files too big to be read into memory, alone or together: agents decide on their size."""
+        found, total = [], 0
+        for record in self._git("ls-tree", "-r", "-l", "-z", tree).split(b"\0")[:-1]:
+            meta, path = record.split(b"\t", 1)
+            digits = meta.split()[-1]
+            size = int(digits) if digits.isdigit() else 0  # a nested repository has none
+            total += size
+            if size > FILE_LIMIT or total > TREE_LIMIT:
+                found.append(_text(path))
+        return found
 
     def nested(self, tree: str) -> list[str]:
         """Repositories inside ``tree``: their paths are in it, their files are not."""
@@ -223,17 +237,19 @@ class Trees:
 
     # -- writing -------------------------------------------------------------------------
 
-    def snapshot(self, directory: Path, base: str = "", *, skip: str = "") -> str:
+    def snapshot(
+        self, directory: Path, base: str = "", *, skip: str = "", ignore: Sequence[str] = ()
+    ) -> str:
         """The tree of ``directory``: its files, except those that an ignore rule matches.
 
         ``base`` is the tree it started from: what was in there stays in, ignored or not.
-        ``skip`` is a name at the top to leave out. Anything an agent can leave there has a
-        result. A repository in the directory is one entry (see :meth:`nested`), whatever state
-        it is in; pipes and sockets do not count.
+        ``skip`` is a name at the top to leave out, ``ignore`` are further ignore rules. Anything
+        an agent can leave there has a result. A repository in the directory is one entry (see
+        :meth:`nested`), whatever state it is in; pipes and sockets do not count.
         """
         repositories = _survey(directory)
         start = {path: (mode, oid) for mode, oid, path in (self._entries(base) if base else ())}
-        found = self._listed(directory, "--exclude-standard")
+        found = self._listed(directory, "--exclude-standard", *(f"--exclude={r}" for r in ignore))
         if missing := start.keys() - found:  # deleted, or only ignored?
             found |= missing & self._listed(directory)
         found = {path for path in found if path.split(b"/", 1)[0] != skip.encode()}

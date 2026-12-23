@@ -21,6 +21,7 @@ from typing import Any
 from cheeseless import turn as turns
 from cheeseless.config import Config
 from cheeseless.contract import CRITERIA_FILE, SPEC_FILE, ContractError
+from cheeseless.drivers import clean
 from cheeseless.engines import Engine
 from cheeseless.project import Task
 from cheeseless.state import (
@@ -177,7 +178,7 @@ class Story:
         return "the test writer is asked to look at the tests that the coder fails"
 
     def _crash(self, e: Event) -> str:
-        return f"cheeseless had stopped in the middle of its work: {e['text']}"
+        return f"cheeseless had stopped in the middle of its work: {_short(e['text'], 500)}"
 
     def _trouble(self, e: Event) -> str:
         return _short(_trouble(e["text"]), 300)
@@ -189,7 +190,7 @@ class Story:
         return "more turns were allowed"
 
     def _published(self, e: Event) -> str:
-        return f"branch {e['branch']} was made; the coder changed {e['changed']}"
+        return f"branch {e['branch']} was made; the coder changed {_short(e['changed'], 300)}"
 
 
 def turn_name(state: State, role: str) -> str:
@@ -212,12 +213,20 @@ def _span(seconds: float) -> str:
 
 
 def _short(text: str, limit: int) -> str:
-    text = " ".join(text.split())
+    text = " ".join(clean(text).split())
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
 def indent(text: str) -> str:
-    return "\n".join(f"    {line}" for line in text.strip().splitlines())
+    return "\n".join(f"    {line}" for line in clean(text).strip().splitlines())
+
+
+def _quoted(text: str, limit: int = 4000) -> str:
+    """An agent's own words. Each line is marked, so that none of them can pass for ours."""
+    text = clean(text).strip()
+    if len(text) > limit:
+        text = f"{text[:limit].rstrip()}\n[... {len(text) - limit} more characters]"
+    return "\n".join(f"> {line}".rstrip() for line in text.splitlines())
 
 
 def _trouble(text: str) -> str:
@@ -246,6 +255,7 @@ _HOST_WORK = {
 }
 _WHY = {  # by the kind of the first letter in the role's inbox
     "problems": "to correct its tests",
+    "giveaway": "to look again at what it added to the contract",
     "crosscheck": "to settle the tests that the reference fails",
     "review": "to look at the tests that the coder fails",
     "not delivered": "to reword its answer",
@@ -426,7 +436,7 @@ class View:
         if self.crash:
             return _Need(
                 "machine",
-                f"cheeseless stopped in the middle of its work: {self.crash}",
+                f"cheeseless stopped in the middle of its work: {_short(self.crash, 500)}",
                 "run `cheeseless step` to go on; nothing was lost. If it stops again, show this to "
                 "the user.",
             )
@@ -460,7 +470,7 @@ class View:
             text += (
                 "\n\nThe test writer changed the contract. The program is judged by this version, "
                 "and approving accepts it, so show the user the difference:\n\n"
-                f"```diff\n{self.task.trees.diff(s.agreed, s.spec).strip()}\n```"
+                f"```diff\n{clean(self.task.trees.diff(s.agreed, s.spec)).strip()}\n```"
             )
         return _Need(
             "approval",
@@ -487,10 +497,10 @@ class View:
         )
 
     def _answer(self) -> _Need:
-        questions = "\n\n".join(m.text for m in self.state.mail(OPERATOR))
+        questions = "\n\n".join(_quoted(m.text) for m in self.state.mail(OPERATOR))
         return _Need(
             "answer",
-            f"The test writer asks:\n\n{questions}",
+            f"The test writer asks, in its own words:\n\n{questions}",
             "ask the user, unless the spec or what the user already said settles it. Give the "
             f"answer with {_TELL.format(WRITER)}, then run `cheeseless step`.",
         )
@@ -549,7 +559,7 @@ class View:
     def _machine(self) -> _Need:
         return _Need(
             "machine",
-            _sentence(_trouble(self.state.trouble)),
+            _sentence(_short(_trouble(self.state.trouble), 1000)),
             "remove the cause (`cheeseless doctor` checks this machine), then run `cheeseless "
             "step` to try again; nothing was lost. If it is about one agent, `cheeseless assign "
             "ROLE AGENT` gives its role to another.",

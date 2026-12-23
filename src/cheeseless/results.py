@@ -74,6 +74,8 @@ def by_criterion(contract: Contract, report: Report) -> dict[str, list[TestResul
 def malformed(contract: Contract, report: Report) -> list[str]:
     """Problems with the tests themselves, whatever program they ran against."""
     problems = [f"could not be collected: {error}" for error in report.errors]
+    if report.timed_out:
+        problems.append("the tests ran out of time: they need fewer or shorter calls")
     if not report.tests and not problems:
         problems.append("there are no tests: put them in acceptance/hidden/test_*.py")
     known = ", ".join(contract.ids)

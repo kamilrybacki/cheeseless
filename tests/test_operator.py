@@ -240,7 +240,8 @@ def test_a_question_goes_to_the_operator_and_the_answer_back(world: World) -> No
     record(world, turn(WRITER, world.state.spec), letter)
     operator = Operator(world.repo)
     asked = operator.wait(0)
-    assert asked.data["needs"] == {"kind": "answer", "text": f"The test writer asks:\n\n{text}"}
+    says = f"The test writer asks, in its own words:\n\n> {text}"
+    assert asked.data["needs"] == {"kind": "answer", "text": says}
     assert 'cheeseless tell test-writer "..."' in asked.data["next"]
     assert operator.step(wait=0).data["needs"]["kind"] == "answer"  # step alone does not help
     told = operator.tell(WRITER, "Yes, they do.")

@@ -13,6 +13,7 @@ from pathlib import Path
 from cheeseless import suite
 from cheeseless.config import Config, ConfigError, load
 from cheeseless.contract import ContractError
+from cheeseless.drivers import clean
 from cheeseless.project import Project, Task
 from cheeseless.prompts import in_full
 from cheeseless.results import by_criterion
@@ -45,7 +46,7 @@ def _judge(task: Task, config: Config, commit: str) -> int:
     code = trees.export(trees.without(trees.subtree(found, ""), ACCEPTANCE), task.root / "code")
     built = suite.build(contract, code, config.sandbox, timeout=limits.build_minutes * 60)
     if not built.ok:
-        print(f"The project does not build:\n\n{built.log}")
+        print(f"The project does not build:\n\n{clean(built.log)}")
         return 1
     report = suite.run_suite(
         contract,
@@ -62,9 +63,9 @@ def _judge(task: Task, config: Config, commit: str) -> int:
         good = good and fine
         print(f"{'pass' if fine else 'FAIL'}  {criterion}: {passed} of {len(results)} tests pass")
     if failing := report.failing():
-        print(f"\n{in_full(failing)}")
+        print(f"\n{clean(in_full(failing))}")
     for error in report.errors:
-        print(f"\nThe tests could not be run as they are: {error}")
+        print(f"\nThe tests could not be run as they are: {clean(error)}")
     if report.timed_out:
         print(f"\nStopped after {limits.suite_minutes:g} minutes.")
     good = good and not (failing or report.errors or report.timed_out)

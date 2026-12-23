@@ -22,6 +22,7 @@ from pathlib import Path
 from cheeseless import barrier, prompts, suite, turn
 from cheeseless.config import AgentConfig, Config, ConfigError
 from cheeseless.contract import CRITERIA_FILE, SPEC_FILE, Contract, ContractError
+from cheeseless.drivers import clean
 from cheeseless.engines import Engine, EngineError, Job
 from cheeseless.project import Task, clear, summary
 from cheeseless.results import (
@@ -46,7 +47,7 @@ from cheeseless.state import (
     Step,
     next_step,
 )
-from cheeseless.trees import ACCEPTANCE, CONTRACT, GitError
+from cheeseless.trees import ACCEPTANCE, CONTRACT, FILE_LIMIT, TREE_LIMIT, GitError
 
 _POLL_SECONDS = 0.5
 _LETTER_LIMIT = 20_000
@@ -151,7 +152,7 @@ class Loop:
         state, trees = self.state, self.task.trees
         names = trees.changed(state.agreed, state.spec)
         other = [name for name in names if name not in (SPEC_FILE, CRITERIA_FILE)]
-        return sorted({*other, *trees.odd_entries(state.spec)})
+        return sorted({*other, *trees.odd_entries(state.spec), *trees.huge(state.spec)})
 
     def _record(self, step: str, events: Sequence[Event]) -> None:
         self.task.journal.append(step, events)
@@ -193,6 +194,7 @@ class Loop:
             "" if session else intro,
             role,
             letters,
+            first=role not in state.seen,
             earlier=[] if session else self._earlier(role),
             news=self.task.trees.diff(seen, state.spec) if seen and seen != state.spec else "",
             cut=state.last_failure.get(role, ""),
@@ -315,7 +317,7 @@ class Loop:
             content = os.read(fd, _LETTER_LIMIT) if plain else b""
         finally:
             os.close(fd)
-        return content.decode(errors="replace").strip()
+        return clean(content.decode(errors="replace")).strip()
 
     def _collect_tests(self, turned: Event, facts: Event, question: str) -> None:
         """What the test writer changed, and who has to hear about it."""
@@ -386,34 +388,46 @@ class Loop:
         )
 
     def _check(self, _step: Step) -> None:
-        found, counts = self._examine()
-        acceptance = self.state.acceptance
-        events: list[Event] = [
-            {"type": "checked", "acceptance": acceptance, "problems": found, "tests": counts}
-        ]
+        state = self.state
+        told: list[str] = []
+        counts: dict[str, int] = {}
+        if not (found := self._unusable()):
+            contract = self.task.contract(state.acceptance)
+            told = self._giveaways()
+            found, counts = self._try_out(contract)
+        fact = {"type": "checked", "acceptance": state.acceptance, "problems": found}
+        events: list[Event] = [{**fact, "tests": counts, "told": told}]
         if found:
             events.append(_mail(HOST, WRITER, "problems", prompts.problems(found)))
+        if told:
+            events.append(_mail(HOST, WRITER, "giveaway", prompts.giveaway(told)))
         self._record("check", events)
 
-    def _examine(self) -> tuple[list[str], dict[str, int]]:
-        """Everything that is wrong with the current tests, and how many each criterion has."""
+    def _unusable(self) -> list[str]:
+        """Why the tests cannot even be tried."""
         state, trees = self.state, self.task.trees
         if odd := trees.odd_entries(state.acceptance):
-            return [f"{p} is a link or a repository: use plain files" for p in odd], {}
+            return [f"{p} is a link or a repository: use plain files" for p in odd]
+        if huge := trees.huge(state.acceptance):
+            most = f"{FILE_LIMIT // 10**6} MB a file and {TREE_LIMIT // 10**6} MB in all"
+            return [f"{p} is too big: keep test data under {most}" for p in huge]
         if strays := self._strays():
             rule = "only spec.md and criteria.yaml are yours there; tests go in acceptance/hidden/"
-            return [f"acceptance/contract/{path} would be public: {rule}" for path in strays], {}
+            return [f"acceptance/contract/{path} would be public: {rule}" for path in strays]
         try:
             contract = self.task.contract(state.acceptance)
         except ContractError as exc:
-            return exc.problems, {}
-        if contract.task != state.task:
-            return [f"criteria.yaml: the task must stay {state.task!r}"], {}
-        found = self._giveaways()
+            return exc.problems
+        same = contract.task == state.task
+        return [] if same else [f"criteria.yaml: the task must stay {state.task!r}"]
+
+    def _try_out(self, contract: Contract) -> tuple[list[str], dict[str, int]]:
+        """Run the tests where most of them have to fail. What is wrong, and tests per criterion."""
+        state = self.state
         with self._bench(self._projection()) as (tests, code):
             self._build(contract, code)  # a starting point that does not build fails every test
             start = self._try(contract, tests, code)
-            found += malformed(contract, start)
+            found = malformed(contract, start)
             hidden = self.task.hidden_files(state.acceptance)
             for test, hint in hints(start):
                 if values := barrier.quoted(hint, hidden, self.task.public_text(state.spec)):
@@ -421,20 +435,18 @@ class Loop:
             if not found:
                 nothing = self._try(contract, tests, code, _DOES_NOTHING)
                 found = too_weak(contract, start, nothing)
-        counts = {c: sum(t.criterion == c for t in start.tests) for c in contract.ids}
-        return found, counts
+        return found, {c: sum(t.criterion == c for t in start.tests) for c in contract.ids}
 
     def _giveaways(self) -> list[str]:
-        """Hidden values in text that was added to the public contract."""
-        state = self.state
-        if state.spec == state.public:
-            return []
-        new, old = self.task.public_text(state.spec), self.task.public_text(state.public)
-        values = barrier.quoted(new, self.task.hidden_files(state.acceptance), old)
-        if not values:
-            return []
-        shown = ", ".join(repr(v) for v in values)
-        return [f"the public contract now contains values from hidden files: {shown}. Use others"]
+        """Hidden values in text that was added to the public contract.
+
+        Often that is no leak: a fixed text that the program has to print belongs in the spec and in
+        its test. Only the author can tell, so each value is pointed out once.
+        """
+        state, task = self.state, self.task
+        new, old = task.public_text(state.spec), task.public_text(state.public)
+        values = barrier.quoted(new, task.hidden_files(state.acceptance), old, most=50)
+        return [value for value in values if value not in state.told]
 
     def _crosscheck(self, _step: Step) -> None:
         state = self.state

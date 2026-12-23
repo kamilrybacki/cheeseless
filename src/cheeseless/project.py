@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import os
-import shutil
+import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import cached_property
@@ -19,6 +19,8 @@ from cheeseless.contract import Contract, ContractError
 from cheeseless.journal import Journal
 from cheeseless.state import OPERATOR, Event, State, fold
 from cheeseless.trees import ACCEPTANCE, CONTRACT, Trees, find_repository
+
+_EDITORS = ("*.sw[op]", "*~", ".#*")  # what editors leave next to an open file
 
 
 def state_home() -> Path:
@@ -33,18 +35,13 @@ def exposes_tasks(path: Path) -> bool:
 
 
 def clear(path: Path) -> None:
-    """Remove whatever is at ``path``. An agent may have been there: a link is removed, never
-    followed, and directories without permissions are opened first."""
-    if path.is_symlink() or not path.is_dir():
-        path.unlink(missing_ok=True)
-        return
-    path.chmod(0o700)
-    for top, names, _files in os.walk(path):
-        for name in names:
-            child = os.path.join(top, name)
-            if not os.path.islink(child):
-                os.chmod(child, 0o700)
-    shutil.rmtree(path)
+    """Remove whatever is at ``path``. An agent may have been there: links are not followed, and
+    directories may be locked, or nested deeper than Python can go."""
+    if path.is_dir() and not path.is_symlink():
+        subprocess.run(["chmod", "-R", "u+rwx", "--", path], capture_output=True)
+    done = subprocess.run(["rm", "-rf", "--", path], capture_output=True)
+    if done.returncode != 0:
+        raise OSError(f"cannot remove {path}: {done.stderr.decode(errors='replace').strip()}")
 
 
 @dataclass(frozen=True)
@@ -98,6 +95,7 @@ class Project:
         task = Task(self, self.root / contract.task)
         baseline = task.trees.head()
         tree = task.trees.subtree(baseline, ACCEPTANCE)
+        clear(task.acceptance)
         task.trees.export(tree, task.acceptance)
         task.take_contract()
         events: list[Event] = [
@@ -169,7 +167,7 @@ class Task:
     def checkout_spec(self) -> str:
         """The digest of the contract as it is now in the operator's checkout."""
         source = self.project.contract_dir
-        return self.trees.snapshot(source) if source.is_dir() else self.trees.empty
+        return self.trees.snapshot(source, ignore=_EDITORS) if source.is_dir() else self.trees.empty
 
     def take_contract(self) -> None:
         """Copy the contract from the operator's checkout."""
@@ -179,9 +177,13 @@ class Task:
         self.trees.export(spec, target)
 
     def give_contract(self, spec: str) -> None:
-        """Show the operator a contract the test writer changed, in the operator's checkout."""
+        """Show the operator a contract the test writer changed, in the operator's checkout.
+
+        Files that git ignores there are the operator's own, and stay.
+        """
         target = self.project.contract_dir
-        clear(target)
+        for name in self.trees.files(self.checkout_spec()).keys() - self.trees.files(spec).keys():
+            (target / name).unlink(missing_ok=True)
         self.trees.export(spec, target)
 
     def contract(self, acceptance: str) -> Contract:

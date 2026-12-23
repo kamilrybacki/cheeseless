@@ -9,7 +9,7 @@ import pytest
 
 from cheeseless import loop as loops
 from cheeseless.state import CODER, REFERENCE, WRITER
-from tests.e2e.world import CRITERIA, GOOD, IGNORES_SEP, TESTS, World, writes
+from tests.e2e.world import CRITERIA, GOOD, IGNORES_SEP, SPEC, TESTS, World, writes
 
 HIDDEN = "acceptance/hidden/test_slug.py"
 
@@ -122,3 +122,24 @@ def test_an_answer_that_nobody_asked_for_goes_to_the_coder(world: World) -> None
     world.limits["coder_turns"] = 9
     world.finish()
     assert "What follows --sep is put between" in world.prompts(CODER)[1]
+
+
+def test_a_fixed_text_may_stand_in_the_spec_and_in_its_test(world: World) -> None:
+    """Only the test writer can tell a rule from an example, so it is asked once and believed."""
+    rule = SPEC + "\nWith `--help` it prints `usage: slug.py [--sep X]`.\n"
+    helps = """
+
+@pytest.mark.criterion("sep")
+def test_help(candidate):
+    assert candidate.run(["--help"]).stdout == "usage: slug.py [--sep X]\\n"
+"""
+    says_it = GOOD.replace("sep =", 'if "--help" in args:\n    sys.exit(print("usage: ")) \nsep =')
+    says_it = says_it.replace("usage: ", "usage: slug.py [--sep X]")
+    scene = writes(HIDDEN, TESTS + helps) + writes("acceptance/contract/spec.md", rule)
+    world.play(WRITER, scene, "pass")
+    world.play(REFERENCE, writes("slug.py", says_it))
+    world.play(CODER, writes("slug.py", says_it))
+    world.finish()
+    asked = world.prompts(WRITER)[1]
+    assert "'usage: slug.py [--sep X]'" in asked and "leave it as it is" in asked
+    assert len(world.prompts(WRITER)) == 2

@@ -82,6 +82,7 @@ class State:
     shown: str = ""  # the last spec that is known to have been in the operator's checkout
     checked: str = ""  # the acceptance digest whose tests were checked ...
     problems: int = 0  # ... and how many problems that found
+    told: set[str] = field(default_factory=set)  # hidden values in the spec, each named once
     crossed: tuple[str, str] = ("", "")  # (acceptance, reference tree) last compared ...
     disagreements: int = 0  # ... and how many tests the reference failed
     locked: str = ""
@@ -215,6 +216,7 @@ class State:
 
     def _on_checked(self, e: Event) -> None:
         self.checked, self.problems = e["acceptance"], len(e["problems"])
+        self.told.update(e.get("told", ()))
         if not e["problems"]:
             self.public = self.spec
 
