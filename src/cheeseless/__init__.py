@@ -1,8 +1,3 @@
-"""cheeseless: a git-native black-box quality gate for coding agents."""
+"""Acceptance tests a coding agent cannot see, edit or game."""
 
-from importlib.metadata import PackageNotFoundError, version
-
-try:
-    __version__ = version("cheeseless")
-except PackageNotFoundError:  # pragma: no cover - running from an uninstalled tree
-    __version__ = "0.0.0+unknown"
+__version__ = "0.1.0"

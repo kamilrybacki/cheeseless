@@ -1,0 +1,562 @@
+"""Carry out one step after another. The only module that makes things happen.
+
+Every step reads the state, does its work and records what it found in one journal line. If
+the process dies in between, nothing was recorded and the step is simply done again. An agent's
+turn takes longer than one line: it is recorded when it was prepared, when an engine took it and
+when it is over, so a turn that is still running is picked up instead of being started twice.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import secrets
+import stat
+import tempfile
+import time
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from cheeseless import barrier, prompts, suite, turn
+from cheeseless.config import AgentConfig, Config, ConfigError
+from cheeseless.contract import CRITERIA_FILE, SPEC_FILE, Contract, ContractError
+from cheeseless.engines import Engine, EngineError, Job
+from cheeseless.project import Task, clear, summary
+from cheeseless.results import (
+    Report,
+    TestResult,
+    Verdict,
+    flaky,
+    hints,
+    judge,
+    malformed,
+    too_weak,
+)
+from cheeseless.sandbox import WORK, Mount, SandboxError
+from cheeseless.state import (
+    CODER,
+    HOST,
+    OPERATOR,
+    REFERENCE,
+    WRITER,
+    Event,
+    Mail,
+    Step,
+    next_step,
+)
+from cheeseless.trees import ACCEPTANCE, CONTRACT, GitError
+
+_POLL_SECONDS = 0.5
+_LETTER_LIMIT = 20_000
+_GIVEN = "given.json"  # in a turn's directory: what the turn was prepared from
+_DOES_NOTHING = ("/bin/true",)
+
+
+@dataclass(frozen=True, slots=True)
+class _Ruling:
+    """What the coder is told about one version of its code, and what that is based on."""
+
+    text: str
+    found: Verdict = field(default_factory=Verdict)
+    failing: tuple[TestResult, ...] = ()
+    reason: str = ""  # why nothing was tested: "files" or "build"
+
+
+def _mail(sender: str, to: str, kind: str, text: str, about: str = "") -> Event:
+    letter = {"type": "mail", "from": sender, "to": to, "kind": kind, "text": text}
+    return {**letter, "about": about} if about else letter
+
+
+class Loop:
+    """Advances one task. ``auto_approve`` locks tests that passed every check by itself."""
+
+    def __init__(
+        self, task: Task, config: Config, engine: Engine, *, auto_approve: bool = False
+    ) -> None:
+        self.task = task
+        self.config = config
+        self.engine = engine
+        self.auto_approve = auto_approve
+        self.state = task.state()
+
+    # -- driving ---------------------------------------------------------------------------
+
+    def run(self, *, one: bool) -> Step:
+        """Advance until the operator is needed. ``one``: also stop before a second agent turn."""
+        clear(self._scratch)  # what a killed run left behind
+        turned, doing = False, ""
+        while True:
+            try:
+                doing = "taking in changes"
+                self.absorb()
+                step = self._next()
+                if step.kind in ("wait", "done") or (one and turned and step.kind == "turn"):
+                    return step
+                turned, doing = turned or step.kind == "turn", step.kind
+                getattr(self, f"_{doing}")(step)
+            except (SandboxError, EngineError, ConfigError, GitError, OSError) as exc:
+                self._record("trouble", [{"type": "trouble", "text": f"{doing}: {exc}"}])
+                return self._next()
+
+    def _next(self) -> Step:
+        step = next_step(self.state, self.config.limits)
+        if step.kind == "lock" and not self.auto_approve:
+            return Step("wait", WRITER, "approval", "the tests are ready to be locked")
+        return step
+
+    def absorb(self) -> None:
+        """Take in what the operator did meanwhile: messages, and edits to the contract."""
+        for note in sorted(self.task.notes.glob("*.json")):
+            letter = json.loads(note.read_text())
+            if note.name not in self.state.notes:
+                words = _mail(OPERATOR, letter["to"], "message", letter["text"])
+                self._record("tell", [{**words, "note": note.name}])
+            note.unlink()
+        self._share_contract()
+
+    def _share_contract(self) -> None:
+        """Keep the contract the same in the task and in the operator's checkout.
+
+        The test writer's changes appear in the checkout, the operator's are taken from there. If
+        both changed it, the operator's version counts, and the operator hears what it replaced.
+        An agent at work has the contract mounted, so nothing changes before its turn is over.
+        """
+        state, task = self.state, self.task
+        if state.running:
+            return
+        theirs = task.checkout_spec()
+        if theirs not in (state.spec, state.shown):
+            try:
+                if task.project.contract().task != state.task:
+                    return
+            except (ContractError, OSError):
+                return  # half-edited, or another branch is checked out: keep the version we have
+            task.take_contract()
+            replaced = task.trees.diff(state.shown, state.spec) if state.shown != state.spec else ""
+            event = {**task.acceptance_event(OPERATOR), "replaced": replaced[:_LETTER_LIMIT]}
+            self._record("edit", [event])
+        elif state.shown != state.spec and not self._strays():
+            if theirs != state.spec:
+                task.give_contract(state.spec)
+            self._record("show", [{"type": "shown", "spec": state.spec}])
+
+    def _strays(self) -> list[str]:
+        """What the test writer changed in the contract besides the text of its two files.
+
+        The coders can read it, and it would be copied into the operator's checkout, where the
+        next run of a test tool starts it outside of any box.
+        """
+        state, trees = self.state, self.task.trees
+        names = trees.changed(state.agreed, state.spec)
+        other = [name for name in names if name not in (SPEC_FILE, CRITERIA_FILE)]
+        return sorted({*other, *trees.odd_entries(state.spec)})
+
+    def _record(self, step: str, events: Sequence[Event]) -> None:
+        self.task.journal.append(step, events)
+        for event in events:
+            self.state.apply(event)
+
+    # -- agent turns -----------------------------------------------------------------------
+
+    def _agent(self, role: str) -> AgentConfig:
+        chosen = self.state.agent.get(role)
+        return self.config.agents[chosen] if chosen else self.config.roles[role]
+
+    def _turn(self, step: Step) -> None:
+        role = step.role
+        number = sum(self.state.turns.values()) + 1
+        directory = self.task.turn_dir(number, role)
+        title = f"{self.task.name}: {role}, turn {self.state.turns.get(role, 0) + 1}"
+        if self.state.running != role:
+            self._prepare(role, directory, title)
+        facts = json.loads((directory / _GIVEN).read_text())
+        job = Job(tuple(facts["command"]), title, self.task.name, role, directory)
+        if not self.state.started:
+            place = self.engine.launch(job, self.state.place)
+            self._record("start", [{"type": "started", "role": role, "place": place}])
+        result = self._await(directory)
+        self.engine.finished(job, self.state.place[role], result.ok)
+        self._collect(role, facts, result)
+
+    def _prepare(self, role: str, directory: Path, title: str) -> None:
+        state, agent = self.state, self._agent(role)
+        session = state.resumable(role, agent.name)
+        # The test writer may have to repair the contract, so its turn cannot depend on a valid one.
+        contract = None if role == WRITER else self.task.contract(state.acceptance)
+        limits = self.config.limits
+        intro = prompts.brief(role, contract, self.config.protected, limits.call_seconds)
+        letters = state.mail(role)
+        seen = state.seen.get(role, "")
+        prompt = prompts.compose(
+            "" if session else intro,
+            role,
+            letters,
+            earlier=[] if session else self._earlier(role),
+            news=self.task.trees.diff(seen, state.spec) if seen and seen != state.spec else "",
+            cut=state.last_failure.get(role, ""),
+        )
+        clear(directory)
+        command = turn.prepare(
+            directory,
+            role=role,
+            title=title,
+            agent=agent,
+            session=session,
+            prompt=prompt,
+            mounts=self._mounts(role),
+            settings=self.config.sandbox,
+            home=self.task.role_dir("home", role),
+            timeout=limits.turn_minutes * 60,
+        )
+        facts = {
+            "command": command,
+            "agent": agent.name,
+            "delivered": [mail.number for mail in letters],
+            "spec": state.spec,
+        }
+        (directory / _GIVEN).write_text(json.dumps(facts))
+        self._record("prepare", [{"type": "prepared", "role": role, "title": title}])
+
+    def _earlier(self, role: str) -> list[Mail]:
+        """What a new session has to know: all that was said, and only the host's last report."""
+        read = self.state.read.get(role, [])
+        last = max((mail.number for mail in read if mail.sender == HOST), default=0)
+        return [mail for mail in read if mail.sender != HOST or mail.number == last]
+
+    def _projection(self) -> str:
+        """The project at its starting point, without anything about the acceptance tests."""
+        trees = self.task.trees
+        return trees.without(trees.subtree(self.state.baseline, ""), ACCEPTANCE)
+
+    def _mounts(self, role: str) -> tuple[Mount, ...]:
+        """What makes a role a role: the only difference between their boxes."""
+        work = self._workspace(role)
+        outbox = self.task.root / "outbox" / role
+        clear(outbox)
+        outbox.mkdir(parents=True)
+        out = Mount(outbox, prompts.OUTBOX, "rw")
+        inside = f"{WORK}/{ACCEPTANCE}"
+        if role == WRITER:
+            tests = Mount(self.task.acceptance, inside, "rw")
+            return (Mount(work, WORK), tests, out, *suite.trial(self.task.root / "try-tests"))
+        contract = Mount(self.task.acceptance / CONTRACT, f"{inside}/{CONTRACT}")
+        return (Mount(work, WORK, "rw"), contract, out)
+
+    def _workspace(self, role: str) -> Path:
+        """The role's project directory. It is the role's own: nothing in it is trusted."""
+        work = self.task.root / "work" / role
+        if not work.exists():
+            fresh = work.with_name(f"{role}.new")
+            clear(fresh)
+            self.task.trees.workspace(self._projection(), fresh)
+            fresh.rename(work)
+        place = work
+        for name in (ACCEPTANCE, CONTRACT):  # where the contract is mounted
+            place = place / name
+            if place.is_symlink() or not place.is_dir():
+                clear(place)
+                place.mkdir()
+        return work
+
+    def _await(self, directory: Path) -> turn.TurnResult:
+        begun = time.monotonic()
+        running = False
+        while True:
+            alive = turn.alive(directory)
+            found = turn.result(directory)  # looked up after alive, so a late result is not lost
+            if found is not None:
+                return found
+            if running and not alive:
+                return turn.TurnResult(False, "its process ended without leaving a result")
+            running = running or alive
+            if not running and time.monotonic() - begun > self.engine.patience:
+                turn.stop(directory)  # so that it cannot start late, next to its successor
+                return turn.TurnResult(False, "it did not start, or it was killed right away")
+            time.sleep(_POLL_SECONDS)
+
+    def _collect(self, role: str, facts: Event, result: turn.TurnResult) -> None:
+        event = {
+            "type": "turn",
+            "role": role,
+            "agent": facts["agent"],
+            "ok": result.ok,
+            "session": result.session,
+            "seconds": round(result.seconds),
+            "cost": result.cost,
+            "said": result.text[-600:],
+            "refused": list(result.refused),
+        }
+        if not result.ok:
+            self._record("turn", [{**event, "reason": result.reason}])
+            return
+        event["delivered"] = facts["delivered"]
+        question = self._letter(role, prompts.QUESTION)
+        if role == WRITER:
+            self._collect_tests(event, facts, question)
+            return
+        work = self.task.root / "work" / role
+        tree = self.task.trees.snapshot(work, self._projection(), skip=ACCEPTANCE)
+        events: list[Event] = [{**event, "spec": facts["spec"], "tree": tree}]
+        if question:
+            events.append(_mail(role, WRITER, "question", question, about=role))
+        self._record("turn", events)
+
+    def _letter(self, role: str, name: str) -> str:
+        """A file the agent left for somebody; anything but a plain file counts as nothing."""
+        path = self.task.root / "outbox" / role / name
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError:
+            return ""
+        try:
+            plain = stat.S_ISREG(os.fstat(fd).st_mode)
+            content = os.read(fd, _LETTER_LIMIT) if plain else b""
+        finally:
+            os.close(fd)
+        return content.decode(errors="replace").strip()
+
+    def _collect_tests(self, turned: Event, facts: Event, question: str) -> None:
+        """What the test writer changed, and who has to hear about it."""
+        before = self.state
+        spec, acceptance = self.task.digests()
+        events: list[Event] = []
+        if acceptance != before.acceptance:
+            events.append(self.task.acceptance_event(WRITER))
+        events.append({**turned, "spec": spec})
+        if question:
+            events.append(_mail(WRITER, OPERATOR, "question", question))
+        else:
+            events += self._replies(spec, acceptance)
+        self._record("turn", events)
+
+    def _replies(self, spec: str, acceptance: str) -> list[Event]:
+        """Close every open conversation about somebody's work, with an answer if there is one."""
+        state = self.state
+        answer = self._letter(WRITER, prompts.ANSWER)
+        # Unasked, for example because the operator wanted it to explain something: for the coder.
+        readers = state.asking or ({CODER: "answer"} if answer and CODER in state.seen else {})
+        if answer and readers:
+            hidden = self.task.hidden_files(acceptance)
+            if values := barrier.quoted(answer, hidden, self.task.public_text(spec)):
+                text = prompts.not_delivered(values, answer)
+                return [_mail(HOST, WRITER, "not delivered", text, about=next(iter(readers)))]
+        events: list[Event] = []
+        for reader, kind in readers.items():
+            if answer:
+                events.append(_mail(WRITER, reader, "answer", answer))
+            elif reply := prompts.no_answer(
+                kind, spec_changed=spec != state.spec, tests_changed=acceptance != state.acceptance
+            ):
+                events.append(_mail(HOST, reader, "answer", reply))
+            events.append({"type": "answered", "role": reader})
+        return events
+
+    # -- checks that need no agent ---------------------------------------------------------
+
+    @property
+    def _scratch(self) -> Path:
+        return self.task.root / "tmp"
+
+    @contextmanager
+    def _bench(self, code: str) -> Iterator[tuple[Path, Path]]:
+        """Clean copies of the current tests and of one version of the code."""
+        self._scratch.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=self._scratch) as tmp:
+            tests = self.task.trees.export(self.state.acceptance, Path(tmp) / "tests")
+            yield tests, self.task.trees.export(code, Path(tmp) / "code")
+
+    def _build(self, contract: Contract, code: Path) -> suite.Built:
+        limit = self.config.limits.build_minutes * 60
+        return suite.build(contract, code, self.config.sandbox, timeout=limit)
+
+    def _try(
+        self, contract: Contract, tests: Path, code: Path, program: Sequence[str] | None = None
+    ) -> Report:
+        limits = self.config.limits
+        return suite.run_suite(
+            contract,
+            tests,
+            code,
+            self.config.sandbox,
+            timeout=limits.suite_minutes * 60,
+            call_timeout=limits.call_seconds,
+            program=program,
+        )
+
+    def _check(self, _step: Step) -> None:
+        found, counts = self._examine()
+        acceptance = self.state.acceptance
+        events: list[Event] = [
+            {"type": "checked", "acceptance": acceptance, "problems": found, "tests": counts}
+        ]
+        if found:
+            events.append(_mail(HOST, WRITER, "problems", prompts.problems(found)))
+        self._record("check", events)
+
+    def _examine(self) -> tuple[list[str], dict[str, int]]:
+        """Everything that is wrong with the current tests, and how many each criterion has."""
+        state, trees = self.state, self.task.trees
+        if odd := trees.odd_entries(state.acceptance):
+            return [f"{p} is a link or a repository: use plain files" for p in odd], {}
+        if strays := self._strays():
+            rule = "only spec.md and criteria.yaml are yours there; tests go in acceptance/hidden/"
+            return [f"acceptance/contract/{path} would be public: {rule}" for path in strays], {}
+        try:
+            contract = self.task.contract(state.acceptance)
+        except ContractError as exc:
+            return exc.problems, {}
+        if contract.task != state.task:
+            return [f"criteria.yaml: the task must stay {state.task!r}"], {}
+        found = self._giveaways()
+        with self._bench(self._projection()) as (tests, code):
+            self._build(contract, code)  # a starting point that does not build fails every test
+            start = self._try(contract, tests, code)
+            found += malformed(contract, start)
+            hidden = self.task.hidden_files(state.acceptance)
+            for test, hint in hints(start):
+                if values := barrier.quoted(hint, hidden, self.task.public_text(state.spec)):
+                    found.append(f"the hint of {test} is public, but gives away {values[0]!r}")
+            if not found:
+                nothing = self._try(contract, tests, code, _DOES_NOTHING)
+                found = too_weak(contract, start, nothing)
+        counts = {c: sum(t.criterion == c for t in start.tests) for c in contract.ids}
+        return found, counts
+
+    def _giveaways(self) -> list[str]:
+        """Hidden values in text that was added to the public contract."""
+        state = self.state
+        if state.spec == state.public:
+            return []
+        new, old = self.task.public_text(state.spec), self.task.public_text(state.public)
+        values = barrier.quoted(new, self.task.hidden_files(state.acceptance), old)
+        if not values:
+            return []
+        shown = ", ".join(repr(v) for v in values)
+        return [f"the public contract now contains values from hidden files: {shown}. Use others"]
+
+    def _crosscheck(self, _step: Step) -> None:
+        state = self.state
+        contract = self.task.contract(state.acceptance)
+        tree = state.tree[REFERENCE]
+        fact = {"type": "crosschecked", "acceptance": state.acceptance, "tree": tree}
+        if nested := self._nested(tree):
+            note = _mail(HOST, REFERENCE, "files", prompts.nested(nested))
+            self._record("crosscheck", [{**fact, "failed": ["files"]}, note])
+            return
+        with self._bench(tree) as (tests, code):
+            built = self._build(contract, code)
+            if not built.ok:
+                note = _mail(HOST, REFERENCE, "build", prompts.build_failed(built.log))
+                self._record("crosscheck", [{**fact, "failed": ["build"]}, note])
+                return
+            first = self._try(contract, tests, code)
+            second = self._try(contract, tests, code)
+        shaky = flaky(first, second)
+        failing = [t for t in second.failing() if t.id not in shaky]
+        names = [*shaky, *(t.id for t in failing), *second.errors]
+        criteria = sorted({t.criterion for t in second.tests if t.id in names and t.criterion})
+        events: list[Event] = [{**fact, "failed": names, "criteria": criteria}]
+        if names:
+            text = prompts.disagreement(failing, shaky, second.errors)
+            events.append(_mail(HOST, WRITER, "crosscheck", text, about=REFERENCE))
+        self._record("crosscheck", events)
+
+    def _lock(self, _step: Step) -> None:
+        self.approve("cheeseless (approved in advance)")
+
+    def approve(self, by: str) -> None:
+        """Lock the current tests. Only now is it decided which of them are held back."""
+        seed = secrets.token_hex(16)
+        event = {"type": "locked", "acceptance": self.state.acceptance, "by": by, "seed": seed}
+        self._record("lock", [event])
+
+    def _judge(self, _step: Step) -> None:
+        state, code = self.state, self.state.tree[CODER]
+        ruling = self._rule(self.task.contract(state.acceptance), code)
+        found = ruling.found
+        fact = {
+            "type": "judged",
+            "acceptance": state.acceptance,
+            "tree": code,
+            "passed": found.passed and not ruling.reason,
+            "failed": list(found.failed),
+            "held": list(found.held),
+            "reason": ruling.reason,
+        }
+        events: list[Event] = [fact]
+        if not fact["passed"]:
+            events.append(_mail(HOST, CODER, "verdict", ruling.text))
+        limit = self.config.limits.review_after
+        rounds = {c: state.streak.get(c, 0) + 1 for c in found.failed}
+        stuck = [c for c, count in rounds.items() if count >= limit]
+        about = [t for t in ruling.failing if t.criterion in (stuck or found.failed)]
+        review = prompts.review(about, max(rounds.values(), default=1))
+        self._review_file().write_text(review)
+        if stuck:
+            events += self._ask_for_review(review, code)
+        self._record("judge", events)
+
+    def _rule(self, contract: Contract, code: str) -> _Ruling:
+        if refusal := self._refusal(code):
+            return _Ruling(refusal, reason="files")
+        with self._bench(code) as (tests, project):
+            built = self._build(contract, project)
+            if not built.ok:
+                return _Ruling(prompts.build_failed(built.log), reason="build")
+            report = self._try(contract, tests, project)
+        if report.errors:  # these tests have run before, so this is not the program's doing
+            raise SandboxError(f"the tests could not be run: {report.errors[0]}")
+        found = judge(contract, report, self.state.seed)
+        text = prompts.verdict(contract, found, timed_out=report.timed_out)
+        return _Ruling(text, found, report.failing())
+
+    def _refusal(self, code: str) -> str:
+        """Why this code cannot be judged at all, or ""."""
+        trees, start = self.task.trees, self._projection()
+        rules = self.config.protected
+        changed = [p for p in trees.changed(start, code) if p.startswith(rules)]
+        if changed:
+            return prompts.off_limits(changed)
+        nested = self._nested(code)
+        return prompts.nested(nested) if nested else ""
+
+    def _nested(self, code: str) -> list[str]:
+        """Repositories that an agent left in the project; submodules of the project are fine."""
+        nested = self.task.trees.nested
+        return sorted(set(nested(code)) - set(nested(self._projection())))
+
+    def _review_file(self) -> Path:
+        """The last failure in full, in case the test writer has to look at it later."""
+        return self.task.root / "review.md"
+
+    def _ask_for_review(self, text: str, code: str) -> list[Event]:
+        acceptance = self.state.acceptance
+        return [
+            {"type": "review", "acceptance": acceptance, "tree": code},
+            _mail(HOST, WRITER, "review", text, about=CODER),
+        ]
+
+    def _review(self, _step: Step) -> None:
+        """The coder changed nothing after a failed verdict: have its complaint looked at."""
+        text = self._review_file().read_text()
+        self._record("review", self._ask_for_review(text, self.state.tree[CODER]))
+
+    def _publish(self, _step: Step) -> None:
+        state, trees, name = self.state, self.task.trees, self.task.name
+        contract = self.task.contract(state.acceptance)
+        code = state.tree[CODER]
+        message = (
+            f"feat: {name}\n\n"
+            f"Passed all {len(contract.ids)} criteria after {state.rounds} round(s).\n"
+            f"Hidden tests were locked as {state.acceptance[:12]}.\n"
+        )
+        commits = [
+            (trees.with_acceptance(self._projection(), state.acceptance), f"test: accept {name}\n"),
+            (trees.with_acceptance(code, state.acceptance), message),
+        ]
+        branch, commit = trees.publish(f"cheeseless/{name}", state.baseline, commits)
+        changed = summary(trees.changed(self._projection(), code), 10)
+        event = {"type": "published", "branch": branch, "commit": commit, "changed": changed}
+        self._record("publish", [event])

@@ -1,32 +1,30 @@
 [project]
 name = "cheeseless"
-version = "0.0.0"
-description = "A git-native black-box quality gate for coding agents."
+version = "0.1.0"
+description = "Acceptance tests a coding agent cannot see, edit or game."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
-    "protobuf>=7.35.1,<8",
-    "mcp>=2,<3",
-    "pyyaml>=6,<7",
     "pytest>=8,<10",
-    "mitmproxy>=12.3.1,<13",
+    "pyyaml>=6,<7",
 ]
 
 [project.scripts]
-cheeseless = "cheeseless.bootstrap:main"
+cheeseless = "cheeseless.cli:main"
+
+# Third-party delegation engines register here; see docs/engines.md.
+[project.entry-points."cheeseless.engines"]
 
 [dependency-groups]
 dev = [
-    "grpcio-tools>=1.74",
-    "cryptography>=45",
     "import-linter>=2.3",
     "mypy>=1.15",
     "pytest>=8",
     "pytest-cov>=6",
     "ruff>=0.9",
-    "types-pyyaml>=6.0.12.20261113",
+    "types-pyyaml>=6",
 ]
 
 [build-system]
@@ -36,36 +34,13 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/cheeseless"]
 
-[tool.hatch.build.targets.sdist]
-# Keep local caches and the CLAUDE.md convenience symlink out of release archives.
-exclude = [
-    ".coverage",
-    ".import_linter_cache",
-    ".mypy_cache",
-    ".pytest_cache",
-    ".ruff_cache",
-    ".venv",
-    "CLAUDE.md",
-    "__pycache__",
-    "build",
-    "dist",
-    "graft",
-    "tests/fixtures/release_audit/synthetic-token.txt",
-    "*.egg-info",
-    "*.pyc",
-]
-
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "--cov=cheeseless --cov-report=term-missing"
-markers = [
-    "slow: long-running test",
-    "e2e_agent: runs a real coding-agent CLI; skipped unless CHEESELESS_E2E_AGENT=1",
-]
 
 [tool.coverage.run]
 source = ["cheeseless"]
-omit = ["*/adapters/inbound/proto/*"]
+branch = true
+omit = ["src/cheeseless/inside/*"] # runs only in boxes, where nothing can measure it
 
 [tool.coverage.report]
 fail_under = 80
@@ -73,147 +48,45 @@ fail_under = 80
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-extend-exclude = ["src/cheeseless/adapters/inbound/proto"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "S"]
+# S603/S607: starting processes with a fixed argv is what this program does.
+ignore = ["S603", "S607", "S404"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101"]
+"tests/**" = ["S"]
 
 [tool.mypy]
-mypy_path = "src"
 strict = true
-files = ["src", "scripts", "study"]
-exclude = ["src/cheeseless/adapters/inbound/proto/"]
-
-[[tool.mypy.overrides]]
-module = ["cheeseless.adapters.inbound.proto.*"]
-ignore_errors = true
+files = ["src"]
 
 [tool.importlinter]
 root_package = "cheeseless"
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
-name = "Hexagonal layers"
-type = "layers"
-layers = [
-    "cheeseless.bootstrap",
-    "cheeseless.adapters",
-    "cheeseless.app",
-    "cheeseless.ports",
-    "cheeseless.domain",
-]
-
-[[tool.importlinter.contracts]]
-name = "Adapters are independent of each other"
-type = "independence"
-modules = [
-    "cheeseless.adapters.inbound.cli",
-    "cheeseless.adapters.inbound.uds",
-    "cheeseless.adapters.inbound.mcp",
-    "cheeseless.adapters.outbound.git",
-    "cheeseless.adapters.outbound.sandbox",
-    "cheeseless.adapters.outbound.runner",
-    "cheeseless.adapters.outbound.store",
-    "cheeseless.adapters.outbound.egress",
-    "cheeseless.adapters.outbound.ci",
-    "cheeseless.adapters.outbound.pane",
-    "cheeseless.adapters.outbound.presence",
-    "cheeseless.adapters.outbound.transcripts",
-]
-
-[[tool.importlinter.contracts]]
-name = "Inner layers never see generated proto or protobuf"
+name = "The rules do no I/O"
 type = "forbidden"
 source_modules = [
-    "cheeseless.domain",
-    "cheeseless.ports",
-    "cheeseless.app",
+    "cheeseless.barrier",
+    "cheeseless.contract",
+    "cheeseless.prompts",
+    "cheeseless.results",
+    "cheeseless.state",
 ]
+forbidden_modules = ["os", "pathlib", "shutil", "socket", "subprocess", "tempfile"]
+
+[[tool.importlinter.contracts]]
+name = "Engines only start command lines"
+type = "forbidden"
+allow_indirect_imports = true # they read their settings through cheeseless.config
+source_modules = ["cheeseless.engines"]
 forbidden_modules = [
-    "cheeseless.adapters",
-    "cheeseless.bootstrap",
-    "google",
+    "cheeseless.journal",
+    "cheeseless.loop",
+    "cheeseless.operator",
+    "cheeseless.state",
+    "cheeseless.suite",
+    "cheeseless.trees",
 ]
-
-[[tool.importlinter.contracts]]
-name = "Domain does no I/O"
-type = "forbidden"
-source_modules = ["cheeseless.domain"]
-forbidden_modules = [
-    "os",
-    "subprocess",
-    "socket",
-    "pathlib",
-    "shutil",
-    "sqlite3",
-    "http",
-    "urllib",
-    "tempfile",
-]
-
-[[tool.importlinter.contracts]]
-name = "Dev-events observer is read-only"
-type = "forbidden"
-source_modules = [
-    "cheeseless.app.dev_lineages",
-    "cheeseless.app.dev_observe",
-    "cheeseless.domain.dev_events",
-    "cheeseless.domain.dev_lineages",
-    "cheeseless.ports.dev_observe",
-]
-forbidden_modules = [
-    "cheeseless.ports.dev_session",
-    "cheeseless.ports.presence",
-    "cheeseless.app.dev_flow",
-]
-
-[[tool.importlinter.contracts]]
-name = "Dev-events CLI never imports outbound adapters"
-type = "forbidden"
-source_modules = [
-    "cheeseless.adapters.inbound.cli.dev_events",
-    "cheeseless.adapters.inbound.cli.dev_lineages",
-]
-forbidden_modules = ["cheeseless.adapters.outbound"]
-
-[[tool.importlinter.contracts]]
-name = "Role-events CLI never imports outbound adapters"
-type = "forbidden"
-source_modules = ["cheeseless.adapters.inbound.cli.role_events"]
-forbidden_modules = ["cheeseless.adapters.outbound"]
-
-[[tool.importlinter.contracts]]
-name = "Agent-facing adapters never reach the observe store"
-type = "forbidden"
-source_modules = [
-    "cheeseless.adapters.inbound.mcp",
-    "cheeseless.adapters.inbound.uds",
-]
-forbidden_modules = [
-    "cheeseless.bootstrap_dev_events",
-    "cheeseless.bootstrap_dev_lineages",
-    "cheeseless.bootstrap_role_events",
-    "cheeseless.adapters.outbound.store.observe_store",
-    "cheeseless.adapters.outbound.store.role_log",
-]
-
-[[tool.importlinter.contracts]]
-name = "Agent-facing adapters never reach the pane layout or relay"
-type = "forbidden"
-source_modules = [
-    "cheeseless.adapters.inbound.mcp",
-    "cheeseless.adapters.inbound.uds",
-]
-forbidden_modules = [
-    "cheeseless.pane_layout",
-    "cheeseless.adapters.outbound.pane",
-    "cheeseless.adapters.inbound.cli.pane_client",
-    "cheeseless.bootstrap_dev",
-]
-
-[[tool.mypy.overrides]]
-module = ["grpc_tools", "grpc_tools.*"]
-ignore_missing_imports = true

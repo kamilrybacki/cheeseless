@@ -1,0 +1,379 @@
+"""Versions of the tests and the code, kept as git trees.
+
+Every snapshot goes into a private bare repository next to the journal. It holds its own copy
+of the starting commit, so whatever the operator does to their repository while a task runs
+(rebase, delete branches, collect garbage) cannot break the task, and nothing is written there
+until :meth:`Trees.publish` creates a branch.
+
+Agents own their workspaces, including any ``.git`` inside, so git never runs *in* one and
+never opens a repository it finds there: both would run commands that an agent configured, here
+on the host. The store is given a list of files instead. It keeps their bytes as they are on
+disk, whatever a ``.gitattributes`` asks for, because a program has to be judged with the files
+its author saw.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import stat
+import subprocess
+import tempfile
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
+from functools import cached_property
+from pathlib import Path
+
+ACCEPTANCE = "acceptance"
+CONTRACT = "contract"
+_LINK, _MODULE = "120000", "160000"
+_IGNORED = """\
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+node_modules/
+.DS_Store
+"""
+# In info/attributes, which wins over every .gitattributes: store and restore the bytes.
+_VERBATIM = "* -text -filter -ident !working-tree-encoding\n"
+# The journal is synced and names versions in here, so they have to survive as much as it does.
+_STORE_CONFIG = "[core]\n\tfsync = loose-object\n\tquotePath = false\n"
+_FALLBACK_NAME, _FALLBACK_EMAIL = "cheeseless", "cheeseless@localhost"
+
+
+class GitError(RuntimeError):
+    """git could not do what it was asked; the message is mostly its own."""
+
+
+def _run(argv: Sequence[str], env: Mapping[str, str] | None, cwd: Path, data: bytes = b"") -> bytes:
+    try:
+        done = subprocess.run(
+            ["git", *argv], cwd=cwd, env=env, input=data, capture_output=True, check=False
+        )
+    except OSError as exc:
+        raise GitError(f"cannot run git in {cwd}: {exc}") from exc
+    if done.returncode != 0:
+        reason = done.stderr.decode(errors="replace").strip()
+        raise GitError(f"git {argv[0]}: {reason or f'exit {done.returncode}'}")
+    return done.stdout
+
+
+def _clean_env() -> dict[str, str]:
+    """For git on our own files: none of the operator's settings, ignore rules or attributes."""
+    kept = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    nowhere = {"HOME": os.devnull, "XDG_CONFIG_HOME": os.devnull}
+    return {**kept, **nowhere, "GIT_CONFIG_NOSYSTEM": "1", "GIT_ATTR_NOSYSTEM": "1", "LC_ALL": "C"}
+
+
+def _text(path: bytes) -> str:
+    """A path for people and prompts: bytes that are not UTF-8 are spelled out."""
+    return path.decode(errors="backslashreplace")
+
+
+def find_repository(path: Path) -> Path:
+    """The top of the operator's repository, asked with the operator's own configuration."""
+    top = _run(["rev-parse", "--show-toplevel"], None, path)
+    return Path(os.fsdecode(top.removesuffix(b"\n")))
+
+
+class Trees:
+    def __init__(self, repo: Path, root: Path) -> None:
+        self.repo = repo
+        self.root = root / "store.git"
+        if not self.root.exists():
+            self._create(root / "store.new")
+
+    def _create(self, fresh: Path) -> None:
+        """Made aside and moved into place, so that a store which exists is complete."""
+        kind = self._ask("rev-parse", "--show-object-format")
+        shutil.rmtree(fresh, ignore_errors=True)
+        fresh.mkdir(parents=True)
+        args = ["init", "-q", "--bare", "--template=", f"--object-format={kind}"]
+        _run(args, _clean_env(), fresh)
+        with (fresh / "config").open("a") as config:
+            config.write(_STORE_CONFIG)
+        (fresh / "info").mkdir()
+        (fresh / "info" / "exclude").write_text(_IGNORED)
+        (fresh / "info" / "attributes").write_text(_VERBATIM)
+        fresh.rename(self.root)
+
+    @cached_property
+    def empty(self) -> str:
+        return self._git("mktree").decode().strip()
+
+    def _git(
+        self,
+        *args: str,
+        data: bytes = b"",
+        index: Path | None = None,
+        tree: Path | None = None,
+        more: Mapping[str, str] | None = None,
+    ) -> bytes:
+        """git on the store, with files from ``tree`` when it needs any."""
+        env = {**_clean_env(), "GIT_DIR": str(self.root), **(more or {})}
+        if index is not None:
+            env["GIT_INDEX_FILE"] = str(index)
+        if tree is not None:
+            env["GIT_WORK_TREE"] = str(tree)
+        return _run(args, env, tree or self.root, data)
+
+    def _theirs(
+        self, *args: str, data: bytes = b"", more: Mapping[str, str] | None = None
+    ) -> bytes:
+        """git in the operator's repository, with the operator's own configuration."""
+        return _run(args, {**os.environ, **(more or {})}, self.repo, data)
+
+    def _ask(self, *args: str) -> str:
+        """The one line that git answers about the operator's repository."""
+        return os.fsdecode(self._theirs(*args).removesuffix(b"\n"))
+
+    def _copy(self, git: Callable[..., bytes], into: Path, source: Path, *revs: str) -> None:
+        """Copy the objects that ``revs`` selects ``into`` the repository in which ``git`` runs.
+
+        It gets to read those of ``source`` as well, for as long as the command takes.
+        """
+        lent = {"GIT_ALTERNATE_OBJECT_DIRECTORIES": json.dumps(str(source), ensure_ascii=False)}
+        wanted = git("rev-list", "--objects", *revs, more=lent)
+        git("pack-objects", "-q", str(into / "pack" / "pack"), data=wanted, more=lent)
+
+    @property
+    def _objects(self) -> Path:
+        return self.root / "objects"
+
+    @property
+    def _their_objects(self) -> Path:
+        return self.repo / self._ask("rev-parse", "--git-path", "objects")
+
+    # -- reading -------------------------------------------------------------------------
+
+    def head(self, rev: str = "HEAD") -> str:
+        """The commit ``rev`` names in the operator's repository, copied into the store."""
+        try:
+            commit = self._ask("rev-parse", "--verify", f"{rev}^{{commit}}")
+        except GitError as exc:
+            raise GitError(
+                f"there is no commit {rev!r} in {self.repo} to start from: commit your work first"
+            ) from exc
+        self._copy(self._git, self._objects, self._their_objects, "--no-walk", commit)
+        return commit
+
+    def dirty(self) -> list[str]:
+        """What differs from the last commit in the operator's checkout, except acceptance tests.
+
+        A task starts from the commit, so none of this is part of it.
+        """
+        args = ("status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=normal")
+        raw = self._theirs(*args, more={"GIT_OPTIONAL_LOCKS": "0"})  # or it rewrites the index
+        paths = [_text(record[3:]) for record in raw.split(b"\0") if record]
+        return [path for path in paths if not path.startswith(f"{ACCEPTANCE}/")]
+
+    def subtree(self, tree: str, path: str) -> str:
+        """The tree at ``path`` inside ``tree``; the empty tree when there is none."""
+        asked = f"{tree}^{{tree}}\n{tree}:{path}\n".encode()
+        whole, part = self._git("cat-file", "--batch-check", data=asked).decode().splitlines()
+        if whole.endswith(" missing"):
+            raise GitError(f"there is no version {tree} in {self.root}")
+        oid, kind = part.split(" ")[:2]
+        return oid if kind == "tree" else self.empty
+
+    def _entries(self, tree: str) -> list[tuple[str, str, bytes]]:
+        """Mode, object and path of everything in ``tree`` that is not a directory."""
+        entries = []
+        for record in self._git("ls-tree", "-r", "-z", tree).split(b"\0")[:-1]:
+            meta, path = record.split(b"\t", 1)
+            mode, _kind, oid = meta.decode().split(" ")
+            entries.append((mode, oid, path))
+        return entries
+
+    def files(self, tree: str) -> dict[str, bytes]:
+        """Path to content for every regular file in ``tree``."""
+        entries = [e for e in self._entries(tree) if e[0] not in (_LINK, _MODULE)]
+        wanted = "".join(f"{oid}\n" for _, oid, _ in entries).encode()
+        raw = self._git("cat-file", "--batch", data=wanted)
+        out: dict[str, bytes] = {}
+        at = 0
+        for _mode, oid, path in entries:
+            end = raw.index(b"\n", at)
+            size = raw[at:end].split(b" ")[-1]
+            if not size.isdigit():
+                raise GitError(f"the content of {_text(path)} ({oid}) is gone from {self.root}")
+            at = end + 1 + int(size)
+            out[_text(path)] = raw[end + 1 : at]
+            at += 1
+        return out
+
+    def nested(self, tree: str) -> list[str]:
+        """Repositories inside ``tree``: their paths are in it, their files are not."""
+        return [_text(path) for mode, _oid, path in self._entries(tree) if mode == _MODULE]
+
+    def odd_entries(self, tree: str) -> list[str]:
+        """Links and nested repositories: everything that is not a plain file."""
+        return [_text(path) for mode, _oid, path in self._entries(tree) if mode in (_LINK, _MODULE)]
+
+    def changed(self, old: str, new: str) -> list[str]:
+        raw = self._git("diff-tree", "-r", "-z", "--name-only", "--no-renames", old, new)
+        return [_text(path) for path in raw.split(b"\0") if path]
+
+    def diff(self, old: str, new: str) -> str:
+        return self._git("diff-tree", "-p", "--no-color", old, new).decode(errors="replace")
+
+    # -- writing -------------------------------------------------------------------------
+
+    def snapshot(self, directory: Path, base: str = "", *, skip: str = "") -> str:
+        """The tree of ``directory``: its files, except those that an ignore rule matches.
+
+        ``base`` is the tree it started from: what was in there stays in, ignored or not.
+        ``skip`` is a name at the top to leave out. Anything an agent can leave there has a
+        result. A repository in the directory is one entry (see :meth:`nested`), whatever state
+        it is in; pipes and sockets do not count.
+        """
+        repositories = _survey(directory)
+        start = {path: (mode, oid) for mode, oid, path in (self._entries(base) if base else ())}
+        found = self._listed(directory, "--exclude-standard")
+        if missing := start.keys() - found:  # deleted, or only ignored?
+            found |= missing & self._listed(directory)
+        found = {path for path in found if path.split(b"/", 1)[0] != skip.encode()}
+        modules = {
+            path: oid  # a submodule of the project stays at its commit
+            for path, (mode, oid) in start.items()
+            if mode == _MODULE and os.path.isdir(os.path.join(os.fsencode(directory), path))
+        }
+        files = []
+        for path in sorted(found):
+            if holder := _holder(path, repositories):
+                modules.setdefault(holder, self.empty)
+            else:
+                files.append(path)
+        with tempfile.TemporaryDirectory(prefix="cheeseless-") as tmp:
+            index = Path(tmp) / "index"
+            entries = [f"{_MODULE} {oid}\t".encode() + path for path, oid in modules.items()]
+            if entries:
+                data = b"\0".join(entries)
+                self._git("update-index", "-z", "--index-info", data=data, index=index)
+            # --replace: plain files in the place of a submodule are what the program was tried with
+            args = ("update-index", "-z", "--add", "--replace", "--stdin")
+            self._git(*args, data=b"\0".join(files), index=index, tree=directory)
+            return self._git("write-tree", index=index).decode().strip()
+
+    def _listed(self, directory: Path, *rules: str) -> set[bytes]:
+        """Every file in ``directory``. git may give a repository as one path with a slash."""
+        raw = self._git("ls-files", "-z", "--others", *rules, tree=directory)
+        return {path for path in raw.split(b"\0") if path}
+
+    def export(self, tree: str, dest: Path) -> Path:
+        """Write the files of ``tree`` into ``dest``, which is created if needed."""
+        dest.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="cheeseless-") as tmp:
+            index = Path(tmp) / "index"
+            self._git("read-tree", tree, index=index)
+            self._git("checkout-index", "-a", "-f", index=index, tree=dest)
+        return dest
+
+    def without(self, tree: str, path: str) -> str:
+        """``tree`` minus everything under the top-level directory ``path``."""
+        listing = self._git("ls-tree", "-z", tree).split(b"\0")
+        kept = [r for r in listing if r and r.split(b"\t", 1)[1] != path.encode()]
+        return self._git("mktree", "-z", data=b"".join(r + b"\0" for r in kept)).decode().strip()
+
+    def with_acceptance(self, code: str, acceptance: str) -> str:
+        """The published layout: the code plus ``acceptance/``."""
+        base = self._git("ls-tree", "-z", self.without(code, ACCEPTANCE))
+        entry = f"040000 tree {acceptance}\t{ACCEPTANCE}\0".encode()
+        return self._git("mktree", "-z", data=base + entry).decode().strip()
+
+    def workspace(self, tree: str, dest: Path) -> Path:
+        """A project directory for an agent: the files and one commit, no history.
+
+        ``dest`` must be new: this is the one place where git runs inside a workspace.
+        """
+        self.export(tree, dest)
+        env = {**_clean_env(), **_identity(_FALLBACK_NAME, _FALLBACK_EMAIL)}
+        _run(["init", "-q", "-b", "main", "--template="], env, dest)
+        # A clean-up in the background would still run here when the agent takes over.
+        _run(["config", "gc.auto", "0"], env, dest)
+        info = dest / ".git" / "info"
+        info.mkdir()
+        (info / "exclude").write_text(f"{_IGNORED}/{ACCEPTANCE}/\n")
+        (info / "attributes").write_text(_VERBATIM)
+        _run(["add", "-A", "--force"], env, dest)  # also what the project ignores but has
+        _run(["commit", "-q", "--allow-empty", "-m", "Starting point"], env, dest)
+        return dest
+
+    def publish(
+        self, name: str, baseline: str, commits: Sequence[tuple[str, str]]
+    ) -> tuple[str, str]:
+        """Create a branch in the operator's repository: one commit per ``(tree, message)``.
+
+        Only objects and the branch are added; HEAD, the index and the files stay as they are.
+        """
+        who = _identity(
+            self._setting("user.name") or _FALLBACK_NAME,
+            self._setting("user.email") or _FALLBACK_EMAIL,
+        )
+        tip = baseline
+        for tree, message in commits:
+            args = ("commit-tree", tree, "-p", tip)
+            tip = self._git(*args, data=message.encode(), more=who).decode().strip()
+        self._copy(self._theirs, self._their_objects, self._objects, tip, "--not", "--all")
+        branch = self._free_branch(name)
+        self._theirs("branch", "--no-track", branch, tip)
+        return branch, tip
+
+    def _setting(self, key: str) -> str:
+        try:
+            return self._ask("config", key)
+        except GitError:
+            return ""
+
+    def _free_branch(self, name: str) -> str:
+        for candidate in (name, *(f"{name}-{n}" for n in range(2, 1000))):
+            try:
+                self._theirs("rev-parse", "--verify", "-q", f"refs/heads/{candidate}")
+            except GitError:
+                return candidate
+        raise GitError(f"every branch name after {name} is taken")
+
+
+def _identity(name: str, email: str) -> dict[str, str]:
+    pairs = {"NAME": name, "EMAIL": email}
+    return {f"GIT_{who}_{k}": v for who in ("AUTHOR", "COMMITTER") for k, v in pairs.items()}
+
+
+def _survey(directory: Path) -> set[bytes]:
+    """The repositories inside ``directory``: every folder with a ``.git``, valid here or not.
+
+    A worktree that an agent made in its box, for one, points to a place that only exists there.
+
+    On the way, undo what would make git skip files or wait for ever. An agent can lock its own
+    files and folders, and can put a pipe where git looks for one of its files.
+    """
+    top = os.fsencode(directory)
+    found = set()
+    _unlock(top)
+    for folder, names, files in os.walk(top):  # top down: a folder is unlocked before it is read
+        for name in (*names, *files):
+            _unlock(os.path.join(folder, name))
+        if folder != top and b".git" in (*names, *files):
+            found.add(os.path.relpath(folder, top))
+    return found
+
+
+def _unlock(path: bytes) -> None:
+    with suppress(OSError):  # what is out of our reach is out of git's reach, too
+        mode = os.lstat(path).st_mode  # of a link this is always 0777, so nothing happens to it
+        needed = stat.S_IRUSR | (stat.S_IXUSR if stat.S_ISDIR(mode) else 0)
+        if stat.S_ISFIFO(mode):
+            os.unlink(path)
+        elif mode & needed != needed:
+            os.chmod(path, stat.S_IMODE(mode) | needed)
+
+
+def _holder(path: bytes, repositories: set[bytes]) -> bytes:
+    """The outermost of ``repositories`` that ``path`` is in, or nothing."""
+    parts = path.split(b"/") if repositories else []
+    above = (b"/".join(parts[:depth]) for depth in range(1, len(parts)))
+    return next((folder for folder in above if folder in repositories), b"")

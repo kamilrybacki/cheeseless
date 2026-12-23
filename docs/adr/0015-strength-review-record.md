@@ -1,5 +1,5 @@
 ---
-status: accepted; Decision's substitute and trusted-config claims superseded by ADR-0016
+status: superseded by ADR-0034 (proposed)
 date: 2026-11-24
 reviewers: [gpt-6.2-sol, gpt-6.2-astra, gemini-flash]
 ---

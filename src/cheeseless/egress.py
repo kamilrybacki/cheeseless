@@ -1,0 +1,164 @@
+"""The way out of a box: a CONNECT proxy that knows a list of host names.
+
+It never looks inside a connection. Nothing needs inspecting: the hidden tests exist only in
+the host's state directory until the task is published, so a box holds nothing to leak and
+the network holds nothing to fetch. The list keeps agents off everything else.
+
+A program in the box connects to its own loopback, and ``inside/online.py`` hands the connection
+over to this module through a socket that the box inherits. There is no file to leave behind.
+"""
+
+from __future__ import annotations
+
+import os
+import socket
+import threading
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager, suppress
+from dataclasses import replace
+from pathlib import Path
+from urllib.parse import SplitResult, urlsplit
+
+from cheeseless.sandbox import INSIDE, Box, Mount, interpreter
+
+PORT = 3128
+_CONNECT_TIMEOUT = 30
+_HEAD_LIMIT = 16384
+
+
+class Egress:
+    """A running proxy. ``refused`` collects the hosts something asked for and did not get."""
+
+    def __init__(self, hosts: Iterable[str], door: socket.socket) -> None:
+        self.refused: set[str] = set()
+        self._hosts = frozenset(host.lower() for host in hosts)
+        self._door = door  # the end that boxes inherit
+        self._links: set[socket.socket] = set()
+
+    def attach(self, box: Box) -> Box:
+        """``box`` with the way out, and the usual variables pointing at it."""
+        proxy = f"http://127.0.0.1:{PORT}"
+        env = dict.fromkeys(("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"), proxy)
+        env["NO_PROXY"] = "localhost,127.0.0.1,::1"  # servers that run in the box itself
+        env |= {k.lower(): v for k, v in env.items()}
+        _python, needed = interpreter()
+        script = Mount(Path(__file__).parent / "inside" / "online.py", f"{INSIDE}/online.py")
+        ours = (*needed, script)
+        mounts = (*box.mounts, *(m for m in ours if m not in box.mounts))
+        fds = (*box.fds, self._door.fileno())
+        return replace(box, mounts=mounts, env={**env, **box.env}, fds=fds)
+
+    def wrap(self, command: Iterable[str]) -> list[str]:
+        """The command line that starts ``command`` in an attached box."""
+        python, _mounts = interpreter()
+        fd = str(self._door.fileno())
+        return [python, "-IS", f"{INSIDE}/online.py", fd, str(PORT), "--", *command]
+
+    def _welcome(self, visitors: socket.socket) -> None:
+        """Serve every connection that the boxes hand over, until ``visitors`` is shut down."""
+        while True:
+            data, fds, _flags, _address = socket.recv_fds(visitors, 1, 1)
+            if not data:
+                return
+            for fd in fds:
+                threading.Thread(target=self._serve, args=(fd,), daemon=True).start()
+
+    def _serve(self, fd: int) -> None:
+        try:
+            client = socket.socket(fileno=fd)
+        except OSError:  # a box can hand over anything
+            os.close(fd)
+            return
+        with client, suppress(OSError, ValueError):  # what breaks here is the agent's business
+            method, target, *_ = (*_head(client).decode("latin-1").split(" ", 2), "", "")
+            address = _address_of(target)
+            host = address.hostname
+            if not host:
+                return
+            if host not in self._hosts:
+                self.refused.add(host)
+                _answer(client, "403 Forbidden", f"{host} is not on this task's allowlist")
+            elif method != "CONNECT":
+                _answer(client, "403 Forbidden", "only HTTPS (CONNECT) is available")
+            else:
+                self._connect(client, host, address.port or 443)
+
+    def _connect(self, client: socket.socket, host: str, port: int) -> None:
+        try:
+            upstream = _upstream(host, port)
+        except OSError as exc:
+            _answer(client, "502 Bad Gateway", f"cannot reach {host}: {exc}")
+            return
+        with upstream:
+            self._links.add(upstream)
+            upstream.settimeout(None)
+            client.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+            back = threading.Thread(target=_pump, args=(upstream, client), daemon=True)
+            back.start()
+            _pump(client, upstream)
+            back.join()
+        self._links.discard(upstream)
+
+    def _hang_up(self) -> None:
+        """End what is still connected: a silent server would keep its threads here for good."""
+        for link in list(self._links):
+            with suppress(OSError):
+                link.shutdown(socket.SHUT_RDWR)
+
+
+def _address_of(text: str) -> SplitResult:
+    """A URL, or the bare ``host:port`` of CONNECT and of some proxy settings."""
+    return urlsplit(text if "//" in text else f"//{text}")
+
+
+def _upstream(host: str, port: int) -> socket.socket:
+    """Connect directly, or through the proxy this machine itself is configured to use."""
+    parent = _address_of(os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy") or "")
+    if not parent.hostname:
+        return socket.create_connection((host, port), _CONNECT_TIMEOUT)
+    link = socket.create_connection((parent.hostname, parent.port or 80), _CONNECT_TIMEOUT)
+    link.sendall(f"CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n".encode())
+    if b" 200 " not in _head(link).split(b"\r\n", 1)[0]:
+        link.close()
+        raise OSError("the upstream proxy refused the connection")
+    return link
+
+
+def _head(link: socket.socket) -> bytes:
+    data = b""
+    while b"\r\n\r\n" not in data and len(data) < _HEAD_LIMIT:
+        chunk = link.recv(1)
+        if not chunk:
+            break
+        data += chunk
+    return data
+
+
+def _answer(client: socket.socket, status: str, why: str) -> None:
+    body = f"cheeseless: {why}\n".encode()
+    head = f"HTTP/1.1 {status}\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n"
+    client.sendall(head.encode() + body)
+
+
+def _pump(source: socket.socket, target: socket.socket) -> None:
+    """Copy one direction, and pass its end on: the other direction may still have a lot to say."""
+    with suppress(OSError):
+        while data := source.recv(65536):
+            target.sendall(data)
+    with suppress(OSError):
+        target.shutdown(socket.SHUT_WR)
+
+
+@contextmanager
+def open_egress(hosts: Iterable[str]) -> Iterator[Egress]:
+    visitors, door = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    egress = Egress(hosts, door)
+    with visitors, door:
+        doorman = threading.Thread(target=egress._welcome, args=(visitors,), daemon=True)
+        doorman.start()
+        try:
+            yield egress
+        finally:
+            visitors.shutdown(socket.SHUT_RDWR)
+            doorman.join()
+            egress._hang_up()

@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: superseded by ADR-0035 (proposed)
 date: 2026-12-05
 reviewers: [claude-opus-5-5]
 ---

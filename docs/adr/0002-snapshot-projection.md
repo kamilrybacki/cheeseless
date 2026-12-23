@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted; the sparse checkout is superseded by ADR-0035 (proposed)
 date: 2026-11-13
 reviewers: [gpt-6.1-terra]
 ---

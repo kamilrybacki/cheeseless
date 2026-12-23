@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted; run budgets, the CI counter and sentinels are superseded by ADR-0035 (proposed)
 date: 2026-11-13
 reviewers: [gpt-6.1-terra, gpt-6.1-sol, gpt-6-luna]
 ---

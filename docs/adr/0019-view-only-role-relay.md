@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: superseded by ADR-0036 (proposed)
 date: 2026-11-19
 reviewers: [gpt-6-luna, gpt-6.1-sol]
 ---

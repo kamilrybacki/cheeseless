@@ -1,0 +1,208 @@
+"""Where a task lives on disk.
+
+One directory per repository, one inside it per task. Nothing in it is ever mounted into a
+box as a whole, and nothing in it is needed once the task is published.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import shutil
+from collections.abc import Sequence
+from dataclasses import dataclass
+from functools import cached_property
+from pathlib import Path
+
+from cheeseless import contract as contracts
+from cheeseless.contract import Contract, ContractError
+from cheeseless.journal import Journal
+from cheeseless.state import OPERATOR, Event, State, fold
+from cheeseless.trees import ACCEPTANCE, CONTRACT, Trees, find_repository
+
+
+def state_home() -> Path:
+    base = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state"
+    return Path(base) / "cheeseless"
+
+
+def exposes_tasks(path: Path) -> bool:
+    """Would a box that mounts ``path`` see hidden tests, of whatever task?"""
+    home, path = state_home().resolve(), path.expanduser().resolve()
+    return home.is_relative_to(path) or path.is_relative_to(home)
+
+
+def clear(path: Path) -> None:
+    """Remove whatever is at ``path``. An agent may have been there: a link is removed, never
+    followed, and directories without permissions are opened first."""
+    if path.is_symlink() or not path.is_dir():
+        path.unlink(missing_ok=True)
+        return
+    path.chmod(0o700)
+    for top, names, _files in os.walk(path):
+        for name in names:
+            child = os.path.join(top, name)
+            if not os.path.islink(child):
+                os.chmod(child, 0o700)
+    shutil.rmtree(path)
+
+
+@dataclass(frozen=True)
+class Project:
+    """The operator's repository."""
+
+    repo: Path
+
+    @classmethod
+    def find(cls, start: Path) -> Project:
+        return cls(find_repository(start))
+
+    @property
+    def contract_dir(self) -> Path:
+        return self.repo / ACCEPTANCE / CONTRACT
+
+    @cached_property
+    def root(self) -> Path:
+        digest = hashlib.sha256(str(self.repo.resolve()).encode()).hexdigest()[:8]
+        return state_home() / f"{self.repo.name}-{digest}"
+
+    def contract(self) -> Contract:
+        """The contract in the operator's checkout; raises :class:`ContractError`."""
+        texts = []
+        for name in (contracts.CRITERIA_FILE, contracts.SPEC_FILE):
+            path = self.contract_dir / name
+            texts.append(path.read_bytes().decode(errors="replace") if path.is_file() else "")
+        return contracts.parse(texts[0], texts[1])
+
+    def tasks(self) -> list[Task]:
+        """Known tasks, the one that moved last first."""
+        journals = sorted(
+            self.root.glob("*/journal.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True
+        )
+        return [Task(self, path.parent) for path in journals]
+
+    def task(self, name: str = "") -> Task | None:
+        """The named task, or the one the checkout's contract names, or the latest one."""
+        if not name:
+            try:
+                name = self.contract().task
+            except (ContractError, OSError):
+                known = self.tasks()
+                return known[0] if known else None
+        found = Task(self, self.root / name)
+        return found if found.journal.path.exists() else None
+
+    def open(self, *, reference: bool) -> Task:
+        """Start the task the checkout's contract describes, from the current commit."""
+        contract = self.contract()
+        task = Task(self, self.root / contract.task)
+        baseline = task.trees.head()
+        tree = task.trees.subtree(baseline, ACCEPTANCE)
+        task.trees.export(tree, task.acceptance)
+        task.take_contract()
+        events: list[Event] = [
+            {
+                "type": "opened",
+                "task": contract.task,
+                "baseline": baseline,
+                "reference": reference,
+            },
+            task.acceptance_event(OPERATOR),
+        ]
+        task.journal.append("open", events)
+        return task
+
+
+@dataclass(frozen=True)
+class Task:
+    project: Project
+    root: Path
+
+    @property
+    def name(self) -> str:
+        return self.root.name
+
+    @cached_property
+    def journal(self) -> Journal:
+        return Journal(self.root / "journal.jsonl")
+
+    @cached_property
+    def trees(self) -> Trees:
+        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        return Trees(self.project.repo, self.root)
+
+    @property
+    def acceptance(self) -> Path:
+        return self.root / ACCEPTANCE
+
+    @property
+    def lock(self) -> Path:
+        return self.root / "lock"
+
+    @property
+    def notes(self) -> Path:
+        """Messages dropped here while a run is active; the loop picks them up."""
+        return self.root / "notes"
+
+    def role_dir(self, kind: str, role: str) -> Path:
+        path = self.root / kind / role
+        path.mkdir(parents=True, exist_ok=True, mode=0o700)
+        return path
+
+    def turn_dir(self, number: int, role: str) -> Path:
+        return self.root / "turns" / f"{number:04d}-{role}"
+
+    def state(self) -> State:
+        return fold(self.journal.events())
+
+    # -- the acceptance directory ----------------------------------------------------------
+
+    def digests(self) -> tuple[str, str]:
+        """(spec, acceptance): the public contract, and everything."""
+        whole = self.trees.snapshot(self.acceptance)
+        return self.trees.subtree(whole, CONTRACT), whole
+
+    def acceptance_event(self, by: str) -> Event:
+        spec, whole = self.digests()
+        return {"type": "acceptance", "by": by, "spec": spec, "acceptance": whole}
+
+    def checkout_spec(self) -> str:
+        """The digest of the contract as it is now in the operator's checkout."""
+        source = self.project.contract_dir
+        return self.trees.snapshot(source) if source.is_dir() else self.trees.empty
+
+    def take_contract(self) -> None:
+        """Copy the contract from the operator's checkout."""
+        spec = self.checkout_spec()
+        target = self.acceptance / CONTRACT
+        clear(target)
+        self.trees.export(spec, target)
+
+    def give_contract(self, spec: str) -> None:
+        """Show the operator a contract the test writer changed, in the operator's checkout."""
+        target = self.project.contract_dir
+        clear(target)
+        self.trees.export(spec, target)
+
+    def contract(self, acceptance: str) -> Contract:
+        """The contract inside a snapshot of the acceptance tree."""
+        files = self.trees.files(self.trees.subtree(acceptance, CONTRACT))
+        yaml, spec = (
+            files.get(name, b"").decode(errors="replace")
+            for name in (contracts.CRITERIA_FILE, contracts.SPEC_FILE)
+        )
+        return contracts.parse(yaml, spec)
+
+    def public_text(self, spec: str) -> str:
+        """Everything a coder can read about the task in one contract version."""
+        return "\n".join(c.decode(errors="replace") for c in self.trees.files(spec).values())
+
+    def hidden_files(self, acceptance: str) -> dict[str, bytes]:
+        files = self.trees.files(acceptance)
+        return {p: c for p, c in files.items() if not p.startswith(f"{CONTRACT}/")}
+
+
+def summary(names: Sequence[str], limit: int = 5) -> str:
+    """The first few names of a long list."""
+    more = f" and {len(names) - limit} more" if len(names) > limit else ""
+    return ", ".join(names[:limit]) + more
