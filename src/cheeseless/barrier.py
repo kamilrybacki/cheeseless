@@ -21,16 +21,18 @@ _WINDOW = 6  # so many words in a row that are the same are a copy of a longer t
 _ACRONYM = 4  # and words in capitals that are longer look like values
 _SHOWN = 5
 _READ = 1_000_000  # bytes of each file: more of it is not a test but its data
-_FIELDS = re.compile(r"[;,|\t]")
+_FIELDS = re.compile(r"[;,|=:\t]")
+_PHRASE = re.compile(r"[^\W\d_]+(?: [^\W\d_]+)+")
 _ESCAPED = re.compile(r"\\[nrt]")
 _FEW_DIGITS = re.compile(r"[\d.,%+-]{0,4}")
 _IN_QUOTES = "`'\"“”„"
 _PROSE = ("hint", "id", "ids", "reason", "match")  # arguments that are about a test, not in it
+_SAYS = ("criterion", "fail", "skip", "xfail")  # calls that only talk about a test
 
 
 def _flat(text: str) -> str:
-    """Spaces as spaces, however they are written, and numbers without separators."""
-    return " ".join(re.sub(r"(?<=\d)_(?=\d)", "", _ESCAPED.sub(" ", text)).split())
+    """Spaces as spaces, however they are written."""
+    return " ".join(_ESCAPED.sub(" ", text).split())
 
 
 def _labels(value: ast.expr) -> list[ast.expr]:
@@ -45,13 +47,17 @@ def _labels(value: ast.expr) -> list[ast.expr]:
 def _python_values(text: str) -> Iterator[str]:
     """Names of tests, and the constants they work with; not what is said about the tests."""
     nodes, lines = list(ast.walk(ast.parse(text))), text.encode().splitlines()
-    prose: list[ast.expr] = [n.value for n in nodes if isinstance(n, ast.Expr)]  # docstrings
+    alone = (n.value for n in nodes if isinstance(n, ast.Expr))
+    prose: list[ast.expr] = [value for value in alone if isinstance(value, ast.Constant)]
     prose += [n.msg for n in nodes if isinstance(n, ast.Assert) and n.msg]
+    raised = [n.exc for n in nodes if isinstance(n, ast.Raise)]
+    names: set[str] = set()
     for call in (n for n in nodes if isinstance(n, ast.Call)):
-        if isinstance(call.func, ast.Attribute) and call.func.attr == "criterion":
+        if getattr(call.func, "attr", "") in _SAYS or call in raised:
             prose += call.args
-        prose += [k.value for k in call.keywords if k.arg in _PROSE]
-    names = {n.id for n in prose if isinstance(n, ast.Name)}
+        said = [k for k in call.keywords if k.arg in _PROSE]
+        prose += [k.value for k in said]
+        names |= {k.value.id for k in said if k.arg != "id" and isinstance(k.value, ast.Name)}
     for made in (n for n in nodes if isinstance(n, ast.Assign)):  # HINT = "...", hint=HINT
         if any(isinstance(target, ast.Name) and target.id in names for target in made.targets):
             prose.append(made.value)
@@ -71,8 +77,11 @@ def _python_values(text: str) -> Iterator[str]:
 
 
 def _json_values(value: object) -> Iterator[str]:
-    if isinstance(value, dict | list):
-        for item in value.values() if isinstance(value, dict) else value:
+    if isinstance(value, dict):
+        yield from value
+        value = list(value.values())
+    if isinstance(value, list):
+        for item in value:
             yield from _json_values(item)
     elif not isinstance(value, bool | None):
         yield str(value)
@@ -98,8 +107,10 @@ def _values(text: str) -> Iterator[str]:
     yield text
     for line in text.splitlines():
         yield line
-        yield from _FIELDS.split(line)
-        yield from re.findall(r"""["']([^"']+)["']""", line)
+        yield from (match[1] for match in re.finditer(r"""(?=["'](.+?)["'])""", line))
+        for field in _FIELDS.split(line):
+            if not (_PHRASE.fullmatch(field.strip()) and field.islower()):  # a piece of prose
+                yield field
         words = line.split()
         for start in range(len(words) - _WINDOW + 1):
             yield " ".join(words[start : start + _WINDOW])
@@ -108,9 +119,9 @@ def _values(text: str) -> Iterator[str]:
 def _plain(value: str) -> bool:
     """A single ordinary word or a short number: it can be there by chance."""
     word = value.strip(".,:;!?()")
-    return bool(_FEW_DIGITS.fullmatch(value)) or (
-        word.isalpha() and (word.islower() or word.istitle() or len(word) <= _ACRONYM)
-    )
+    if sum(c.isalnum() for c in value) < _MIN_CHARS or _FEW_DIGITS.fullmatch(value):
+        return True
+    return word.isalpha() and (word.islower() or word.istitle() or len(word) <= _ACRONYM)
 
 
 def _occurs(value: str, text: str, *, marked: bool = False) -> bool:

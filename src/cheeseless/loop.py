@@ -19,7 +19,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from cheeseless import barrier, prompts, suite, turn
+from cheeseless import prompts, suite, turn
 from cheeseless.config import AgentConfig, Config, ConfigError
 from cheeseless.contract import CRITERIA_FILE, SPEC_FILE, Contract, ContractError
 from cheeseless.drivers import clean
@@ -228,9 +228,7 @@ class Loop:
         return [mail for mail in read if mail.sender != HOST or mail.number == last]
 
     def _projection(self) -> str:
-        """The project at its starting point, without anything about the acceptance tests."""
-        trees = self.task.trees
-        return trees.without(trees.subtree(self.state.baseline, ""), ACCEPTANCE)
+        return self.task.projection(self.state.baseline)
 
     def _mounts(self, role: str) -> tuple[Mount, ...]:
         """What makes a role a role: the only difference between their boxes."""
@@ -340,8 +338,7 @@ class Loop:
         # Unasked, for example because the operator wanted it to explain something: for the coder.
         readers = state.asking or ({CODER: "answer"} if answer and CODER in state.seen else {})
         if answer and readers:
-            hidden = self.task.hidden_files(acceptance)
-            if values := barrier.quoted(answer, hidden, self.task.public_text(spec)):
+            if values := self.task.gives_away(answer, acceptance, state.baseline):
                 text = prompts.not_delivered(values, answer)
                 return [_mail(HOST, WRITER, "not delivered", text, about=next(iter(readers)))]
         events: list[Event] = []
@@ -428,9 +425,10 @@ class Loop:
             self._build(contract, code)  # a starting point that does not build fails every test
             start = self._try(contract, tests, code)
             found = malformed(contract, start)
-            hidden = self.task.hidden_files(state.acceptance)
-            for test, hint in hints(start):
-                if values := barrier.quoted(hint, hidden, self.task.public_text(state.spec)):
+            for hint, test in {hint: test for test, hint in hints(start)}.items():
+                values = self.task.gives_away(hint, state.acceptance, state.baseline)
+                # The hint as a whole is in a hidden file, too, if a helper of the tests adds it.
+                if values and values != [hint]:
                     found.append(f"the hint of {test} is public, but gives away {values[0]!r}")
             if not found:
                 nothing = self._try(contract, tests, code, _DOES_NOTHING)
@@ -444,8 +442,10 @@ class Loop:
         its test. Only the author can tell, so each value is pointed out once.
         """
         state, task = self.state, self.task
-        new, old = task.public_text(state.spec), task.public_text(state.public)
-        values = barrier.quoted(new, task.hidden_files(state.acceptance), old, most=50)
+        new = task.public_text(state.spec)
+        values = task.gives_away(
+            new, state.acceptance, state.baseline, public=state.public, most=50
+        )
         return [value for value in values if value not in state.told]
 
     def _crosscheck(self, _step: Step) -> None:

@@ -220,6 +220,16 @@ class Trees:
                 found.append(_text(path))
         return found
 
+    def mentioned(self, tree: str, texts: Sequence[str]) -> list[str]:
+        """Those of ``texts`` that are somewhere in the files of ``tree``, on one line."""
+        wanted = [arg for text in texts for arg in ("-e", text)]
+        try:
+            found = self._git("grep", "-a", "-h", "-o", "-F", *wanted, tree) if wanted else b""
+        except GitError:  # git's way to say that there is none
+            return []
+        lines = set(found.decode(errors="replace").splitlines())
+        return [text for text in texts if any(text in line for line in lines)]
+
     def nested(self, tree: str) -> list[str]:
         """Repositories inside ``tree``: their paths are in it, their files are not."""
         return [_text(path) for mode, _oid, path in self._entries(tree) if mode == _MODULE]

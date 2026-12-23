@@ -21,8 +21,8 @@ architecture document: operator, test writer, reference, coder.
   that is alive but silent. Agents get mail on stdin and leave files.
 - **A failure of the machine is not a verdict.** Raise `SandboxError`; never turn it into a failed
   test, and never show it to a coder.
-- **One barrier.** Text that goes from the hidden to the public side passes `barrier.quoted`, in
-  `loop.py` or `operator.py`, and nowhere else.
+- **One barrier.** Text that goes from the hidden to the public side passes `Task.gives_away`. Text
+  that an agent wrote is quoted before the operator reads it.
 - **Every loop is bounded** by a limit in `state.Limits` and ends in a pause for the operator with a
   sentence that says what to do.
 - `barrier`, `contract`, `prompts`, `results` and `state` do no I/O, and engines only start command

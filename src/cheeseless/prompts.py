@@ -20,6 +20,7 @@ OUTBOX = "/outbox"
 _TESTS_SHOWN = 12
 _CALLS_SHOWN = 3
 _VALUES_SHOWN = 8
+_VALUE_LIMIT = 1000
 
 _WRITER = """\
 You are the test writer. You turn a spec into acceptance tests.
@@ -114,8 +115,8 @@ tests are held back, so write what the spec means, not what seems to satisfy the
 - Start: {run}
 - Environment: {env}
 The build and the program run in a fresh box with the same system as this one, your files at
-/work and no network. Files that .gitignore excludes are not there. Changes under {protected}
-do not count.
+/work and no network. Files that .gitignore excludes are not there. Leave {protected}
+alone: nothing is tested while something there has changed.
 
 # How to work
 
@@ -272,12 +273,18 @@ def giveaway(values: Sequence[str]) -> str:
     )
 
 
+def _cut(text: str) -> str:
+    """The beginning and the end of a long text: a dozen failures have to fit in one letter."""
+    left_out, half = len(text) - _VALUE_LIMIT, _VALUE_LIMIT // 2
+    return text if left_out <= 0 else f"{text[:half]} [... {left_out} more ...] {text[-half:]}"
+
+
 def _call(call: Call) -> str:
-    shown = " ".join(call.args) or "(no arguments)"
-    given = f"\n    stdin:  {call.stdin!r}" if call.stdin else ""
+    shown = _cut(shlex.join(call.args)) or "(no arguments)"
+    given = f"\n    stdin:  {_cut(repr(call.stdin))}" if call.stdin else ""
     end = "was stopped: it ran too long" if call.timed_out else f"exit code {call.code}"
-    err = f"\n    stderr: {call.err!r}" if call.err else ""
-    return f"    ran:    {shown}{given}\n    {end}\n    stdout: {call.out!r}{err}"
+    err = f"\n    stderr: {_cut(repr(call.err))}" if call.err else ""
+    return f"    ran:    {shown}{given}\n    {end}\n    stdout: {_cut(repr(call.out))}{err}"
 
 
 def in_full(failing: Sequence[TestResult]) -> str:
@@ -288,7 +295,7 @@ def in_full(failing: Sequence[TestResult]) -> str:
     blocks = []
     for test in failing[:_TESTS_SHOWN]:
         calls = "\n".join(_call(c) for c in test.calls[-_CALLS_SHOWN:])
-        message = "\n".join(f"    {line}" for line in test.message.splitlines())
+        message = "\n".join(f"    {line}" for line in _cut(test.message).splitlines())
         blocks.append(f"{test.id} ({test.criterion}): {test.outcome}\n{message}\n{calls}")
     if len(failing) > _TESTS_SHOWN:
         blocks.append(f"... and {len(failing) - _TESTS_SHOWN} more")
@@ -383,11 +390,17 @@ def verdict(contract: Contract, found: Verdict, *, timed_out: bool) -> str:
     if timed_out:
         lines += ["", "The tests ran out of time: the program is far too slow, or it hangs."]
     if found.public:
-        lines += ["", "Public tests that fail, in full:", "", in_full(found.public)]
+        lines += [
+            "",
+            "Public tests that fail, in full. They count, too:",
+            "",
+            in_full(found.public),
+        ]
+    where = "for each criterion that fails" if found.failed else "for what these tests check"
     lines += [
         "",
-        "Read the spec again for each criterion that fails. If your program already does what "
-        "the spec says, do not bend it to please the tests: say so in /outbox/question.md.",
+        f"Read the spec again {where}. If your program already does what the spec says, do not "
+        "bend it to please the tests: say so in /outbox/question.md.",
     ]
     return "\n".join(lines)
 

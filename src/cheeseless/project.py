@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
 
+from cheeseless import barrier
 from cheeseless import contract as contracts
 from cheeseless.contract import Contract, ContractError
 from cheeseless.journal import Journal
@@ -65,10 +66,12 @@ class Project:
 
     def contract(self) -> Contract:
         """The contract in the operator's checkout; raises :class:`ContractError`."""
-        texts = []
-        for name in (contracts.CRITERIA_FILE, contracts.SPEC_FILE):
-            path = self.contract_dir / name
-            texts.append(path.read_bytes().decode(errors="replace") if path.is_file() else "")
+        paths = [
+            self.contract_dir / name for name in (contracts.CRITERIA_FILE, contracts.SPEC_FILE)
+        ]
+        if links := [path.name for path in paths if path.is_symlink()]:
+            raise ContractError([f"{name} is a link: put the text itself there" for name in links])
+        texts = [p.read_bytes().decode(errors="replace") if p.is_file() else "" for p in paths]
         return contracts.parse(texts[0], texts[1])
 
     def tasks(self) -> list[Task]:
@@ -202,6 +205,23 @@ class Task:
     def hidden_files(self, acceptance: str) -> dict[str, bytes]:
         files = self.trees.files(acceptance)
         return {p: c for p, c in files.items() if not p.startswith(f"{CONTRACT}/")}
+
+    def projection(self, baseline: str) -> str:
+        """The project at its starting point, without anything about the acceptance tests."""
+        return self.trees.without(self.trees.subtree(baseline, ""), ACCEPTANCE)
+
+    def gives_away(
+        self, text: str, acceptance: str, baseline: str, *, public: str = "", most: int = 5
+    ) -> list[str]:
+        """What ``text`` would tell a coder about the hidden tests: values that are neither in the
+        contract (``public``, or the one in ``acceptance``) nor in the project it starts from.
+
+        Whatever goes from the hidden to the public side passes here.
+        """
+        known = self.public_text(public or self.trees.subtree(acceptance, CONTRACT))
+        found = barrier.quoted(text, self.hidden_files(acceptance), known, most=most)
+        old = self.trees.mentioned(self.projection(baseline), found)
+        return [value for value in found if value not in old]
 
 
 def summary(names: Sequence[str], limit: int = 5) -> str:

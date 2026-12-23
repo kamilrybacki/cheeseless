@@ -22,7 +22,7 @@ from functools import cached_property, wraps
 from pathlib import Path
 from typing import TextIO
 
-from cheeseless import barrier, engines
+from cheeseless import engines
 from cheeseless import turn as turns
 from cheeseless.config import Config, ConfigError, load, user_file
 from cheeseless.contract import CRITERIA_FILE, SPEC_FILE, Contract, ContractError
@@ -189,8 +189,7 @@ class Operator:
         if not text.strip():
             raise OperatorError("The message is empty, so nothing was sent.")
         if role != WRITER and not force:
-            hidden, public = task.hidden_files(state.acceptance), task.public_text(state.spec)
-            if values := barrier.quoted(text, hidden, public):
+            if values := task.gives_away(text, state.acceptance, state.baseline):
                 raise OperatorError(
                     f"Nothing was sent: the message holds {len(values)} name(s) or value(s) that "
                     f"occur only in the hidden tests, and the {NAMES[role]} must not learn them. "

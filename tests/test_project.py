@@ -81,6 +81,16 @@ def test_nothing_is_opened_without_a_commit_or_a_contract(repo: Path) -> None:
     assert Project.find(repo).tasks() == []
 
 
+def test_a_spec_that_is_a_link_is_refused_or_can_be_read_by_the_agents(repo: Path) -> None:
+    (repo / CONTRACT / "spec.md").rename(repo / "spec.md")
+    (repo / CONTRACT / "spec.md").symlink_to("../../spec.md")
+    try:
+        task = Project.find(repo).open(reference=True)
+    except ContractError:
+        return
+    assert (task.acceptance / "contract" / "spec.md").read_text() == SPEC
+
+
 def test_the_task_is_the_one_that_the_checkout_is_about(repo: Path) -> None:
     project = Project.find(repo)
     assert project.task() is None
@@ -196,6 +206,16 @@ def test_clear_goes_as_deep_as_an_agent_can(tmp_path: Path) -> None:
     assert not (tmp_path / "d").exists()
 
 
+def test_clear_says_so_when_something_stays(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(tmp_path, "bin/rm", "#!/bin/sh\necho it is busy >&2\nexit 1\n")
+    (tmp_path / "bin" / "rm").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
+    with pytest.raises(OSError, match="cannot remove .*place: it is busy"):
+        clear(tmp_path / "place")
+
+
 # -- what must stay out of every box ---------------------------------------------------------
 
 
@@ -211,3 +231,15 @@ def test_a_box_must_not_see_a_task_by_any_path(
     monkeypatch.delenv("XDG_STATE_HOME")
     monkeypatch.setenv("HOME", str(tmp_path))
     assert exposes_tasks(Path("~/.local")) and not exposes_tasks(Path("~/.local/share"))
+
+
+def test_what_the_project_says_already_gives_nothing_away(repo: Path) -> None:
+    write(repo, "README.md", "It prints `usage: toy [--all]` when it is lost.\n")
+    git(repo, "add", "README.md")
+    git(repo, "commit", "-q", "-m", "docs")
+    task = Project.find(repo).open(reference=True)
+    asserts = ('c.out == "usage: toy [--all]"', 'c.name == "Grey Seal"')
+    write(task.acceptance, "hidden/test_x.py", "".join(f"assert {a}\n" for a in asserts))
+    _spec, acceptance = task.digests()
+    says = "It prints `usage: toy [--all]`, for Grey Seal as well."
+    assert task.gives_away(says, acceptance, task.state().baseline) == ["Grey Seal"]

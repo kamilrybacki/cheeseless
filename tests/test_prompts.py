@@ -40,7 +40,7 @@ def test_a_brief_shows_commands_as_a_shell_takes_them_whatever_braces_are_in_the
     build, start, env = re.findall(r"^- (?:Build|Start|Environment): (.*)$", text, re.MULTILINE)
     assert (build, env) == ("nothing to build", "T={run} {} TZ=UTC")
     assert tuple(shlex.split(start)) == CONTRACT.run
-    assert role == REFERENCE or f"Changes under {', '.join(protected)}" in text
+    assert role == REFERENCE or f"Leave {', '.join(protected)}\nalone" in text
     other = replace(CONTRACT, build=(("npm", "ci"), ("npm", "run", "build")), env={})
     text = prompts.brief(role, other, protected, 60)
     assert "- Build: npm ci; npm run build\n" in text and "- Environment: nothing special\n" in text
@@ -174,6 +174,11 @@ def test_a_long_list_of_failures_is_cut() -> None:
     text = prompts.in_full([replace(LOST, calls=calls)] * 15)
     assert text.count(LOST.id) == 12 and text.endswith("\n\n... and 3 more")
     assert "call-4" in text and "call-1" not in text  # the last calls led to the failure
+
+
+def test_a_call_shows_where_each_argument_ends() -> None:
+    calls = [Call(args, "", 0, "", "") for args in (("a b",), ("a", "b"), ("a", "b", ""))]
+    assert len({prompts.in_full([replace(LOST, calls=(call,))]) for call in calls}) == 3
 
 
 def test_nobody_waits_for_an_answer_that_was_not_written() -> None:

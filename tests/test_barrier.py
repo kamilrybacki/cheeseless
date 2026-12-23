@@ -149,11 +149,6 @@ ORDINARY = {
     "a word in Polish": "Jeśli wartość jest ujemna, odejmij ją od sumy.",
 }
 WRONG = {
-    "a key in JSON": "only the values of a JSON file are read",
-    "a value after a colon": "only semicolons, commas, bars and tabs separate fields",
-    "data that a fixture yields": "a statement that is no call is taken for a docstring",
-    "the message of a failure": "of all messages only those of assertions are left out",
-    "two words between commas": "a field counts, however ordinary its words are",
     "a hint given to a helper": "known limit: only what is written after hint= is a hint",
     "a label in a table": "known limit: it looks like a value unless ids= names the table",
     "a new rule": "by design: loop.py asks the author once, and believes the answer",
