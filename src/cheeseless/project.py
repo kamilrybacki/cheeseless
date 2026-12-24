@@ -191,12 +191,15 @@ class Task:
 
     def contract(self, acceptance: str) -> Contract:
         """The contract inside a snapshot of the acceptance tree."""
-        files = self.trees.files(self.trees.subtree(acceptance, CONTRACT))
-        yaml, spec = (
+        return self.contract_of(self.trees.subtree(acceptance, CONTRACT))
+
+    def contract_of(self, spec: str) -> Contract:
+        files = self.trees.files(spec)
+        yaml, text = (
             files.get(name, b"").decode(errors="replace")
             for name in (contracts.CRITERIA_FILE, contracts.SPEC_FILE)
         )
-        return contracts.parse(yaml, spec)
+        return contracts.parse(yaml, text)
 
     def public_text(self, spec: str) -> str:
         """Everything a coder can read about the task in one contract version."""

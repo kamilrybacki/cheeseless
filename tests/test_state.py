@@ -89,8 +89,8 @@ def judged(acceptance: str, tree: str, *failed: str, reason: str = "") -> Event:
     return {**event, "passed": not failed and not reason, "held": [], "reason": reason}
 
 
-def review(acceptance: str, tree: str) -> Event:
-    return {"type": "review", "acceptance": acceptance, "tree": tree}
+def review(acceptance: str, tree: str, role: str = CODER) -> Event:
+    return {"type": "review", "role": role, "acceptance": acceptance, "tree": tree}
 
 
 def answered(role: str) -> Event:
@@ -232,6 +232,13 @@ RULES: dict[str, tuple[tuple[Event, ...], Step]] = {
     "a coder that changes nothing": (STUBBORN, Step("review", CODER)),
     "a review": (REVIEWED, Step("turn", WRITER)),
     "the test writer stands by its tests": (STANDS, Step("turn", CODER)),
+    "a settled review stays settled when the reference was reviewed since": (
+        (
+            *(*STANDS, turn(CODER, 3, tree="c1"), review("a2", "r9", REFERENCE)),
+            *(turn(REFERENCE, tree="r1"), crossed("a2", "r1")),
+        ),
+        wait(CODER, "stalled", f"{STALLED_CODE}, and the test writer stands by the tests of rows"),
+    ),
     "nobody gives in": (
         (*STANDS, turn(CODER, 3, tree="c1")),
         wait(CODER, "stalled", f"{STALLED_CODE}, and the test writer stands by the tests of rows"),
@@ -251,7 +258,7 @@ RULES: dict[str, tuple[tuple[Event, ...], Step]] = {
     "a reference that sees no fault in that": (SURE, Step("review", REFERENCE)),
     "neither does the test writer": (
         (
-            *(*SURE, review("a2", "r1"), mail(HOST, WRITER, "review", about=REFERENCE)),
+            *(*SURE, review("a2", "r1", REFERENCE), mail(HOST, WRITER, "review", about=REFERENCE)),
             *(turn(WRITER, 2), mail(HOST, REFERENCE, "answer"), answered(REFERENCE)),
             turn(REFERENCE, 3, tree="r1"),
         ),
@@ -841,7 +848,7 @@ class Game:
 
     def ask_for_review(self, role: str) -> tuple[Event, ...]:
         now = (self.state.acceptance, self.state.tree[role])
-        return review(*now), mail(HOST, WRITER, "review", about=role)
+        return review(*now, role), mail(HOST, WRITER, "review", about=role)
 
     def do_review(self, role: str) -> None:
         if role == CODER:

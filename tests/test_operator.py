@@ -11,6 +11,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -415,6 +416,51 @@ def test_stop_finds_a_worker_whose_starter_died(
     assert "the work was stopped" in stopped.text and stopped.data["state"] == "ready"
 
 
+def test_nobody_starts_a_turn_while_another_one_is_stopped(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.play(WRITER, HOLD, HOLD)
+    operator = Operator(world.repo)
+    operator.step(wait=0)
+    working(world, 1, WRITER)
+    works = turns.stop
+
+    def meanwhile(directory: Path) -> None:
+        Operator(world.repo).step(wait=0, everything=True)
+        works(directory)
+
+    monkeypatch.setattr(turns, "stop", meanwhile)
+    assert operator.stop().data["state"] == "ready"
+    monkeypatch.setattr(turns, "stop", works)
+    assert not turns.alive(world.task.turn_dir(2, WRITER)) and world.state.turns == {WRITER: 1}
+
+
+def test_stop_does_not_take_another_command_for_a_worker(world: World) -> None:
+    log = world.task.root / "worker.log"
+    log.write_text("an old crash\n")
+    held = threading.Event()
+
+    def other() -> None:
+        with exclusive(world.task.lock):
+            held.set()
+            time.sleep(1)
+
+    thread = threading.Thread(target=other)
+    thread.start()
+    held.wait()
+    stopped = Operator(world.repo).stop()
+    thread.join()
+    assert "nothing was running" in stopped.text and log.exists()
+
+
+def test_the_end_of_a_long_trouble_is_shown(world: World) -> None:
+    text = f"check: it does not build: {'line ' * 900}the real error"
+    record(world, {"type": "trouble", "text": text})
+    trouble = Operator(world.repo).status()
+    assert "it does not build" in trouble.text and "the real error" in trouble.data["needs"]["text"]
+    assert any(line.endswith("the real error") for line in trouble.data["happened"])
+
+
 def test_a_worker_that_does_not_stop_is_not_called_stopped(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -687,7 +733,7 @@ def test_a_coder_that_stands_firm(world: World) -> None:
     whole = world.state.acceptance
     record(world, turn(CODER, world.state.spec, tree="coder-1"))
     record(world, judged(world, "coder-1", failed=["join", "sep"], held=["sep"]))
-    record(world, {"type": "review", "acceptance": whole, "tree": "coder-1"})
+    record(world, {"type": "review", "role": CODER, "acceptance": whole, "tree": "coder-1"})
     stalled = operator.status()
     assert stalled.data["needs"]["kind"] == "stalled"
     assert "failing: join; failing only held-back tests: sep" in stalled.data["needs"]["text"]
@@ -796,7 +842,7 @@ def test_events_in_words() -> None:
         "the host found 1 problem(s) in the tests; the test writer gets the list",
         "the host checked the tests: 5 tests for 2 criteria, no problems",
         'reference, turn 1 (#2): failed after 12 s: "API error 429"; it asked for hosts it may '
-        "not reach: pypi.org",
+        'not reach: "pypi.org"',
         "the reference's program does not build; the reference is told",
         "the reference's program fails 2 test(s) of a (they did not finish in 20 minutes, "
         "`suite_minutes`); the test writer compares them with the spec",

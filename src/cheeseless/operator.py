@@ -252,22 +252,23 @@ class Operator:
     @_plainly
     def stop(self) -> Reply:
         """End what is running. The task stays, and ``step`` goes on from there."""
-        task = self._task()
+        task, ended = self._task(), False
         try:
             with _hold(task):
-                notes = ["nothing was running"]
+                stopped = self._stop_turn(task)
         except _Busy:
-            self._end_worker(task)
-            if _busy(task):
+            ended = self._end_worker(task)
+            try:
+                with _hold(task):  # nobody can start the next turn before this one is recorded
+                    stopped = self._stop_turn(task)
+            except _Busy:
                 raise OperatorError(
-                    f"The work on {task.name} could not be stopped. `fuser {task.lock}` names the "
-                    "process: show that to the user."
+                    f"The work on {task.name} could not be stopped, or it was started again. "
+                    f"`fuser {task.lock}` names the process: show that to the user."
                 ) from None
-            notes = ["the work was stopped"]
-        view = self._view(task)
-        if view.state.running:
-            self._stop_turn(view)
-        return self._answer(task, notes)
+        return self._answer(
+            task, ["the work was stopped" if ended or stopped else "nothing was running"]
+        )
 
     # -- behind the commands ---------------------------------------------------------------
 
@@ -354,29 +355,40 @@ class Operator:
         more = [f"[... {len(lines) - last} lines before this: use -n]"] if len(lines) > last else []
         return {"transcript": "\n".join([*more, *lines[-last:]]), "said": end.text if end else ""}
 
-    def _end_worker(self, task: Task) -> None:
+    def _end_worker(self, task: Task) -> bool:
+        """Was there a worker to end? Another command holds the task as well, for a moment."""
+        told = False
         for number in (signal.SIGTERM, signal.SIGKILL):
-            deadline, told = time.monotonic() + _STOP_SECONDS, False
+            deadline, sent = time.monotonic() + _STOP_SECONDS, False
             while _busy(task) and time.monotonic() < deadline:
                 pid = task.lock.read_text().strip()  # of a worker; other commands write none
-                if pid and not told:
+                if pid and not sent:
                     with suppress(ProcessLookupError):
                         os.kill(int(pid), number)
-                    told = True
+                    told = sent = True
                 time.sleep(0.05)
-        (task.root / _LOG).unlink(missing_ok=True)  # it did not crash
+        if told:
+            (task.root / _LOG).unlink(missing_ok=True)  # it did not crash
+        return told
 
-    def _stop_turn(self, view: View) -> None:
-        """A turn that has ended well in the meantime is left for the next step to take in."""
+    def _stop_turn(self, task: Task) -> bool:
+        """End the turn that runs, if one does. The caller holds the task.
+
+        A turn that has ended well in the meantime is left for the next step to take in.
+        """
+        view = self._view(task)
+        if not view.state.running:
+            return False
         turns.stop(view.turn_dir)
         end, role = turns.result(view.turn_dir), view.state.running
         if end is None or end.ok:
-            return
+            return True
         agent = view.state.agent.get(role) or self.config.roles[role].name
         event = {"type": "turn", "role": role, "agent": agent, "ok": False, "session": end.session}
         event |= {"seconds": round(end.seconds), "cost": end.cost, "refused": list(end.refused)}
         event |= {"reason": "the operator stopped it", "stopped": True}
-        view.task.journal.append("turn", [event])
+        task.journal.append("turn", [event])
+        return True
 
     def _check_role(self, role: str, state: State) -> None:
         roles = [r for r in AGENTS if r != REFERENCE or state.with_reference]

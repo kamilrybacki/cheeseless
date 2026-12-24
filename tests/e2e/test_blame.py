@@ -11,8 +11,8 @@ import pytest
 from cheeseless import loop as loops
 from cheeseless.results import Report
 from cheeseless.sandbox import Box, Done
-from cheeseless.state import CODER, REFERENCE, WRITER
-from tests.e2e.world import CRITERIA, GOOD, TESTS, World, writes
+from cheeseless.state import CODER, OPERATOR, REFERENCE, WRITER
+from tests.e2e.world import CRITERIA, GOOD, IGNORES_SEP, SPEC, TESTS, World, writes
 
 HIDDEN = "acceptance/hidden/test_slug.py"
 IN_DIST = CRITERIA.replace("[python3, slug.py]", "[python3, dist/slug.py]")
@@ -176,3 +176,60 @@ def test_a_test_writer_can_take_its_mark_back(world: World) -> None:
     world.play(CODER, writes("slug.py", GOOD))
     world.finish()
     assert "does sep already, as `regression: true` says" in world.prompts(WRITER)[1]
+
+
+def test_the_operators_mark_is_not_the_test_writers_to_take_back(world: World) -> None:
+    broken = CRITERIA.replace("run:", "build: [[ls, /nowhere]]\nrun:")
+    world.contract(criteria=f"{broken}    regression: true\n")
+    clearer = writes("acceptance/contract/spec.md", f"{SPEC}\nX is never empty.\n")
+    world.play(WRITER, writes(HIDDEN, TESTS) + clearer)
+    assert (world.run().needs, len(world.prompts(WRITER))) == ("machine", 1)
+
+
+def test_each_program_is_reviewed_with_its_own_failures(world: World) -> None:
+    dead = "import sys\nsys.exit('the reference is broken')\n"
+    world.play(WRITER, writes(HIDDEN, TESTS), "answer('Read the rule about --sep.')")
+    world.play(REFERENCE, *(writes("slug.py", text) for text in (GOOD, dead, GOOD)))
+    world.play(CODER, writes("slug.py", IGNORES_SEP), "pass", writes("slug.py", GOOD))
+    while world.state.rounds == 0:
+        world.run(one=True)
+    letter = {"type": "mail", "from": OPERATOR, "to": REFERENCE, "kind": "message"}
+    world.task.journal.append("tell", [{**letter, "text": "Simplify it."}])
+    world.finish()
+    asked = world.prompts(WRITER)[1]
+    assert "The coder has now failed" in asked and "the reference is broken" not in asked
+
+
+def test_an_answer_that_nobody_asked_for_goes_to_whoever_is_stuck(world: World) -> None:
+    dead = "import sys\nsys.exit('no')\n"
+    world.play(WRITER, writes(HIDDEN, TESTS), "pass", "answer('It reads stdin.')")
+    world.play(REFERENCE, writes("slug.py", dead))
+    assert world.run().needs == "stalled"
+    turns = len(world.prompts(REFERENCE))
+    letter = {"type": "mail", "from": OPERATOR, "to": WRITER, "kind": "message"}
+    world.task.journal.append("tell", [{**letter, "text": "Explain how it gets its input."}])
+    world.run()
+    assert "It reads stdin." in world.prompts(REFERENCE)[turns]
+
+
+def test_tests_that_one_program_breaks_go_back_to_the_test_writer(world: World) -> None:
+    fragile = (
+        TESTS
+        + """
+
+@pytest.mark.criterion("sep")
+def test_plus(candidate):
+    out = candidate.run(["--sep", "+"], stdin="Hidden Heron\\n").stdout
+    if "*" in out:
+        pytest.exit("Hidden Heron is unexpected")
+    assert out == "hidden+heron\\n"
+"""
+    )
+    stars = GOOD.replace("print(sep", 'print(sep.replace("+", "*")')
+    world.play(WRITER, writes(HIDDEN, fragile), writes(HIDDEN, TESTS))
+    world.play(REFERENCE, writes("slug.py", GOOD))
+    world.play(CODER, writes("slug.py", stars))
+    world.finish()
+    asked = world.prompts(WRITER)[1]
+    assert "tests on the coder's program broke off" in asked and "Hidden Heron" in asked
+    assert len(world.prompts(CODER)) == 1

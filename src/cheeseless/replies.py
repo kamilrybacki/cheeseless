@@ -138,7 +138,7 @@ class Story:
             after = f" after {took}" if e["seconds"] else ""  # nobody may be left who knows
             text = f"{name}: failed{after}: {_said(e.get('reason', ''), limit)}"
         if e.get("refused"):
-            text += f"; it asked for hosts it may not reach: {', '.join(e['refused'])}"
+            text += f"; it asked for hosts it may not reach: {_said(', '.join(e['refused']), 300)}"
         return text
 
     def _assigned(self, e: Event) -> str:
@@ -191,7 +191,7 @@ class Story:
         return f"cheeseless had stopped in the middle of its work: {_short(e['text'], 500)}"
 
     def _trouble(self, e: Event) -> str:
-        return _short(_trouble(e["text"]), 300)
+        return _ends(_trouble(e["text"]), 300)
 
     def _retry(self, _e: Event) -> str:
         return "what failed is tried again"
@@ -200,7 +200,7 @@ class Story:
         return "more turns were allowed"
 
     def _published(self, e: Event) -> str:
-        return f"branch {e['branch']} was made; the coder changed {_short(e['changed'], 300)}"
+        return f"branch {e['branch']} was made; the coder changed {_said(e['changed'], 300)}"
 
 
 def turn_name(state: State, role: str) -> str:
@@ -231,6 +231,12 @@ def _late(e: Event) -> str:
 def _short(text: str, limit: int) -> str:
     text = " ".join(clean(text).split())
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def _ends(text: str, limit: int) -> str:
+    """The same with the end instead of the middle: that is where a log says what went wrong."""
+    head, whole = _short(text, limit // 2), _short(text, len(text) + 1)
+    return whole if len(whole) <= limit else f"{head} {whole[-(limit - len(head) - 1) :]}"
 
 
 def _said(text: str, limit: int) -> str:
@@ -569,7 +575,11 @@ class View:
         clearer = f"make {FOLDER}/{SPEC_FILE} say what is meant (every role gets the difference)"
         if fault := self.state.untested.get(self.step.role):
             seen = self._last("judged" if self.step.role == CODER else "crosschecked")
-            text += f" The details:\n\n{_quoted(seen.event['log'])}" if seen else ""
+            text += (
+                f" The details:\n\n{_quoted(seen.event['log'])}"
+                if seen and seen.event["log"]
+                else ""
+            )
             say = f"{_TELL.format(self.step.role)}. Then run `cheeseless step`"
             what = (
                 "find out whose fault it is. If something is missing in the box, such as a tool, a "
@@ -580,8 +590,15 @@ class View:
             if fault == "start":
                 what = (
                     f"find out whether the program is wrong or used in another way than the spec "
-                    f"says. Then {clearer}, correct `run` in {FOLDER}/{CRITERIA_FILE}, or tell the "
-                    f"one that is wrong: {writer} or {say}, which tries it again."
+                    f"says. Then {clearer}, correct `run` in {FOLDER}/{CRITERIA_FILE}, add "
+                    f"what the box lacks to [sandbox] in {user_file()}, or tell the one that is "
+                    f"wrong: {writer} or {say}, which tries it again."
+                )
+            if fault == "tests":
+                what = (
+                    "`cheeseless log --hidden` shows how, but it names hidden tests, so ask the "
+                    f"user before you look. Then help the test writer with {writer}, and run "
+                    "`cheeseless step`."
                 )
             if fault == "files":
                 what = f"tell the {NAMES[self.step.role]} what it has to undo, with {say}."
@@ -613,7 +630,7 @@ class View:
     def _machine(self) -> _Need:
         return _Need(
             "machine",
-            _sentence(_short(_trouble(self.state.trouble), 1000)),
+            _sentence(_ends(_trouble(self.state.trouble), 1000)),
             "remove the cause (`cheeseless doctor` checks this machine), then run `cheeseless "
             "step` to try again; nothing was lost. If it is about one agent, `cheeseless assign "
             "ROLE AGENT` gives its role to another.",

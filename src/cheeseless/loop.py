@@ -70,6 +70,11 @@ class _Ruling:
     late: float = 0  # the tests did not finish in so many minutes
 
 
+def _marked(contract: Contract) -> set[str]:
+    """The criteria that the project is said to meet already."""
+    return {criterion.id for criterion in contract.criteria if criterion.regression}
+
+
 def _mail(sender: str, to: str, kind: str, text: str, about: str = "") -> Event:
     letter = {"type": "mail", "from": sender, "to": to, "kind": kind, "text": text}
     return {**letter, "about": about} if about else letter
@@ -342,8 +347,10 @@ class Loop:
         """Close every open conversation about somebody's work, with an answer if there is one."""
         state = self.state
         answer = self._letter(WRITER, prompts.ANSWER)
-        # Unasked, for example because the operator wanted it to explain something: for the coder.
-        readers = state.asking or ({CODER: "answer"} if answer and CODER in state.seen else {})
+        # Unasked, for example because the operator wanted it to explain something.
+        stuck = state.untested.get(REFERENCE) or state.disagreements
+        reader = REFERENCE if stuck else CODER
+        readers = state.asking or ({reader: "answer"} if answer and reader in state.seen else {})
         if answer and readers:
             if values := self.task.gives_away(answer, acceptance, state.baseline):
                 text = prompts.not_delivered(values, answer)
@@ -431,15 +438,18 @@ class Loop:
         with self._bench(self._projection()) as (tests, code):
             built = self._build(contract, code)
             log = built.log[-_LOG_LIMIT:]
-            if not built.ok and (old := [c.id for c in contract.criteria if c.regression]):
+            if not built.ok and (old := _marked(contract)):
+                new = old - _marked(self.task.contract_of(state.agreed))
                 why = (
                     "the project as it is now does not build in a box, so nothing shows that it "
-                    f"does {', '.join(old)} already, as `regression: true` says. Make it build, or "
-                    "take the mark off"
+                    f"does {', '.join(sorted(new or old))} already, as `regression: true` says"
                 )
-                if state.agreed == state.spec:
-                    raise SandboxError(f"{why}: {log}")
-                return [f"{why}. If the mark is not yours, ask the operator: {log}"], {}
+                if new:  # the test writer's own idea
+                    return [f"{why}. Take that mark off again. The build says: {log}"], {}
+                raise SandboxError(
+                    f"{why}. Take the mark off, or add what the box lacks to [sandbox], or commit "
+                    f"what makes it build and begin with another task name: {log[-500:]}"
+                )
             # Otherwise that fails every test, as it should. The build may need what is not written.
             start = self._try(contract, tests, code)
             found = malformed(contract, start)
@@ -482,7 +492,9 @@ class Loop:
                     fault = self._dead(contract, second, code)
         if fault:
             if fault.reason == "start":  # for the test writer, if the reference sees no fault
-                self._keep_for_review(prompts.disagreement(second.failing(), []))
+                self._review_file(REFERENCE).write_text(
+                    prompts.disagreement(second.failing(), []), "utf-8", "replace"
+                )
             event: Event = {**fact, "failed": [], "reason": fault.reason, "log": fault.log}
             self._record("crosscheck", [event, _mail(HOST, REFERENCE, fault.reason, fault.text)])
             return
@@ -571,8 +583,10 @@ class Loop:
         blamed = stuck or found.failed or contract.ids
         about = [t for t in ruling.failing if t.criterion in blamed]
         review = prompts.review(about, max(rounds.values(), default=1))
-        self._keep_for_review(review)
-        if stuck:
+        if ruling.reason == "tests":  # nothing that the coder could do about it
+            events, review = [fact], ruling.text
+        self._review_file(CODER).write_text(review, "utf-8", "replace")
+        if stuck or ruling.reason == "tests":
             events += self._ask_for_review(CODER, review)
         self._record("judge", events)
 
@@ -583,6 +597,10 @@ class Loop:
             if fault := self._unbuilt(contract, project):
                 return fault
             report = self._settled(contract, tests, project)
+            if (
+                report.errors
+            ):  # not on the reference's program, and not once: it depends on this one
+                return _Ruling(prompts.broke_off(report.errors, "the coder's"), reason="tests")
             if fault := self._dead(contract, report, project):
                 return fault
         found = judge(contract, report, self.state.seed)
@@ -595,13 +613,14 @@ class Loop:
         uses up all the time. Something passes only if whole runs were green."""
         runs: list[Report] = []
         while len(runs) < 3:
-            runs.append(self._try(contract, tests, project))
-            if errors := runs[-1].errors:  # they have run before: this is not the program's doing
-                raise SandboxError(f"the tests could not be run: {errors[0]}")
-            settled = runs[-1].timed_out or (len(runs) == 2 and not flaky(*runs))
-            if settled or not runs[0].failing():
+            last = self._try(contract, tests, project)
+            runs.append(last)
+            wrong = bool(last.errors or last.failing())
+            if last.timed_out or (len(runs) == 1 and not wrong):
                 break
-        return runs[-1] if len(runs) < 3 or runs[-1].failing() else runs[1]
+            if len(runs) == 2 and wrong and (last.errors or not flaky(*runs)):
+                break
+        return last if len(runs) < 3 or wrong else runs[1]
 
     def _refusal(self, code: str) -> str:
         """Why this code cannot be judged at all, or ""."""
@@ -618,12 +637,9 @@ class Loop:
         nested = self.task.trees.nested
         return sorted(set(nested(code)) - set(nested(self._projection())))
 
-    def _review_file(self) -> Path:
+    def _review_file(self, role: str) -> Path:
         """The last failure in full, in case the test writer has to look at it later."""
-        return self.task.root / "review.md"
-
-    def _keep_for_review(self, text: str) -> None:
-        self._review_file().write_text(text, "utf-8", "replace")
+        return self.task.root / f"review-{role}.md"
 
     def _ask_for_review(self, role: str, text: str) -> list[Event]:
         """Have the test writer look at the tests that the program of ``role`` fails."""
@@ -633,7 +649,7 @@ class Loop:
 
     def _review(self, step: Step) -> None:
         """A coder changed nothing after its program failed: it may well be right."""
-        text = self._review_file().read_text("utf-8")
+        text = self._review_file(step.role).read_text("utf-8")
         self._record("review", self._ask_for_review(step.role, text))
 
     def _publish(self, _step: Step) -> None:

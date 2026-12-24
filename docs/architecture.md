@@ -58,7 +58,7 @@ Each role has one inbox. A role with mail gets a turn, and its prompt is that ma
 
 | From | To | When |
 | --- | --- | --- |
-| host | test writer | the check found problems; the reference fails a test (with the full output); a criterion keeps failing |
+| host | test writer | the check found problems; the reference fails a test (with the full output); a criterion keeps failing; the tests break off on a program |
 | host | coder | the verdict: which criteria fail, and the hints of their tests |
 | host | coder, reference | its program does not build, or ended every test like a start without input: how it ends. If its author sees no fault, the test writer looks at the tests |
 | coder, reference | test writer | `/outbox/question.md`: the spec is unclear or contradicts itself |
@@ -134,7 +134,7 @@ for any launcher, and `manual` for an orchestrator of your own. See [engines.md]
   outbox/<role>/    what the role left in its last turn
   turns/0007-coder/ one turn: ticket, prompt, transcript, result
   notes/            your messages, until the work takes them in
-  lock, heard, review.md, worker.log, tmp/, try-tests    small helpers; none of them decides anything
+  lock, heard, review-<role>.md, worker.log, tmp/, try-tests    small helpers; none of them decides anything
 ```
 
 ## Modules

@@ -91,7 +91,8 @@ class State:
     passed: bool = False
     failed: tuple[str, ...] = ()
     streak: dict[str, int] = field(default_factory=dict)  # criterion -> failed rounds in a row
-    reviewed: tuple[str, str] = ("", "")  # the verdict the test writer was asked to review
+    # What the test writer was asked to review: a coder -> (acceptance, its tree).
+    reviewed: dict[str, tuple[str, str]] = field(default_factory=dict)
     # Coders whose program could not be tested when it was last tried, and why: see UNTESTED.
     untested: dict[str, str] = field(default_factory=dict)
     rounds: int = 0
@@ -242,7 +243,7 @@ class State:
         self.streak = {c: self.streak.get(c, 0) + 1 for c in self.failed}
 
     def _on_review(self, e: Event) -> None:
-        self.reviewed = (e["acceptance"], e["tree"])
+        self.reviewed[e["role"]] = (e["acceptance"], e["tree"])
         self.streak = {}
 
     def _on_trouble(self, e: Event) -> None:
@@ -258,7 +259,7 @@ class State:
                 self.crossed, self.disagreements = ("", ""), 0
             if not self.passed:
                 self.judged = ("", "")
-            self.reviewed, self.untested = ("", ""), {}
+            self.reviewed, self.untested = {}, {}
         if not self.started:  # what was prepared may be out of date by now
             self.running = ""
 
@@ -280,6 +281,7 @@ def fold(events: Iterable[Event]) -> State:
 UNTESTED = {
     "files": "cannot be handed over as it is",
     "build": "does not build",
+    "tests": "makes the tests break off",
     "start": "ends the same way in every test, and without any input too",
 }
 
@@ -316,7 +318,7 @@ def next_step(s: State, limits: Limits) -> Step:
             return _turn(s, REFERENCE, limits)
         if s.crossed != (s.acceptance, s.tree.get(REFERENCE, "")):
             return Step("crosscheck")
-        if s.untested.get(REFERENCE) == "start" and s.reviewed != s.crossed:
+        if s.untested.get(REFERENCE) == "start" and s.reviewed.get(REFERENCE) != s.crossed:
             return Step("review", REFERENCE)  # it sees no fault: the tests or the spec may have one
         if fault := s.untested.get(REFERENCE):
             why = f"the reference's program {UNTESTED[fault]}, and the reference changed nothing"
@@ -333,7 +335,8 @@ def next_step(s: State, limits: Limits) -> Step:
     if s.passed:
         return Step("publish")
     # The coder answered a failed verdict without changing anything: it may well be right.
-    if (s.failed or s.untested.get(CODER) == "start") and s.reviewed != s.current:
+    doubtful = s.failed or s.untested.get(CODER) == "start"
+    if doubtful and s.reviewed.get(CODER) != s.current:
         return Step("review", CODER)
     why = "the coder changed nothing after its last verdict"
     if fault := s.untested.get(CODER):

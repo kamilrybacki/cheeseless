@@ -302,6 +302,13 @@ def in_full(failing: Sequence[TestResult]) -> str:
     return "\n\n".join(b.strip() for b in blocks)
 
 
+def broke_off(errors: Sequence[str], whose: str) -> str:
+    return (
+        f"The run of your tests on {whose} program broke off. Make them cope with whatever a "
+        f"program prints:\n\n{_bullets(errors)}"
+    )
+
+
 def disagreement(
     failing: Sequence[TestResult],
     flaky: Sequence[str],
@@ -317,10 +324,7 @@ def disagreement(
             "the program has to be.\n\n"
         )
     if errors:
-        text += (
-            "The run of your tests on the reference's program broke off. Make them cope with "
-            f"whatever a program prints:\n\n{_bullets(errors)}\n\n"
-        )
+        text += f"{broke_off(errors, "the reference's")}\n\n"
     if flaky:
         text += (
             "These tests gave different results on two identical runs. Make them "
