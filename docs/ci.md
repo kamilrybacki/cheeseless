@@ -1,9 +1,14 @@
 # CI
 
-`cheeseless ci [COMMIT]` judges a commit by the acceptance tests it carries. It takes `acceptance/`
-from the commit, builds the rest without it, runs every test once in boxes and prints pass or fail
-per criterion, with the failures in full: once a branch is published, its tests are no secret.
-Exit codes: 0 all criteria pass, 1 something fails, 2 the machine could not find out.
+CI means that another computer checks every change to your project, for example at GitHub. Once a branch
+is merged, its tests are a normal part of your project, and `cheeseless ci` can run them there, so that a
+later change does not break what works today.
+
+`cheeseless ci [COMMIT]` takes the tests from the commit, builds the project without them, runs every test
+once and prints pass or fail for each point. Failures are shown in full, because published tests are no
+secret any more. Exit codes: 0 everything passes, 1 something fails, 2 the computer could not find out.
+
+For GitHub, save this as `.github/workflows/acceptance.yml`:
 
 ```yaml
 name: acceptance
@@ -27,12 +32,12 @@ jobs:
       - run: uvx --from git+https://github.com/kamilrybacki/cheeseless cheeseless ci
 ```
 
-A commit without `acceptance/contract` fails, so add this once the first branch is merged, or together
-with it. Pin the last line to a commit you trust (`...cheeseless@<commit>`). It needs no secrets, so it is safe
-on pull requests from forks.
+Add it when the first branch is merged, or together with it: a commit without `acceptance/contract` fails.
+Pin the last line to a commit you trust (`...cheeseless@<commit>`). It needs no secrets, so it is safe on
+pull requests from strangers.
 
-Boxes see `/usr` and nothing else of the machine. A project whose tools live elsewhere, or whose
-build downloads packages, needs settings before the last step, as on your own machine:
+Boxes see `/usr` and nothing else of the computer. If your project's tools live elsewhere, or its build
+downloads packages, write settings before the last step, as you would at home:
 
 ```yaml
       - run: |
@@ -47,18 +52,10 @@ build downloads packages, needs settings before the last step, as on your own ma
 
 ## What it proves, and what it does not
 
-It proves that this commit, merged as the pull request would merge it, passes the accepted tests on
-a clean machine that no agent has touched. So it catches what changed after publishing: a merge, a
-later commit, a file that was never committed.
+It proves that this commit, merged the way the pull request would merge it, passes the tests on a clean
+computer that no agent has touched. So it catches what changed after the task was done: a merge, a later
+commit, a file that somebody forgot to commit.
 
-It does not prove that the coder did not see the tests. That was settled earlier and elsewhere: on
-the machine where the task ran, the hidden tests were in no box but the test writer's and the
-test runner's, and on no network. It also trusts the tests in the commit: whoever may push can
-change them, so have changes under `acceptance/` reviewed like any other code, for example with a
-`CODEOWNERS` entry.
-
-Earlier versions needed two GitHub Apps, an environment with secrets and a private ledger
-repository. They let agents push their work and have CI judge it against tests that were still
-hidden, so CI had to keep the tests secret, count the attempts and defend its own verdict. Now
-agents cannot push and cannot start CI: attempts are judged and counted on your machine, and only
-a finished branch, published by you, ever gets here.
+It does not prove that the coder never saw the tests. That was settled earlier, on the computer where the
+task ran. And it trusts the tests in the commit: whoever may push can change them. So have changes under
+`acceptance/` reviewed like any other code, for example with a `CODEOWNERS` entry.

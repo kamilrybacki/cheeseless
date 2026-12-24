@@ -9,8 +9,11 @@ says why the obvious additions (a phase, a session, a socket) are not there.
 
 ## Language
 
-Code, docs, ADRs, commit messages and CLI output are in English. Use the role names from the
-architecture document: operator, test writer, reference, coder.
+Code, docs, commit messages and CLI output are in English. Use the role names from the architecture
+document: operator, test writer, reference, coder.
+
+The README and the first pages of the documentation are for people who have never written a test. Say
+"what you asked for" before you say "spec", explain a word where it is first used, and give an example.
 
 ## Architecture rules
 
@@ -27,7 +30,7 @@ architecture document: operator, test writer, reference, coder.
   sentence that says what to do.
 - `barrier`, `contract`, `prompts`, `results` and `state` do no I/O, and engines only start command
   lines. `import-linter` checks both. Do not weaken a contract to make a change pass.
-- Two runtime dependencies: pytest and PyYAML. A third needs an ADR.
+- Two runtime dependencies: pytest and PyYAML. A third needs a good reason in the pull request.
 
 ## Text is an interface
 
@@ -43,12 +46,13 @@ next, in plain words, and never only a code.
 
 ## Decisions
 
-- `docs/adr/` holds only critical, long-lived decisions. Every ADR uses
-  [`template.md`](docs/adr/template.md), fits in 40 lines and is immutable once accepted. To change
-  a decision, write a new one and mark the old one `superseded by ADR-NNNN`. Add it to the index.
-- **An ADR is accepted only after a cross-model review.** The author's model may not review its own
-  ADR, and at least one reviewer must come from another vendor. Record the reviewer model ids in
-  `reviewers`, and address or explicitly reject each finding in the pull request.
+How it is built and why is in `docs/architecture.md`. A change that goes against it changes that page in
+the same pull request.
+
+## Pictures
+
+`docs/_site/pictures.py` draws the pictures in `docs/assets/`. Change them there and run it, so that they
+keep one style. No diagrams made of letters.
 
 ## Workflow
 

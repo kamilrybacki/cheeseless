@@ -1,5 +1,7 @@
 # Reference
 
+Everything in one place, to look things up. If you are new here, begin with [How it works](how-it-works.md).
+
 ## Commands
 
 Run them anywhere inside the repository. All but the last six take `--json`.
@@ -20,7 +22,7 @@ Run them anywhere inside the repository. All but the last six take `--json`.
 | `init` | writes the settings file, and a contract to fill in |
 | `doctor` | checks this machine and the settings, starts each agent's CLI in a box and looks for its login. Whether the login is still accepted, only a turn can tell |
 | `guide` | prints the instructions for an operator agent |
-| `ci [COMMIT]` | judges a commit by the tests it carries, see [ci.md](ci.md) |
+| `ci [COMMIT]` | judges a commit by the tests it carries, see [CI](ci.md) |
 | `mcp [--repo DIR]` | serves the commands as MCP tools over stdio |
 
 Exit codes: 0 fine or done, 1 error, 2 wrong usage. `status`, `step`, `wait` and `run` return 3 when you
@@ -47,7 +49,7 @@ The text and the data say the same. `--json`, and `structuredContent` over MCP, 
 | `state` | `no-task`, `ready`, `running`, `needs-operator` or `done` |
 | `stage` | `tests`, `reference`, `approval`, `code` or `done` |
 | `doing` | what is running, for how long, and the last thing it was seen doing |
-| `needs` | nothing, or `kind` and `text`; the kinds are explained in [using.md](using.md#when-it-stops) |
+| `needs` | nothing, or `kind` and `text`; the kinds are explained in [Using cheeseless](using.md#when-it-stops) |
 | `happened` | what is new since the last reply, one line each |
 | `criteria` | each criterion with `pass`, `fail`, `held` (only held-back tests fail) or `unknown` |
 | `branch` | the finished branch, once there is one |
@@ -161,7 +163,7 @@ look at your files. It can change how long its tests may keep your computer busy
 A task's directory holds the hidden tests, every version of the code, the agents' home directories
 and the log. cheeseless refuses a setting that would mount it into a coder's box. Once the branch
 exists and the next contract has another `task` name, you can delete it.
-[Architecture](architecture.md#files) lists what is inside.
+[Inside cheeseless](architecture.md#files) lists what is in it.
 
 `XDG_CONFIG_HOME` and `XDG_STATE_HOME` move the first and the last of these. The token is looked for
 where it says above, unless `secrets` of the agent names another file.
@@ -169,3 +171,10 @@ where it says above, unless `secrets` of the agent names another file.
 The directory of a repository is named after its path. If you move or rename a repository while a task
 is unfinished, cheeseless does not find the task any more and would start it from the beginning. Rename
 the directory too: the `state` line of `cheeseless doctor` shows where it is looking.
+
+## Coming from version 0.0
+
+Contracts and tests are read as they are, except that a criterion now needs two tests or more. Tasks that
+were running do not carry over. Agents no longer push their work, so the two GitHub Apps, the private
+ledger and their secrets can go. The proxy that read the agents' traffic, the MCP server inside the box and
+the codes to retype are gone as well.

@@ -1,9 +1,12 @@
-# Engines: where a turn runs
+# Engines: where the agents run
 
-When an agent's turn is due, cheeseless prepares one complete command line and hands it to an
-**engine**. The engine starts it somewhere: in the background, in a Herdr or tmux pane, in a new
-terminal window. The box around the agent, its prompt, its result and stopping it are the same
-with every engine, so you can switch at any time, even in the middle of a task.
+You can let the agents work out of sight, or watch them. An **engine** decides where an agent's turn
+runs: in the background, in a pane of [Herdr](https://herdr.dev) or tmux, in a new terminal window. If you
+do not care, you need nothing from this page.
+
+cheeseless prepares one complete command line for each turn, and the engine starts it. The box around the
+agent, its messages, its result and stopping it are the same with every engine. So you can switch at any
+time, even in the middle of a task.
 
 | Engine | A turn runs | Use it when |
 | --- | --- | --- |
