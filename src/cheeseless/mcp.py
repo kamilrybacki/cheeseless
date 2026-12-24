@@ -108,8 +108,11 @@ TOOLS: dict[str, Tool] = {
     ),
     "approve": Tool(
         "Lock the tests. Only after the user has seen the summary and said yes.",
-        lambda o, g: o.approve(by=g["by"]),
-        {"by": _text("the name of the person who said yes")},
+        lambda o, g: o.approve(g.get("tests", ""), by=g["by"]),
+        {
+            "tests": _text("the id of the tests that the user has seen, from that reply"),
+            "by": _text("the name of the person who said yes"),
+        },
         ("by",),
     ),
     "assign": Tool(
@@ -144,7 +147,12 @@ TOOLS: dict[str, Tool] = {
 # -- the same words for another reader ---------------------------------------------------------
 
 _COMMAND = re.compile(r"([Rr]un )?`cheeseless ([a-z]+)([^`]*)`")
-_IN_ORDER = {"tell": ("role", "text"), "assign": ("role", "agent"), "wait": ("seconds",)}
+_IN_ORDER = {
+    "tell": ("role", "text"),
+    "assign": ("role", "agent"),
+    "wait": ("seconds",),
+    "approve": ("tests",),
+}
 
 
 def in_tool_terms(text: str) -> str:
@@ -169,11 +177,12 @@ def _arguments(name: str, words: list[str]) -> Iterator[tuple[str, str]]:
     while words:
         word = words.pop(0)
         key = "last" if word == "-n" else word[2:] if word.startswith("--") else next(in_order)
-        if TOOLS[name].takes[key]["type"] == "boolean":
+        kind = TOOLS[name].takes[key]["type"]
+        if kind == "boolean":
             yield key, "true"
         else:
             value = words.pop(0) if word.startswith("-") else word
-            yield key, value if value.isdigit() else json.dumps(value)
+            yield key, value if value.isdigit() and kind != "string" else json.dumps(value)
 
 
 def _all_in_tool_terms(value: Any) -> Any:
@@ -280,11 +289,15 @@ class Server:
     def _call(self, tool: Tool, given: Given) -> dict[str, Any]:
         if tool.run is None:
             return {"content": _content(Path(__file__).with_name("guide.md").read_text("utf-8"))}
+        given = {name: value for name, value in given.items() if value is not None}
+        takes = self._takes(tool)
         try:
             if missing := [name for name in self._needs(tool) if name not in given]:
                 raise OperatorError(f"missing: {', '.join(missing)}")
-            if unknown := [name for name in given if name not in self._takes(tool)]:
+            if unknown := [name for name in given if name not in takes]:
                 raise OperatorError(f"unknown: {', '.join(unknown)}")
+            for name, value in given.items():
+                _check(name, value, takes[name]["type"])
             reply = tool.run(Operator(self._repo or Path(given["repo"])), given)
         except OperatorError as exc:
             return {"content": _content(str(exc)), "isError": True}
@@ -292,6 +305,21 @@ class Server:
             "content": _content(reply.text),
             "structuredContent": _all_in_tool_terms(reply.data),
         }
+
+
+_KINDS: Mapping[str, tuple[tuple[type, ...], str]] = {
+    "boolean": ((bool,), "true or false, without quotes"),
+    "integer": ((int,), "a whole number, without quotes"),
+    "number": ((int, float), "a number, without quotes"),
+    "string": ((str,), "a text"),
+}
+
+
+def _check(name: str, value: object, kind: str) -> None:
+    """Models do send ``"false"``, which would count as true: the hidden side would be shown."""
+    types, wanted = _KINDS[kind]
+    if not isinstance(value, types) or (isinstance(value, bool) and kind != "boolean"):
+        raise OperatorError(f"Nothing was done: {name} must be {wanted}.")
 
 
 def _content(text: str) -> list[dict[str, str]]:

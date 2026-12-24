@@ -19,6 +19,7 @@ import pytest
 from helpers import LATIN_1, broken, check, rows
 
 TABS = "a name with a tab in it"
+SUMS = "The sum of a shop covers all of its lines, wherever they are."
 CASES = {"two days": ("2025-12-01;Old Mill;1\n2025-12-02;Old Mill;2.5\n", "Old Mill\t3.50\n")}
 ODD = [("only spaces", "  \n"), ("no amount", "2025-12-01;Kiosk\n"), ("one word", "apricot\n")]
 
@@ -28,6 +29,8 @@ ODD = [("only spaces", "  \n"), ("no amount", "2025-12-01;Kiosk\n"), ("one word"
     pytest.param("2025-11-04;Żabi Róg;1204.5\n", "1204.50", id="missing zero"),
     pytest.param("2025-10-01;Corner Shop;12.5\r\n", "12.50", id="windows"),
 ])
+@pytest.mark.tell("One shop can have several lines.", when=lambda r: "Twin Oaks" in r.stdout)
+@tell(SUMS)
 def test_adds_up_by_shop(candidate, text, total):
     result = candidate.run(["--since", "2025-09-30"], stdin=text)
     assert result.stdout.endswith(f"\t{total}\n"), "the sum is not in the last column"
@@ -50,6 +53,7 @@ def test_reports_a_broken_line(candidate, kind, line):
 '''
 HELPERS = r'''
 RATES = {"EUR/PLN": 4.2718, "USD/PLN": 3.6450}
+TWICE = "Salt & Son"
 YEAR, MANY, HEADER = 1999, 1_250_000, ("data", "sklep", "wartość")
 LATIN_1 = b"2025-11-05;Caf\xe9 Rouge;3.00\n2025-11-06;Blue Door;1.00\n"
 WINDOWS = "C:\\Temp\\nowy folder\\q4.csv"
@@ -66,6 +70,8 @@ def check(candidate, text, expected):
     assert candidate.run(stdin=text).stdout.encode("utf-8") == expected.encode("utf-8")
 
 def broken(result, *numbers):
+    if TWICE in result.stdout:
+        pytest.fail(TWICE)
     if not result.stderr:
         pytest.fail("the program printed nothing")
     for number in numbers:
@@ -119,6 +125,8 @@ COPIES = {
     "a key in JSON": "Salt Cellar is a shop as well.",
     "a value after a colon": "Rusty Anchor is a shop as well.",
     "data that a fixture yields": "Penny Lane Florist ordered twice.",
+    "a value that is a message, too": "Salt & Son is a shop as well.",
+    "a value in a condition": "It is wrong when Twin Oaks is in the output.",
     "a test": "See test_adds_up_by_shop[missing zero].",
     "a file": "It is all in test_totals.py.",
 }
@@ -132,6 +140,8 @@ ORDINARY = {
     "a hint": "one shop on several days",
     "a hint in a constant": "a name with a tab in it",
     "a hint given to a helper": "a line that is no entry",
+    "a text to tell": "One shop can have several lines.",
+    "a text to tell in a constant": "The sum of a shop covers all of its lines, wherever they are.",
     "an id": "A missing zero is no mistake: 12.5 means 12.50.",
     "an id in a list": "When there is no input, print nothing but that.",
     "an id that is a key": "One shop on two days is one line.",
@@ -175,9 +185,172 @@ def test_the_author_hears_which_values_to_replace() -> None:
     found = {"test_whole_output", "2025-11-04;Żabi Róg;1204.5", "1204.50"}
     assert set(quoted(answer, HIDDEN, PUBLIC)) == found  # and not the parts of the line as well
     everything = "\n".join(TEXTS.values())
-    assert len(set(quoted(everything, HIDDEN, PUBLIC))) == 5  # a few of them are enough
-    assert len(set(quoted(everything, HIDDEN, PUBLIC, most=20))) == 20
+    assert len(quoted(everything, HIDDEN, PUBLIC)) > 40
     assert quoted(everything, HIDDEN, everything) == []
+
+
+# -- examples that a test writer gives without a thought -----------------------------------------
+
+LOG = """\
+Reads lines `DATE PROJECT DURATION [NOTE]` and prints one line per project: its name, a tab and
+the time as `HhMMm`. A duration is `90m`, `1h` or `1h30m`. A line without a field is reported on
+stderr. `--round N` rounds up to a multiple of N minutes. Example: `2026-01-05 website 1h30m`.
+"""
+LINES = {
+    "hidden/test_log.py": rb"""
+BAD = ["2026-03-05 garden 1h75m", "2026-03-05 garden ninety", "05.03.2026 garden 1h",
+       "2026-03-05 garden -15m"]
+
+@pytest.mark.criterion("bad-line", hint="a duration that is none")
+@pytest.mark.parametrize("line", BAD, ids=["minutes", "a word", "a German date", "a sign"])
+def test_bad_line(candidate, line):
+    assert "line 1: " in candidate.run(stdin=line).stderr
+
+@pytest.mark.criterion("names")
+def test_notes_are_ignored(candidate):
+    line = entry(date="2026-03-02", id="client-7/kitchen", time="30m", reason="tiles laid at last")
+    assert candidate.run(stdin=line).stdout == "client-7/kitchen\\t0h30m\\n"
+
+@pytest.mark.criterion("order")
+def test_ties(candidate):
+    assert candidate.run(stdin="2026-03-02 zebra 1h\\n2026-03-02 apple 60m\\n").stdout == ORDERED
+"""
+}
+EXAMPLES = {
+    "a value out of a line": "A duration like 1h75m is not valid: minutes go up to 59.",
+    "the same in quotes": "Minutes above 59, for example `1h75m`, make the line invalid.",
+    "a negative value": "Negative durations such as -15m are errors.",
+    "a date out of a line": "Something like 05.03.2026 is not an ISO date.",
+    "a date with other dashes": "The line of 2026\u201103\u201105 is broken.",
+    "a word out of a line, in quotes": 'If the duration is a word ("ninety"), the line is broken.',
+    "a word in an item of a list": "Broken are:\n- a missing name\n- `ninety` as a duration",
+    "words out of a text": "The note (`tiles laid`) is ignored.",
+    "guillemets": "The name «apple» comes first.",
+    "single quotes": "The name \u2018apple\u2019 comes first.",
+    "bold": "The name **apple** comes first.",
+    "a list": "The order is:\n\n1. apple\n2. zebra",
+    "code": "This name comes first:\n\n    apple\n",
+    "data that is called id": "A name like client-7/kitchen has a slash in it.",
+    "data that is called reason": "Everything after it, like tiles laid at last, is a note.",
+}
+RULES = {
+    "a rule": "Minutes above 59 after an `h` make the line invalid; `90m` alone is fine.",
+    "a rule about signs": "A duration never has a sign, and it is never a word.",
+    "the spec's example": "`2026-01-05 website 1h30m` is a complete line; the note is optional.",
+    "an example of its own": "`2030-01-01 painting 2h10m` with `--round 60` gives `3h00m`.",
+    "a number": "100 minutes are printed as 1h40m.",
+    "a list": "Errors are:\n\n- a missing name\n- a missing duration\n- a date that does not exist",
+    "names": "Names are case-sensitive: `Web` and `web` are two projects.",
+    "a hint": "It is a duration that is none.",
+    "an id": "The date is not a German date.",
+}
+
+
+@pytest.mark.parametrize("text", EXAMPLES.values(), ids=EXAMPLES)
+def test_an_example_that_is_a_test(text: str) -> None:
+    assert quoted(text, LINES, LOG)
+
+
+@pytest.mark.parametrize("text", RULES.values(), ids=RULES)
+def test_what_it_could_say_instead(text: str) -> None:
+    assert quoted(text, LINES, LOG) == []
+
+
+def test_a_file_that_python_cannot_read_is_a_text() -> None:
+    """The parser gives up with a MemoryError, which would end the work and look like our fault."""
+    deep = f"DEEP = {'-' * 100_000}1\nNAME = 'Grey Seal'\n".encode()
+    assert quoted("It is about Grey Seal.", {"hidden/test_x.py": deep}, "") == ["Grey Seal"]
+
+
+# -- tests in other languages --------------------------------------------------------------------
+
+OTHERS = {
+    "hidden/slug.test.js": r"""
+// The joined words are always written in lower case letters, don't forget.
+const CASES = [['[sep] the text after --sep stands between them', ['--sep', '::'], 'buoy::nine']];
+const LONG = `Grey Seal
+Twin Oaks`; /* It's about how the many `words` of
+a line have to be put together again. */
+test("[join] it's one line for every shop's name", () => {
+  const { stdout } = run([], "Quiet Harbour's Inn\n", 1_250_000);
+  assert.equal(stdout, '\u017babi R\xf3g; \u{1F41F}'); assert.equal(total, 3.6450);
+});
+""",
+    "hidden/run.sh": """
+# Don't forget that several spaces between words count as one.
+check '[join] several spaces count as one' 'low-tide-mark
+exit code 0' <<'END' || exit 1
+  Low   Tide Mark
+# Copper Kettle
+END
+[ "$(candidate --sep + <<< "Penny Lane")" = penny+lane ] && echo "ok 1 - [sep] a plus" # done
+""",
+    "hidden/slug_test.go": """
+func TestSlugJoin(t *testing.T) { // Every word of the line is joined with the next.
+	for _, c := range []struct{ name, in, want string }{
+		{"[sep] another separator", `Rusty Anchor`, "rusty_anchor"},
+""",
+    "hidden/slug.t": """
+is(slug("Salt Cellar\\n"), "salt-cellar\\n", '[join] two words'); # Nothing else is printed by it.
+""",
+}
+COPIED = {
+    "a name in a table": "It has to give buoy::nine.",
+    "the second line of a string": "Twin Oaks is on the second line.",
+    "both lines": "Take Grey Seal\nTwin Oaks as the input.",
+    "a string with an apostrophe": "Quiet Harbour's Inn is one name.",
+    "a character by its number": "\u017babi R\u00f3g; \U0001f41f is what comes out.",
+    "a number": "Use 3.6450 for it.",
+    "a number as written": "It takes 1_250_000 of them.",
+    "a number as read": "It takes 1250000 of them.",
+    "a here-document": "Low Tide Mark has three words.",
+    "what is no comment there": "The line `# Copper Kettle` counts.",
+    "the first line of a text": "It gives low-tide-mark here.",
+    "a word without quotes": "It gives penny+lane here.",
+    "a string in a command": "Penny Lane is an example.",
+    "a raw string": "Rusty Anchor is an example.",
+    "the name of a function": "TestSlugJoin is about that.",
+    "an argument": "It gives salt-cellar here.",
+}
+PUBLIC_WORDS = {
+    "a comment": "The joined words are always written in lower case letters, don't forget.",
+    "a comment of several lines": "It's about how the many words of a line have to be put",
+    "a comment in a shell": "Don't forget that several spaces between words count as one.",
+    "a comment behind code": "Every word of the line is joined with the next.",
+    "one in Perl": "Nothing else is printed by it.",
+    "a name": "the text after --sep stands between them",
+    "a name with apostrophes": "it's one line for every shop's name",
+    "a name in a shell": "several spaces count as one",
+    "a name in what a shell prints": "a plus",
+    "a name in Go": "another separator",
+}
+
+
+def leaks(text: str, *named: str) -> list[str]:
+    files = {path: content.encode() for path, content in OTHERS.items()}
+    return quoted(text, files, "Words are joined with a dash, or with --sep.", named=named)
+
+
+@pytest.mark.parametrize("text", COPIED.values(), ids=COPIED)
+def test_a_copy_from_a_file_in_another_language(text: str) -> None:
+    assert leaks(text, "join", "sep")
+
+
+@pytest.mark.parametrize("text", PUBLIC_WORDS.values(), ids=PUBLIC_WORDS)
+def test_what_is_said_about_tests_in_another_language(text: str) -> None:
+    assert leaks(text, "join", "sep") == []
+
+
+def test_only_the_name_of_a_test_is_public() -> None:
+    """A name that is made of an input, as in a table of cases, gives that input away."""
+    text = "test.each([['Grey Seal']])('[sep] %s', (line) => run([], line))"
+    for name in ("cases.test.js", "cases.test.py", "cases.json", "cases.txt"):
+        files = {f"hidden/{name}": text.encode()}
+        assert quoted("Grey Seal", files, "", named=["sep"]) == ["Grey Seal"]
+    # Elsewhere brackets mean nothing: this may well be the input of a test.
+    settings = {"hidden/test_x.py": b'RUN = "[sep] Grey Seal=1"'}
+    for named in ([], ["join"]):
+        assert quoted("The section [sep] Grey Seal=1 counts.", settings, "", named=named)
 
 
 def test_a_megabyte_of_data_is_read_to_its_end_in_a_moment() -> None:

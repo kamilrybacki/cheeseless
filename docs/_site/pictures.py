@@ -432,6 +432,33 @@ def facts() -> tuple[int, str]:
     return 470, "".join(parts)
 
 
+def doors() -> tuple[int, str]:
+    """The tests and the program never meet. What goes from one to the other is handed over."""
+    left, right, middle = 154, 606, 380
+    parts = [
+        room(24, 24, 260, 300, "The tests"),
+        sheet(left - 52, 156, 0.95),
+        sheet(left + 52, 156, 0.95),
+        words(left, 246, "know the", 24),
+        words(left, 278, "right answers", 24),
+        room(476, 24, 260, 300, "The program"),
+        window(right, 156, 1.05),
+        words(right, 246, "knows only", 24),
+        words(right, 278, "what it is asked", 24),
+        shape([(364, 8), (396, 22), (396, 344), (364, 330)], RED),
+        # two slots in the wall
+        plate_filled(360, 104, 40, 44, BLACK),
+        plate_filled(360, 216, 40, 44, BLACK),
+        arrow([(292, 126), (468, 126)]),
+        arrow([(468, 238), (292, 238)], PAPER),
+        plate(middle - 56, 50, 112, 42, YELLOW),
+        words(middle, 79, "input", 24, BLACK),
+        plate(middle - 62, 272, 124, 42, PAPER),
+        words(middle, 301, "output", 24, BLACK),
+    ]
+    return 352, "".join(parts)
+
+
 PICTURES = {
     "idea": idea,
     "route": route,
@@ -440,6 +467,7 @@ PICTURES = {
     "held-back": held_back,
     "machinery": machinery,
     "facts": facts,
+    "doors": doors,
 }
 
 

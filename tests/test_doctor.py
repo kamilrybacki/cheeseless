@@ -45,6 +45,15 @@ def test_a_machine_that_is_ready(world: World, capsys: pytest.CaptureFixture[str
     assert not any(line.startswith("FAIL") for line in lines) and lines[-1] == "Ready."
 
 
+@pytest.mark.parametrize(("uid", "level"), [(0, "warn"), (1000, "ok")])
+def test_root_is_warned(
+    world: World, monkeypatch: pytest.MonkeyPatch, uid: int, level: str
+) -> None:
+    monkeypatch.setattr(doctor, "has_overlay", lambda: True)
+    monkeypatch.setattr(doctor.os, "geteuid", lambda: uid)
+    assert find(world, "boxes").level == level
+
+
 def test_ubuntu_that_forbids_boxes(
     world: World,
     tmp_path: Path,
@@ -137,6 +146,20 @@ def test_state_inside_the_repository(world: World, monkeypatch: pytest.MonkeyPat
 def test_the_directory_of_this_repository_is_named(world: World) -> None:
     """It follows the path: whoever moves a repository has to rename it."""
     assert find(world, "state").text == str(world.project.root)
+
+
+def test_a_place_that_everybody_on_the_machine_can_change(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """All of a Windows drive looks like that under WSL, so it is no reason to refuse work."""
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    monkeypatch.setenv("XDG_STATE_HOME", str(shared))
+    for mode, level in ((0o755, "ok"), (0o777, "warn"), (0o1777, "ok")):
+        shared.chmod(mode)
+        found = find(world, "state")
+        assert found.level == level, oct(mode)
+        assert (f"may replace what is in {shared}" in found.text) == (level == "warn")
 
 
 def test_a_disk_that_is_nearly_full(world: World, monkeypatch: pytest.MonkeyPatch) -> None:

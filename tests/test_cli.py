@@ -17,6 +17,7 @@ import pytest
 
 from cheeseless import cli, config, contract, replies
 from cheeseless.operator import Operator
+from cheeseless.project import state_home
 from cheeseless.state import CODER, REFERENCE, WRITER
 from tests.e2e.world import CRITERIA, GOOD, SPEC, World, writes
 from tests.test_operator import ready_to_lock, settle
@@ -43,7 +44,7 @@ def test_exit_codes_tell_a_script_what_to_do(
     ready_to_lock(world)
     assert cli.main(["status"]) == 3  # the operator is needed
     assert cli.main(["log"]) == 0
-    assert cli.main(["approve", "--by", "Kamil"]) == 0
+    assert cli.main(["approve", world.state.version, "--by", "Kamil"]) == 0
     assert "approved by Kamil" in capsys.readouterr().out
     assert cli.main(["status"]) == 0
     for wrong in (["steq"], ["tell", "nobody", "hi"], []):
@@ -232,3 +233,16 @@ def test_init_outside_a_repository(
     monkeypatch.chdir(tmp_path)
     assert cli.main(["init"]) == 0
     assert "not in a git repository" in capsys.readouterr().out and config.user_file().exists()
+
+
+def test_init_where_no_task_can_be(
+    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """It says why, and does not call every reason `not in a git repository`."""
+    state_home().mkdir(parents=True)
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "geteuid", lambda: 4242)
+        assert cli.main(["init"]) == 0
+    said = capsys.readouterr().out
+    assert "skipped  the contract to fill in: " in said and "belongs to another user" in said
+    assert "not in a git repository" not in said

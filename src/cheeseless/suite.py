@@ -49,6 +49,7 @@ from cheeseless.sandbox import (
 
 _TESTS = "/tests"
 _OUTCOMES = ("passed", "failed", "skipped", "not run")
+_STUCK = ("failed", "skipped")  # a non-pass that a later message may not turn back into a pass
 _TEXT_LIMIT = 4000  # characters kept of each text that is stored with a result
 _CALLS_LIMIT = 50  # calls kept per test: the last ones
 _TESTS_LIMIT = 10_000
@@ -65,10 +66,10 @@ class Built:
 def toolchain(settings: SandboxConfig) -> tuple[tuple[Mount, ...], tuple[str, ...], dict[str, str]]:
     """The operator's own tools (mounts, PATH, environment), at the paths they have here."""
     for entry in settings.mounts:
-        if exposes_tasks(Path(entry)):
+        if exposes_tasks(Path(entry), settings.tested):
             raise ConfigError(
-                f"[sandbox] mounts: {entry} would show every box the hidden tests; "
-                "mount the tool's own directory instead"
+                f"[sandbox] mounts: {entry} would show every box the hidden tests, or those of "
+                "earlier tasks in this repository; mount the tool's own directory instead"
             )
     mounts = (Path(entry).expanduser() for entry in settings.mounts)
     path = (str(Path(entry).expanduser()) for entry in settings.path)
@@ -87,8 +88,9 @@ def tools(contract: Contract, settings: SandboxConfig, commands: Sequence[Sequen
     names = {command[0] for command in commands if "/" not in command[0]}
     for name in () if any(entry.startswith(WORK) for entry in path) else sorted(names):
         if run(box, ["/bin/sh", "-c", 'command -v "$1"', "sh", name], timeout=60).code != 0:
+            shown = name if re.fullmatch(r"[\w.+-]{1,60}", name) else repr(name[:60])
             raise SandboxError(
-                f"{name}: command not found in a box. A tool has to be added to [sandbox] in "
+                f"{shown}: command not found in a box. A tool has to be added to [sandbox] in "
                 f"{user_file()} (mounts and path); a program has to be started by its path"
             )
     return box
@@ -109,6 +111,23 @@ def _text(value: object) -> str:
     if left_out <= 0:
         return text
     return f"{text[:half]}\n[... {left_out} characters left out ...]\n{text[-half:]}"
+
+
+def _scramble_table() -> bytes:
+    """Each byte to itself, except a letter or digit, which moves on by one within its kind."""
+    table = bytearray(range(256))
+    for lo, hi in ((ord("a"), ord("z")), (ord("A"), ord("Z")), (ord("0"), ord("9"))):
+        for value in range(lo, hi + 1):
+            table[value] = lo + (value - lo + 1) % (hi - lo + 1)
+    return bytes(table)
+
+
+_SCRAMBLE = _scramble_table()
+
+
+def _scrambled(data: bytes) -> bytes:
+    """``data`` with every letter and digit changed, its length and layout kept."""
+    return data.translate(_SCRAMBLE)
 
 
 def _stopped(done: Done, limit: float) -> str:
@@ -148,10 +167,13 @@ def run_suite(
     timeout: float,
     call_timeout: float,
     program: Sequence[str] | None = None,
+    scramble: bool = False,
 ) -> Report:
     """Run the tests in ``acceptance`` against ``project``, or against ``program`` instead.
 
-    The tests are not trusted to behave: whatever they do, the outcome is a report.
+    The tests are not trusted to behave: whatever they do, the outcome is a report. With
+    ``scramble`` the program runs as it is, but every letter and digit of what it prints is
+    changed before a test sees it, so a test that passes anyway does not look at what is printed.
     """
     began = time.monotonic()
     start = tuple(program or contract.run)
@@ -159,10 +181,10 @@ def run_suite(
     for mount in box.mounts:
         if acceptance.resolve().is_relative_to(mount.source.resolve()):
             raise SandboxError(f"{mount.source} contains the tests: the program must not see it")
-    suite = _Suite(box, start, began + timeout, call_timeout)
+    suite = _Suite(box, start, began + timeout, call_timeout, scramble=scramble)
     ours, theirs = socket.socketpair()
     with ours, theirs:
-        tests, command = _test_box(acceptance, theirs.fileno())
+        tests, command = _test_box(contract, acceptance, settings, theirs.fileno())
         with Process(tests, command, stderr=subprocess.STDOUT) as process:
             theirs.close()
             trouble = suite.follow(process, ours)
@@ -170,8 +192,19 @@ def run_suite(
     if not suite.started:
         raise SandboxError(f"the tests could not be started: {printed or 'no sign of life'}")
     errors = (*suite.errors, *([f"{trouble}\n{printed}".strip()] if trouble else []))
-    results = (replace(t, calls=tuple(suite.calls[name])) for name, t in suite.tests.items())
-    return Report(tuple(results), errors, suite.timed_out, time.monotonic() - began)
+    results = [replace(t, calls=tuple(suite.calls[name])) for name, t in suite.tests.items()]
+    if contract.tests:  # none of these is public, whatever its name says
+        results = [replace(t, id=f"./{t.id}") if t.public else t for t in results]
+    known = suite.owned | suite.tests.keys()
+    others = [call for name, calls in suite.calls.items() if name not in known for call in calls]
+    return Report(
+        tuple(results),
+        errors,
+        suite.timed_out,
+        time.monotonic() - began,
+        suite.hints,
+        tuple(others[-_CALLS_LIMIT:]),
+    )
 
 
 def bare_start(
@@ -183,9 +216,21 @@ def bare_start(
     return Call((), "", done.code, _text(done.out), _text(done.err), done.timed_out)
 
 
-def _test_box(acceptance: Path, fd: int) -> tuple[Box, list[str]]:
-    """Where the tests run, and how: with Python, pytest, the acceptance files and a line to us."""
+def _test_box(
+    contract: Contract, acceptance: Path, settings: SandboxConfig, fd: int
+) -> tuple[Box, list[str]]:
+    """Where the tests run, and how: with Python, the acceptance files and a line to us, and then
+    either with pytest or with the contract's own command and the operator's tools."""
     python, mounts = interpreter()
+    if contract.tests:
+        mounts += (Mount(Path(__file__).parent / "inside", INSIDE), Mount(acceptance, _TESTS))
+        box, (_mounts, _path, env) = (
+            tools(contract, settings, [contract.tests]),
+            toolchain(settings),
+        )
+        ready = replace(box, mounts=(*box.mounts, *mounts), env=env, cwd=_TESTS, fds=(fd,))
+        given = [str(fd), ",".join(contract.ids), *contract.tests]
+        return ready, [python, "-ISu", f"{INSIDE}/command.py", *given]
     spec = importlib.util.find_spec("pytest")
     if spec is None or spec.origin is None:
         raise SandboxError("cheeseless is installed without pytest: install it again")
@@ -194,9 +239,7 @@ def _test_box(acceptance: Path, fd: int) -> tuple[Box, list[str]]:
     if not library.is_relative_to("/usr"):
         mounts += (Mount(library, str(library)),)
     parts = [name for name in ("hidden", "contract") if (acceptance / name).is_dir()]
-    # The tests may import helpers that lie next to them, as they could under plain pytest.
-    path = ":".join([str(library), *(f"{_TESTS}/{name}" for name in parts)])
-    env = {"PYTHONPATH": path, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
+    env = {"PYTHONPATH": str(library), "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
     command = [python, "-PsSu", f"{INSIDE}/tests.py", *parts, str(fd)]
     return Box(mounts, env, cwd=_TESTS, fds=(fd,)), command
 
@@ -210,8 +253,9 @@ def trial(script: Path) -> tuple[Mount, ...]:
     python, mounts = interpreter()
     ours = Path(__file__).parent
     roots = {str(ours.parent)}
-    parts = ("contract.py", "results.py", "inside/tests.py", "inside/trial.py")
-    needed = [ours / name for name in parts]
+    inside = ("tests.py", "trial.py", "command.py", "candidate.py")
+    needed = [ours / name for name in ("contract.py", "results.py")]
+    needed += [ours / "inside" / name for name in inside]
     names = ["pytest", "pyyaml"]
     for name in names:  # which grows: what these need is needed as well
         with suppress(PackageNotFoundError):  # it is for other systems only
@@ -237,15 +281,25 @@ class _Suite:
     """One run of the tests: the program they talk about, and everything they said so far."""
 
     def __init__(
-        self, box: Box, start: tuple[str, ...], deadline: float, call_timeout: float
+        self,
+        box: Box,
+        start: tuple[str, ...],
+        deadline: float,
+        call_timeout: float,
+        *,
+        scramble: bool = False,
     ) -> None:
         self._box, self._start = box, start
+        self._scramble = scramble
         self._deadline, self._call_timeout = deadline, call_timeout
         self._latest = 2 * deadline - time.monotonic()
         self._status: int | None = None  # how pytest ended, once it has
         self.started = False  # as long as it is false, the box is at fault and not the tests
         self.timed_out = False
+        self.known: set[str] | None = None  # the ids collection announced, once it has
         self.tests: dict[str, TestResult] = {}
+        self.hints: dict[str, str] = {}
+        self.owned: set[str] = set()  # names of calls that were given to a test afterwards
         self.calls: dict[str, deque[Call]] = defaultdict(lambda: deque(maxlen=_CALLS_LIMIT))
         self.errors: list[str] = []
         self.printed = bytearray()  # the last of it
@@ -315,12 +369,31 @@ class _Suite:
         match message:
             case {"started": True}:
                 self.started = True
+            case {"collected": list(ids)} if all(isinstance(i, str) for i in ids):
+                if self.known is not None:  # test code cannot announce a second collection
+                    raise ValueError("the tests announced their collection twice")
+                self.known = {_text(i) for i in ids}
             case {"test": [str(name), list(claims), str(hint), str(outcome), str(text)]} if (
                 outcome in _OUTCOMES and len(self.tests) <= _TESTS_LIMIT
             ):
+                name = _text(name)
+                if self.known is not None and name not in self.known:
+                    raise ValueError(f"a result for {name}, a test that was never collected")
+                old = self.tests.get(name)
+                # Outcomes only get worse. Once the host has heard that a test did not pass,
+                # nothing the test process says later turns it into a pass; a teardown that fails
+                # after the call still counts. So a forged "passed" cannot undo a real failure.
+                if old is not None and old.outcome in _STUCK and outcome not in _STUCK:
+                    return
                 criteria = tuple(map(_text, claims))
-                result = TestResult(_text(name), criteria, outcome, _text(hint), _text(text))
-                self.tests[name] = result
+                self.tests[name] = TestResult(name, criteria, outcome, _text(hint), _text(text))
+            case {"hints": [str(name), list(texts)]} if len(self.hints) <= _TESTS_LIMIT:
+                for text in map(_text, texts):
+                    self.hints.setdefault(text, _text(name))
+            case {"calls": [str(name), list(made)]}:
+                for call in map(str, made):
+                    self.calls[_text(name)].extend(self.calls.get(call, ()))
+                self.owned.update(map(str, made))
             case {"call": [str(name), list(args), str(stdin), int() | float() | None as limit]}:
                 answer = self._call(name, list(map(str, args)), base64.b64decode(stdin), limit)
                 link.settimeout(self._left())
@@ -340,6 +413,11 @@ class _Suite:
         # The tests cannot help it. But there is an end to it.
         self._deadline = min(self._deadline + done.copying, self._latest)
         given, printed = tuple(map(_text, args)), (_text(done.out), _text(done.err))
+        # The call keeps what the program really printed; a scrambled run only changes what the
+        # test is shown, so that a test which passes on it cannot be looking at the real output.
         self.calls[test].append(Call(given, _text(stdin), done.code, *printed, done.timed_out))
-        out, err = (base64.b64encode(data).decode() for data in (done.out, done.err))
+        shown = (
+            (_scrambled(done.out), _scrambled(done.err)) if self._scramble else (done.out, done.err)
+        )
+        out, err = (base64.b64encode(data).decode() for data in shown)
         return {"stopped": _stopped(done, limit), "code": done.code, "out": out, "err": err}

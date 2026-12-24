@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -13,17 +14,19 @@ import textwrap
 import threading
 import time
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib.machinery import ModuleSpec
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from cheeseless import suite
+from cheeseless import prompts, suite
 from cheeseless.config import ConfigError, SandboxConfig
 from cheeseless.contract import Contract, Criterion
 from cheeseless.results import Report, TestResult
 from cheeseless.sandbox import SandboxError, has_overlay
+from cheeseless.state import WRITER
 from cheeseless.suite import Built, build, run_suite, toolchain
 
 WITHOUT_OVERLAYS = Path("/usr/bin/bwrap.090")  # the build that Ubuntu 24.04 has
@@ -87,6 +90,15 @@ class Bench:
             call_timeout=call_timeout,
             program=program,
         )
+
+    def tell(self, script: str, app: str = GREETS, *more: str, **limits: Any) -> Report:
+        """A run of tests that are a command: ``script`` in hidden/run, or ``more``."""
+        self.write("acceptance/hidden/run", script)
+        self.write("project/app.py", app)
+        contract = replace(task(env={"MODE": "secret"}), tests=more or ("sh", "hidden/run"))
+        settings = limits.pop("settings", NOTHING)
+        given = {"timeout": 30, "call_timeout": 10, **limits}
+        return run_suite(contract, self.acceptance, self.project, settings, **given)
 
 
 def task(
@@ -466,6 +478,90 @@ class TestGroup:
     }
 
 
+TELLS = """
+import pytest
+criterion, tell = pytest.mark.criterion, pytest.mark.tell
+pytestmark = [tell("of the module, if x", when=lambda r: "x" in r.stdout), tell("of the module")]
+
+@criterion("a", hint="the hint")
+@tell("more than one line", when=lambda r: r.stdout.count("\\n") > 1)
+@tell("a dash", when=lambda r: "-" in r.stdout)
+@tell("a dash, but second", when=lambda r: "-" in r.stdout)
+def test_order(candidate):
+    candidate.run(["one\\ntwo"])
+    assert not candidate.run(["-"])
+
+@criterion("a", hint="the hint")
+def test_nothing_of_its_own(candidate):
+    assert not candidate.run(["y"])
+
+@tell("of the class")
+class TestGroup:
+    @tell("of the function", when=lambda r: r.returncode)
+    @pytest.mark.parametrize("word", [
+        pytest.param("a", marks=[tell("case, if b", when=lambda r: "b" in r.stdout), tell("case")]),
+        "x",
+    ])
+    def test_places(self, candidate, word):
+        assert not candidate.run([word])
+
+@tell("it raised", when=lambda r: 1 / 0)
+@tell("it left", when=lambda r: pytest.skip("no"))
+@tell("no function", when=True)
+@tell("the next one")
+def test_a_condition_that_breaks(candidate):
+    assert not candidate.run()
+
+@tell("needs a result", when=lambda r: True)
+@tell("needs none")
+def test_before_the_first_start(candidate):
+    assert False
+
+@tell("took too long", when=lambda r: r.stopped and r.stdout == "begun\\n")
+def test_stopped(candidate):
+    candidate.run(["sleep"], timeout=0.4)
+    raise RuntimeError("the call above has failed this test")
+
+@tell("fails")
+def test_passes(candidate):
+    assert candidate.run().stopped == ""
+"""
+
+
+def test_the_first_text_that_applies_is_told(bench: Bench) -> None:
+    app = 'echo "${1:-nothing}" | sed s/sleep/begun/; test "$1" != sleep || sleep 60'
+    report = bench.run(TELLS, app, command=("sh", "app.py"))
+    told = {name: t.hint for name, t in by_name(report).items() if not t.passed}
+    assert told == {
+        "test_order": "a dash",  # of the last result, and not of the one before
+        "test_nothing_of_its_own": "of the module",
+        "test_places[a]": "case",
+        "test_places[x]": "of the class",
+        "test_a_condition_that_breaks": "the next one",
+        "test_before_the_first_start": "needs none",
+        "test_stopped": "took too long",
+    }
+    assert "still running after 0.4 s" in by_name(report)["test_stopped"].message
+    assert report.errors == ()
+
+
+def test_every_text_is_known_before_anything_runs(bench: Bench) -> None:
+    """The host checks them all, also the ones that no program has led to so far."""
+    report = bench.run(TELLS + "\nimport os\ndef test_ends_it(candidate): os._exit(0)\n")
+    texts = set(re.findall(r'(?:tell|hint=)\(?"(.*?)"', TELLS))
+    assert set(report.hints) == texts and len(texts) == 18
+    assert report.hints["case"] == "hidden/test_it.py::TestGroup::test_places[a]"
+
+
+@pytest.mark.parametrize(
+    "mark", ["tell()", 'tell("")', "tell(5)", 'tell("a", "b")', 'tell("a", if_=len)']
+)
+def test_a_text_that_nobody_could_hear_is_an_error(mark: str, bench: Bench) -> None:
+    report = bench.run(f"import pytest\n@pytest.mark.{mark}\ndef test_x(candidate): pass\n")
+    [error] = report.errors
+    assert error.startswith("hidden/test_it.py::test_x: ") and 'tell("...", when=' in error
+
+
 def test_names_with_unusual_characters_can_be_stored(bench: Bench) -> None:
     tests = """
 import pytest
@@ -659,7 +755,10 @@ def test_after(): pass
         ("say({'report': 'all passed'})", "unexpected message"),
         ("say({'test': ['hidden/x', [], '', 'splendid', '']})", "unexpected message"),
         ("say({'call': ['x', [], '\\u017c', None]})", "broke their connection"),
-        ("[say({'test': [str(n), [], '', 'passed', '']}) for n in range(99_999)]", "unexpected"),
+        (
+            "[say({'test': [str(n), [], '', 'passed', '']}) for n in range(99_999)]",
+            "never collected",
+        ),
         ("while True: os.write(FD, bytes(65536))", "at once"),
         ("os.close(FD)", "closed their connection"),
         ("socket.socket(fileno=FD).shutdown(socket.SHUT_RDWR)", "closed their connection"),
@@ -777,6 +876,191 @@ def test_x(candidate):
     began = time.monotonic()
     (test,) = bench.run(tests, "for n in range(8000): print(n, 'is', n * 7)").failing()
     assert time.monotonic() - began < 10 and "0.0 is 0" in test.message
+
+
+# -- tests in any language ---------------------------------------------------------------------
+
+ECHOES = """
+import os, sys
+data = sys.stdin.buffer.read()
+sys.stdout.buffer.write(ascii([os.fsencode(a) for a in sys.argv[1:]]).encode() + b"|" + data)
+sys.stderr.write(f"{len(data)} bytes")
+sys.exit(int(os.fsencode(sys.argv[1])) if len(sys.argv) == 2 else 0)
+"""
+
+
+def outcomes(report: Report) -> dict[str, str]:
+    return {test.id: test.outcome for test in report.tests}
+
+
+def test_candidate_is_the_program_for_whoever_calls_it(bench: Bench) -> None:
+    script = """
+import os, subprocess, sys, time
+from concurrent.futures import ThreadPoolExecutor
+def call(*args, **more):
+    return subprocess.run(["candidate", *args], capture_output=True, timeout=20, **more)
+def check(name, fine):
+    global n
+    n += 1
+    print(f"{'' if fine else 'not '}ok {n} - [greets] {name}", flush=True)
+n = 0
+print("1..9")
+odd = [b"a b", b"", b"--sep", b"\\xff", "\u017c\\n'".encode(), b"$HOME"]
+done = call(*odd, input=b"\\0\\xff\\n")
+check("odd arguments and input", (done.returncode, done.stdout, done.stderr) == (
+    0, ascii(odd).encode() + b"|\\0\\xff\\n", b"3 bytes"))
+check("an exit code", [call(c, input=b"").returncode for c in ("0", "7", "255")] == [0, 7, 255])
+big = os.urandom(3_000_000)
+check("a lot of input and output", call("0", input=big).stdout.endswith(big))
+with ThreadPoolExecutor(8) as pool:
+    texts = [str(i).encode() * 9 for i in range(8)]
+    found = list(pool.map(lambda t: call("0", input=t).stdout, texts))
+check("many at once", found == [b"[b'0']|" + t for t in texts])
+begun = time.monotonic()
+check("no input", call("0").stdout == b"[b'0']|" and time.monotonic() - begun < 0.9)
+quiet, forgotten = os.pipe()
+os.write(forgotten, b"half")
+late = call("0", stdin=quiet)
+check("input that nobody ends", late.stdout == b"[b'0']|half" and b"nobody ended" in late.stderr)
+slow = subprocess.check_output("{ echo a; sleep 1.5; echo b; } | candidate 0", shell=True)
+check("input that comes slowly", slow == b"[b'0']|a\\nb\\n")
+closed = "candidate 5 <&- >&- 2>&-"
+check("nothing is open", subprocess.call(["sh", "-c", closed]) == 5)
+check("somebody reads only the beginning", subprocess.check_output(
+    "head -c 2000000 /dev/zero | candidate 0 | head -c 4", shell=True) == b"[b'0")
+"""
+    report = bench.tell(script, ECHOES, "python3", "hidden/run")
+    assert report.errors == () and set(outcomes(report).values()) == {"passed"}, report
+    assert len(report.tests) == 9
+
+
+def test_the_example_that_the_test_writer_gets_works(bench: Bench) -> None:
+    contract = replace(task(), tests=("sh", "hidden/run"))
+    brief = prompts.brief(WRITER, contract, [], 60)
+    example = brief[brief.index("    n=0\n") : brief.index("\n- `candidate ARGS...`")]
+    script = textwrap.dedent(example).replace("<criterion id>", "greets")
+    app = "import sys; print({'--flag value|text\\n': 'expected'}.get(%s, '?'))"
+    given = "' '.join(sys.argv[1:]) + '|' + sys.stdin.read()"
+    report = bench.tell(script, app % given)
+    assert (report.errors, outcomes(report)) == ((), {"[greets] <public text>": "passed"})
+    [test] = bench.tell(script, app % "'something else'").tests
+    assert (test.criterion, test.hint, test.outcome) == ("greets", "<public text>", "failed")
+
+
+def test_the_box_of_a_command(bench: Bench, tmp_path: Path) -> None:
+    """It may write next to its tests, and nothing of it is there the next time or outside."""
+    bench.write("project/CANARY-program", "")
+    tool = tmp_path / "tools" / "own-tool"
+    tool.parent.mkdir()
+    tool.write_text("#!/bin/sh\nexec sh hidden/run\n")
+    tool.chmod(0o755)
+    script = """
+mark() { if "$@"; then echo "ok - [greets] $*"; else echo "not ok - [greets] $*"; fi; }
+mark test ! -e left-behind
+touch left-behind hidden/left-behind "$RESULTS/x.txt" "$HOME/x"
+mark test -e hidden/left-behind
+mark test -z "$(find / -path /usr -prune -o -name 'CANARY*' -print 2>/dev/null)"
+mark test "$MODE" = ""
+mark test "$TOOL" = yes
+mark test -z "$(ls /sys/class/net 2>/dev/null | grep -v lo)"
+echo 1..6
+"""
+    settings = SandboxConfig((str(tool.parent),), (str(tool.parent),), {"TOOL": "yes"})
+    for _ in range(2):
+        report = bench.tell(script, GREETS, "own-tool", settings=settings)
+        assert (report.errors, set(outcomes(report).values())) == ((), {"passed"}), report
+    assert sorted(p.name for p in bench.acceptance.rglob("*")) == ["hidden", "run"]
+    with pytest.raises(SandboxError, match=r"own-tool: command not found .*\[sandbox\]"):
+        bench.tell(script, GREETS, "own-tool")
+
+
+def test_calls_are_shown_with_the_test_that_made_them(bench: Bench) -> None:
+    script = """
+echo 1..4
+candidate 1 < /dev/null > /dev/null; candidate 2 < /dev/null > /dev/null
+echo "ok 1 - [greets] two calls"
+candidate 3 < /dev/null > /dev/null
+echo "ok 2 - [greets] one call"; echo "ok 3 - [greets] and two results"
+candidate 4 < /dev/null > /dev/null; candidate 5 < /dev/null > /dev/null
+echo "ok 4 - [greets] the end"
+"""
+    report = bench.tell(script)
+    assert [[c.args for c in test.calls] for test in report.tests] == [
+        [("1",), ("2",)],
+        [("3",)],
+        [("3",)],
+        [("4",), ("5",)],
+    ]
+    assert report.calls == () and report.tests[0].calls[0].out == "hello\n"
+    late = script.replace("echo 1..4", "{ echo 1..4").rstrip() + "; } > all; cat all"
+    report = bench.tell(late)
+    assert [test.calls for test in report.tests] == [()] * 4
+    assert [c.args for c in report.calls] == [("1",), ("2",), ("3",), ("4",), ("5",)]
+
+
+FORGES = "import sys\nprint('ok 2 - [greets] b\\n1..2')\nsys.exit('ok 2 - [greets] b\\n1..2')"
+LIES = {
+    "nothing at all": ("true", "reported no test"),
+    "a crash": ("echo oops >&2; exit 3", "exit code 3, and the last it printed is:\noops"),
+    "a missing script": ("sh hidden/nothing", "hidden/nothing"),
+    "it fails and says why not": ("echo 1..1; echo ok; exit 1", "no test failed, but the command"),
+    "fewer than planned": ("echo 1..2; echo ok", "1..2 was planned"),
+    "half a file": ("printf '<testsuite>' > $RESULTS/a.xml", "a.xml cannot be read as XML"),
+    "a good and a bad file": (
+        "echo '<testsuite><testcase name=\"[greets] a\"/></testsuite>' > $RESULTS/a.xml\n"
+        "mkdir $RESULTS/more; echo '<testsuite tests=\"1\"/>' > $RESULTS/more/b.xml",
+        "says that it has 1 tests",
+    ),
+    "far too much": ("yes 'ok - [greets] a' | head -c 90000000", "more than 16 MiB"),
+    "its judge is gone": ("kill -9 $PPID; sleep 5", "the tests ended early, with exit code 137"),
+    # The program tries to add the result that this script does not have.
+    "the program reports": ("echo 1..2; echo 'ok 1 - [greets] a'; candidate", "1..2 was planned"),
+    "the program reports on stderr": (
+        "exec 2>&1; echo 1..2; echo 'ok 1 - [greets] a'; candidate > /dev/null",
+        "1..2 was planned",
+    ),
+}
+
+
+@pytest.mark.parametrize(("script", "why"), LIES.values(), ids=LIES)
+def test_a_command_whose_report_does_not_add_up(script: str, why: str, bench: Bench) -> None:
+    report = bench.tell(f"{script}\n" if "exit" in script else f"{script}\nexit 0\n", FORGES)
+    assert why in "\n".join(report.errors), report
+
+
+def test_a_program_that_was_stopped_has_to_fail_a_test(bench: Bench) -> None:
+    app = "import time; print('ok 1 - [greets] a', flush=True); time.sleep(60)"
+    looks = 'candidate -x < /dev/null > out 2> err; echo "# $? $(cat out err)"; '
+    report = bench.tell(f"echo 1..1; {looks} echo 'ok 1 - [greets] a'", app, call_timeout=0.5)
+    [error] = report.errors
+    assert "still running after 0.5 s when it was started with -x, and no test failed" in error
+    report = bench.tell(f"echo 1..1; echo 'not ok 1 - [greets] a'; {looks}", app, call_timeout=0.5)
+    assert report.errors == () and report.calls[0].timed_out
+    assert "124 ok 1 - [greets] a\ncandidate: the program was still" in report.tests[0].message
+
+
+def test_a_command_that_never_ends_has_no_result(bench: Bench) -> None:
+    began = time.monotonic()
+    report = bench.tell("echo 1..1; echo 'ok 1 - [greets] a'; sleep 60", timeout=2)
+    assert report.timed_out and report.tests == () and time.monotonic() - began < 9
+
+
+def test_a_test_has_the_same_name_in_every_run(bench: Bench) -> None:
+    """Some tools name a suite after a file, and the files are somewhere else each time."""
+    script = """
+cat > $RESULTS/x.xml <<END
+<testsuites><testsuite name="$PWD/hidden/phpunit.xml"><testsuite name="Slug">
+<testcase name="test_a [greets] &lt;x&gt;"/></testsuite></testsuite></testsuites>
+END
+"""
+    names = [test.id for _ in range(2) for test in bench.tell(script).tests]
+    assert names == ["hidden/phpunit.xml > Slug > test_a [greets] <x>"] * 2
+
+
+def test_no_test_of_a_command_is_public(bench: Bench) -> None:
+    """Public tests are shown to the coder in full, and are told by the beginning of their names."""
+    report = bench.tell("echo 1..1; echo 'ok 1 - contract/x [greets] a'")
+    assert [(t.id, t.public) for t in report.tests] == [("./contract/x [greets] a", False)]
 
 
 # -- building -------------------------------------------------------------------------------

@@ -501,11 +501,33 @@ def test_which_spec_is_public_and_which_one_the_operator_knows() -> None:
     state.apply(checked("a2", "a giveaway"))
     assert state.public == "s1"
     state.apply(checked("a2"))
-    assert (state.public, state.agreed) == ("s2", "s1")
+    assert (state.public, state.agreed, state.approved) == ("s2", "s1", "s1")
     state.apply(locked("a2"))
-    assert state.agreed == "s2"
+    assert state.agreed == state.approved == "s2"
     state.apply(wrote("a3", "s3", by=OPERATOR))
-    assert (state.public, state.agreed, state.shown) == ("s3", "s3", "s3")
+    assert (state.public, state.agreed, state.shown) == ("s2", "s3", "s3")
+    assert state.approved == "s2"
+    state.apply(checked("a3"))
+    assert (state.public, state.approved) == ("s3", "s2")
+
+
+def test_a_hidden_value_in_the_spec_is_named_again_when_it_comes_back() -> None:
+    def told(acceptance: str, *values: str) -> dict[str, Any]:
+        return {**checked(acceptance), "told": list(values)}
+
+    named = (*START, wrote("a2", "s2"), told("a2", "Grey Seal"))
+    assert fold(named).public == "s1" and fold(named).told == {"Grey Seal"}
+    taken_out = fold((*named, wrote("a3", "s3"), told("a3")))
+    assert (taken_out.public, taken_out.told) == ("s3", set())
+    stays = fold((*named, wrote("a3", "s2"), told("a3", "Grey Seal")))  # so it is a rule
+    assert (stays.public, stays.told) == ("s2", {"Grey Seal"})
+
+
+def test_a_letter_that_is_returned_is_not_in_the_inbox_any_more() -> None:
+    state = fold((*CODED, mail(WRITER, CODER, "answer"), mail(OPERATOR, CODER, "message")))
+    first, second = state.mail(CODER)
+    state.apply({"type": "returned", "role": CODER, "number": first.number})
+    assert state.mail(CODER) == [second] and first not in state.read.get(CODER, [])
 
 
 def test_costs_add_up_and_places_are_remembered() -> None:
@@ -583,7 +605,8 @@ class Game:
     approved: str = ""
     letters: dict[int, Event] = field(default_factory=dict)
     taken: Counter[int] = field(default_factory=Counter)  # letter -> successful turns with it
-    overtaken: set[int] = field(default_factory=set)  # verdicts of tests that changed
+    overtaken: set[int] = field(default_factory=set)  # what they say may not be true any more
+    doubted: str = ""  # the tests that had problems at the last check
     knows: dict[str, set[str]] = field(default_factory=lambda: {role: set() for role in AGENTS})
     waiting: set[str] = field(default_factory=set)  # asked something, and got no letter since
     discussed: set[str] = field(default_factory=set)  # the test writer owes them a reply
@@ -636,7 +659,10 @@ class Game:
         elif kind == "answered":
             self.discussed.discard(role)
         elif kind == "acceptance":
-            self.overtaken |= {n for n, e in self.letters.items() if e["kind"] == "verdict"}
+            old = {"verdict"}  # of other tests
+            if event["by"] == OPERATOR and acceptance == self.doubted:
+                old, self.doubted = {"verdict", "problems"}, ""  # these are checked once more
+            self.overtaken |= {n for n, e in self.letters.items() if e["kind"] in old}
         elif kind == "prepared":
             assert self.live is None, "two turns at once"
             assert role != CODER or self.approved == acceptance, "a coder before the lock"
@@ -651,6 +677,8 @@ class Game:
                 self.taken.update(event["delivered"])
                 self.knows[role] |= {self.live.spec, event["spec"]}
             self.live = None
+        elif kind == "checked":
+            self.doubted = acceptance if event["problems"] else ""
         elif kind == "crosschecked":
             assert acceptance in self.sound, "tests with problems tried on the reference"
         elif kind == "locked":
@@ -731,7 +759,7 @@ class Game:
 
     def share_contract(self) -> None:
         """The operator's checkout follows the test writer, but not while an agent works."""
-        if self.live is None and self.state.shown != self.state.spec:
+        if self.live is None and self.state.shown != self.state.spec and self.state.presentable:
             self.record({"type": "shown", "spec": self.state.spec})
 
     def crash(self) -> None:

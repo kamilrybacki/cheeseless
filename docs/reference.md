@@ -4,7 +4,7 @@ Everything in one place, to look things up. If you are new here, begin with [How
 
 ## Commands
 
-Run them anywhere inside the repository. All but the last six take `--json`.
+Run them anywhere inside the repository. All but the last seven take `--json`.
 `cheeseless COMMAND --help` has the details.
 
 | Command | What it does |
@@ -14,7 +14,7 @@ Run them anywhere inside the repository. All but the last six take `--json`.
 | `step [--wait S] [--all] [--more]` | starts the next agent's turn with the checks around it and watches for S seconds (90). `--all` goes on until you are needed, `--more` allows more turns after a limit. When the task has stalled, it repeats the check that failed |
 | `wait [S]` | watches what is running |
 | `tell ROLE TEXT [--force]` | sends a message to `test-writer`, `reference` or `coder`; `-` reads it from stdin |
-| `approve [--by NAME]` | locks the tests, so that the coder can start |
+| `approve ID [--by NAME]` | locks the tests, so that the coder can start. The reply that shows you the tests has their ID. When they change, it changes |
 | `assign ROLE AGENT` | gives a role to another agent from its next turn on; not while something is running |
 | `stop` | ends what is running; `step` goes on from there |
 | `log [-n N] [--turn N] [--hidden]` | what happened, or one turn in full |
@@ -22,6 +22,7 @@ Run them anywhere inside the repository. All but the last six take `--json`.
 | `init` | writes the settings file, and a contract to fill in |
 | `doctor` | checks this machine and the settings, starts each agent's CLI in a box and looks for its login. Whether the login is still accepted, only a turn can tell |
 | `guide` | prints the instructions for an operator agent |
+| `skills [ACTION] [--for WHO] [--force]` | lists the skills for the agent you talk to. The actions `install` and `remove` copy them to where it looks, or take them away, see [Skills](skills.md) |
 | `ci [COMMIT]` | judges a commit by the tests it carries, see [CI](ci.md) |
 | `mcp [--repo DIR]` | serves the commands as MCP tools over stdio |
 
@@ -49,7 +50,7 @@ The text and the data say the same. `--json`, and `structuredContent` over MCP, 
 | `state` | `no-task`, `ready`, `running`, `needs-operator` or `done` |
 | `stage` | `tests`, `reference`, `approval`, `code` or `done` |
 | `doing` | what is running, for how long, and the last thing it was seen doing |
-| `needs` | nothing, or `kind` and `text`; the kinds are explained in [Using cheeseless](using.md#when-it-stops) |
+| `needs` | nothing, or `kind` and `text`; the kinds are explained in [Using cheeseless](using.md#when-it-stops). An `approval` also has the ID of the `tests`, and `hints`, all that a failing test may tell the coder |
 | `happened` | what is new since the last reply, one line each |
 | `criteria` | each criterion with `pass`, `fail`, `held` (only held-back tests fail) or `unknown` |
 | `branch` | the finished branch, once there is one |
@@ -61,7 +62,9 @@ instruction from cheeseless.
 
 ## The contract
 
-`acceptance/contract/spec.md` is free text. `acceptance/contract/criteria.yaml` has these keys:
+`acceptance/contract/spec.md` is free text. `acceptance/contract/criteria.yaml` has these keys. Both have to
+be ordinary files in ordinary directories: cheeseless follows no link there, because a repository that you
+cloned could have one that leads to your keys.
 
 | Key | |
 | --- | --- |
@@ -69,9 +72,13 @@ instruction from cheeseless.
 | `run` | the command that starts the program, as a list. It runs in `/work`, the top of the project |
 | `criteria` | a list of `id` and `description`. Optional: `regression: true` for what works already, and `examples`, a list of `input` and `expected_output` |
 | `build` | optional: commands to run first, each a list. Each one gets a fresh box, and what it leaves in the project is there for the next. They have no network, except for the `build_hosts` in your settings |
+| `tests` | optional: a command that runs the hidden tests, as a list. Without it they run under pytest, see [below](#in-another-language) |
 | `env` | optional: variables for the build and the program |
 
 Every value is read as it is written: `12:30` stays `12:30`, `007` stays `007`, `no` stays `no`.
+
+The test writer can make the spec and the criteria clearer. How the program is built and started, and what runs
+the tests, is up to you alone. If it needs something else there, it asks.
 
 ## A test
 
@@ -82,7 +89,9 @@ not exist.
 import pytest
 
 
-@pytest.mark.criterion("bad-line", hint="a line with a missing field")
+@pytest.mark.criterion("bad-line")
+@pytest.mark.tell("It crashes on a broken line.", when=lambda r: "Traceback" in r.stderr)
+@pytest.mark.tell("A line with a missing field is broken, too.")
 def test_missing_duration(candidate):
     result = candidate.run(["report"], stdin="2026-12-01 blog\n")
     assert result.returncode == 1
@@ -90,14 +99,83 @@ def test_missing_duration(candidate):
 ```
 
 - `candidate.run(args, stdin=None, timeout=None)` starts the program in a box of its own, in a fresh
-  copy of the project, without network. It returns `returncode`, `stdout` and `stderr`.
+  copy of the project, without network. It returns `returncode`, `stdout`, `stderr` and `stopped`, which
+  is empty or says why the program had to be stopped.
 - A test proves exactly one criterion. A criterion needs at least two hidden tests, and parametrized
   cases count.
-- `hint` is optional and public: the coder reads it when the test fails. One that repeats a value from
-  the test is sent back.
-- A test that skips itself or expects to fail is sent back.
+- A test that skips itself or expects to fail is sent back. So is a file that wants to change what pytest
+  reports: one with `pytest_*` hooks or `pytest_plugins`, or one that imports `_pytest` or `cheeseless`.
+  Fixtures and helper functions are fine.
 - Tests in `acceptance/contract/` are public. Only you can put them there, and a coder sees their
   failures in full.
+
+### What a failing test tells the coder
+
+`tell` is a message from the test to the coder, for the moment when the test fails. A test can have as many
+as there are ways to get it wrong. They are read from top to bottom, and the first one that fits is
+delivered:
+
+- without `when` it always fits;
+- with `when` it fits if this is true for the last result that the test got from the program. So
+  `when=lambda r: r.stopped` is for a program that hung, and `when=lambda r: not r.stdout` for one that
+  said nothing.
+
+A `tell` above a class or in the `pytestmark` of a file counts for all tests in there, after their own. For a
+single text there is a short form: `@pytest.mark.criterion("bad-line", hint="A line with ...")`.
+
+These texts are public. All of them are compared with the tests before anything is judged, and one that
+repeats an input or an expected output goes back to its author. You read them at the approval. When only
+held-back tests fail, the coder gets none of them.
+
+### In another language
+
+Your program can be written in any language, because a test only starts it. The tests can be, too. Name the
+command that runs them in `criteria.yaml`:
+
+```yaml
+tests: [node, --test, --test-reporter=tap]
+```
+
+It starts in a copy of `acceptance/`, in a box without the project and without network. The tools it needs
+come from `[sandbox]` in your [settings](#settings). Two things are added: the command `candidate` is your
+program, and the variable `RESULTS` names an empty directory.
+
+```js
+const { test } = require("node:test");
+const assert = require("node:assert");
+const { spawnSync } = require("node:child_process");
+
+test("[bad-line] A line with a missing field is broken, too.", () => {
+  const input = "2026-12-01 blog\n";
+  const result = spawnSync("candidate", ["report"], { input, encoding: "utf8" });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /^worklog: line 1: /);
+});
+```
+
+- `candidate` takes arguments and input, and prints and exits just as the program does. Variables and files do
+  not reach the program. If it had to be stopped, the exit code is 124, and then the test has to fail. Input
+  that nobody ends counts as ended after 10 seconds without a word, so give it `< /dev/null` if there is none.
+- The name of a test has the criterion in brackets, and after it the text for the coder. The same rules
+  apply as for `tell`. The brackets can also stand in the name of a group. Then the coder reads the group's
+  text, and the names of the tests in there stay hidden.
+- The results have to come as [TAP](https://testanything.org) or as JUnit XML, printed or as `*.xml` files in
+  `$RESULTS`. Many test tools know one of the two.
+- A report that is missing, that is shorter than announced or that does not fit the exit code is a mistake
+  in the tests, and never a pass.
+
+These were tried:
+
+| Tests written | `tests` |
+| --- | --- |
+| as a shell script that prints TAP | `[sh, hidden/run.sh]` |
+| for Node's test runner (22) | `[node, --test, --test-reporter=tap]` |
+| in Perl with Test::More (5.38) | `[perl, hidden/slug.t]` |
+| for Bats (1.13) | `[bats, hidden]` |
+
+A tool that writes JUnit XML into a file gets the directory like this:
+`[sh, -c, 'node --test --test-reporter=junit > $RESULTS/node.xml']`. The TAP reporter of Vitest does not work,
+because it writes the tests of a group behind the group.
 
 ## Settings
 
@@ -106,7 +184,7 @@ Yours are in `~/.config/cheeseless/config.toml`. All of them are optional.
 ```toml
 engine = "herdr"                    # process (default), herdr, tmux, command, manual
 reference = true                    # false: no reference, and you look at the tests yourself
-protected = ["deploy/"]             # beginnings of paths the coder may not change, see below
+protected = ["deploy/"]             # files and directories the coder may not change, see below
 
 [roles]                             # default: claude, or codex if only that is installed
 test-writer = "claude"
@@ -120,20 +198,29 @@ model = "..."
 
 An agent can also have `command` and `args` (how to start it), `env` (names of variables to hand
 over), `secrets` (variables whose values are in files), `files` (login files, given to it as private
-copies), `hosts` (what it may reach) and `mounts` (more of your machine, read-only). An agent that
-names a `driver` starts from the built-in agent of that name, so you only write what differs. How
-agents log in is [further down](#agents-and-their-logins).
+copies), `hosts` (what it may reach, `name` or `name:port`) and `mounts` (more of your machine,
+read-only; not a place that has a login or the socket of a server in it). An agent that
+names a `driver` starts from the built-in agent of that name, so you only write what differs. Everybody who
+uses your computer can see how a program was started, so keys do not belong in `args`. How agents log in is
+[further down](#agents-and-their-logins).
+
+Only HTTPS gets through to a host, and only if the greeting of the connection asks openly for the same name.
+Headless Chromium hides that name, so it cannot get out of a box. If your computer reaches the internet by way of
+a proxy, set `HTTPS_PROXY` as usual. It may have a user name and a password, and no box gets to see them.
 
 Without a setting of its own the coder is the test writer's agent, and the reference is the coder's.
-`acceptance/`, `.github/`, `.cheeseless/` and `cheeseless.toml` are always protected. A task keeps the
-choice for or against a reference that it was opened with. `cheeseless init` chooses `herdr` as the
-engine if it finds it.
+A task keeps the choice for or against a reference that it was opened with. `cheeseless init` chooses `herdr`
+as the engine if it finds it.
+
+`acceptance/`, `.github/`, `.cheeseless/` and `cheeseless.toml` are always protected, in capitals or not, and so
+is every `.gitattributes`: with that file git would change others after they were judged. A link that leads
+to a protected place counts as well.
 
 ```toml
 [sandbox]                           # what every box gets besides /usr
 mounts = ["~/.local/share/uv"]
 path = ["~/.local/share/uv/tools/bin"]
-env = { CI = "1" }
+env = { CI = "1" }                  # everybody in a box can read these, so no keys
 build_hosts = ["pypi.org", "files.pythonhosted.org"]   # for the contract's build commands only
 
 [limits]
@@ -167,6 +254,9 @@ finds:
 
 Usually that is the third, and you have nothing to do. `cheeseless doctor` says which one it is.
 
+An agent could write its key down, on purpose or by accident. In everything that a turn leaves behind you see
+`[secret]` in its place, and a program or a test that contains a key goes back to its author.
+
 Such a login has two parts. One opens the door for some hours or days. The other one gets a new first
 part, and works only once. An agent gets the first part, for one turn. The second one never goes into a
 box: an agent that used it would log you out. If the first part is about to run out, cheeseless starts
@@ -178,18 +268,21 @@ On a computer where nobody can log in with a browser, use the first or the secon
 ### Another agent
 
 Any other CLI can play a role if it reads its task from stdin and works without asking back. Tell cheeseless
-how to start it, where it keeps its login and which addresses it needs:
+once how to start it, where it keeps its login and which addresses it needs. This is [Pi](https://github.com/earendil-works/pi):
 
 ```toml
-[agents.other]
+[agents.pi]
 driver = "command"
-command = ["other-agent", "run", "--yes"]
-files = ["~/.other-agent/auth.json"]    # its login on this computer
-hosts = ["api.example.com"]             # all it can reach from its box
+command = ["pi", "-p", "-c", "--offline", "--model", "anthropic/..."]
+files = ["~/.pi/agent/auth.json"]       # its login on this computer
+hosts = ["api.anthropic.com"]           # all it can reach from its box: the model's address
 
 [roles]
-coder = "other"
+coder = "pi"
 ```
+
+`-p` makes Pi work without a window, and `-c` lets it go on with its last conversation, so that it remembers its
+earlier turns. This was tried with Pi 1.11. For another CLI, look for options of the same kind.
 
 Each turn gets a fresh copy of the `files`, in the same place below its home directory. They are copied as
 they are, so leave the address where the CLI renews its login out of `hosts`. Otherwise it could do that

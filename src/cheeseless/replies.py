@@ -11,8 +11,9 @@ Commands are written the way a shell takes them; ``mcp`` puts them in its own te
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import cached_property
 from pathlib import Path
@@ -40,6 +41,11 @@ from cheeseless.state import (
 from cheeseless.trees import ACCEPTANCE, CONTRACT
 
 FOLDER = f"{ACCEPTANCE}/{CONTRACT}"
+_HINTS_SHOWN = 10
+# In the place of a text that repeats something of the hidden tests, or that nobody could compare.
+_WITHHELD = (
+    "(this may repeat hidden tests, so only the user should read it: `cheeseless log --hidden`)"
+)
 NAMES = {WRITER: "test writer", REFERENCE: "reference", CODER: "coder"}
 
 
@@ -99,20 +105,26 @@ class Story:
             return ""  # part of opening the task
         if e["by"] == OPERATOR:
             text = "your change to the contract was taken in; every role gets the difference"
-            if e.get("replaced"):
+            if e.get("withheld") and not self.hidden:
+                text += f". It replaced a change that the test writer had just made {_WITHHELD}"
+            elif e.get("replaced"):
                 text += (
                     ". It replaced a change that the test writer had just made. If that was "
                     f"right, add it to {FOLDER} again:\n{indent(e['replaced'])}"
                 )
             return text
         if e["spec"] != self.state.spec:
-            return f"the test writer changed the contract, see {FOLDER}"
+            return "the test writer changed the contract"
         return "the test writer wrote or changed tests"
 
+    def _shown(self, _e: Event) -> str:
+        return f"the test writer's version of the contract is in {FOLDER} now"
+
     def _mail(self, e: Event) -> str:
-        sender, to, text = e["from"], e["to"], _said(e["text"], 300)
+        sender, to, text = e["from"], e["to"], said(e["text"], 300)
         if sender == OPERATOR:
-            return f"you told the {NAMES[to]}: {text}"
+            forced = ", although it repeats hidden tests" if e.get("forced") else ""
+            return f"you told the {NAMES[to]}{forced}: {text}"
         if to == OPERATOR:
             return f"the {NAMES[sender]} asks you: {text}"
         if sender != HOST:
@@ -123,7 +135,8 @@ class Story:
         if self.hidden and to == WRITER:
             return f"the host wrote to the test writer:\n{indent(e['text'])}"
         if e["kind"] == "not delivered":
-            return "the test writer's answer gave hidden values away and went back to be reworded"
+            what = e.get("letter", "answer")
+            return f"the test writer's {what} gave hidden values away and went back to be reworded"
         return ""  # it belongs to an event that is told
 
     def _turn(self, e: Event) -> str:
@@ -133,12 +146,10 @@ class Story:
         if e.get("stopped"):
             text = f"{name}: stopped by you after {took}"
         elif not e["ok"]:
-            # The end of a test writer's output may be about its tests: show just the error.
-            limit = 120 if e["role"] == WRITER and not self.hidden else 300
             after = f" after {took}" if e["seconds"] else ""  # nobody may be left who knows
-            text = f"{name}: failed{after}: {_said(e.get('reason', ''), limit)}"
-        if e.get("refused"):
-            text += f"; it asked for hosts it may not reach: {_said(', '.join(e['refused']), 300)}"
+            text = f"{name}: failed{after}: {_failure(e, hidden=self.hidden)}"
+        if e.get("refused") and (self.hidden or not e.get("withheld")):
+            text += f"; it asked for hosts it may not reach: {said(', '.join(e['refused']), 300)}"
         return text
 
     def _assigned(self, e: Event) -> str:
@@ -151,6 +162,9 @@ class Story:
         if e["problems"]:
             found = f"the host found {len(e['problems'])} problem(s) in the tests"
             text = f"{found}{_late(e)}; the test writer gets the list"
+        if fresh := {*e.get("told", ())} - self.state.told:
+            known = f"{len(fresh)} value(s) in them that a coder can read"
+            text += f". The test writer is asked about {known}"
         if e.get("log"):
             text += (
                 ". The project as it is now does not build in a box. That is fine if the build "
@@ -191,7 +205,7 @@ class Story:
         return f"cheeseless had stopped in the middle of its work: {_short(e['text'], 500)}"
 
     def _trouble(self, e: Event) -> str:
-        return _ends(_trouble(e["text"]), 300)
+        return _trouble(e, 300, hidden=self.hidden)
 
     def _retry(self, _e: Event) -> str:
         return "what failed is tried again"
@@ -200,7 +214,7 @@ class Story:
         return "more turns were allowed"
 
     def _published(self, e: Event) -> str:
-        return f"branch {e['branch']} was made; the coder changed {_said(e['changed'], 300)}"
+        return f"branch {e['branch']} was made; the coder changed {said(e['changed'], 300)}"
 
 
 def turn_name(state: State, role: str) -> str:
@@ -239,9 +253,18 @@ def _ends(text: str, limit: int) -> str:
     return whole if len(whole) <= limit else f"{head} {whole[-(limit - len(head) - 1) :]}"
 
 
-def _said(text: str, limit: int) -> str:
+def _in_quotes(line: str) -> str:
+    return '"' + line.replace('"', "'") + '"'
+
+
+def said(text: str, limit: int) -> str:
     """An agent's own words on one line, in quotes that they cannot close."""
-    return '"' + _short(text, limit).replace('"', "'") + '"'
+    return _in_quotes(_short(text, limit))
+
+
+def called(name: str) -> str:
+    """A name that an agent or somebody's repository chose. In quotes if it is more than a name."""
+    return name if re.fullmatch(r"[\w./@+~-]{1,100}", name) else said(name, 100)
 
 
 def indent(text: str) -> str:
@@ -256,10 +279,18 @@ def _quoted(text: str, limit: int = 4000) -> str:
     return "\n".join(f"> {line}".rstrip() for line in text.splitlines())
 
 
-def _trouble(text: str) -> str:
-    """What the loop recorded is "kind of step: what went wrong"."""
-    kind, _, why = text.partition(": ")
+def _trouble(e: Event, limit: int, *, hidden: bool = False) -> str:
+    """What the loop recorded is "kind of step: what went wrong". The second half can hold names
+    of files, or what the tests printed, so it is quoted like anything that an agent wrote."""
+    kind, _, why = e["text"].partition(": ")
+    why = _WITHHELD if e.get("withheld") and not hidden else _in_quotes(_ends(why, limit))
     return f"trouble on this machine while {_HOST_WORK.get(kind, 'starting a turn')}: {why}"
+
+
+def _failure(e: Event, limit: int = 300, *, hidden: bool = False) -> str:
+    """Why a turn failed."""
+    why = e.get("reason") or "no reason was reported"
+    return _WITHHELD if e.get("withheld") and not hidden else said(why, limit)
 
 
 def _sentence(text: str) -> str:
@@ -282,10 +313,10 @@ _HOST_WORK = {
 }
 _WHY = {  # by the kind of the first letter in the role's inbox
     "problems": "to correct its tests",
-    "giveaway": "to look again at what it added to the contract",
+    "giveaway": "to look at values of its tests that a coder can read",
     "crosscheck": "to settle the tests that the reference fails",
     "review": "to look at the tests that a program fails",
-    "not delivered": "to reword its answer",
+    "not delivered": "to reword what it wrote",
     "question": "to answer a question",
     "build": "to make its program build",
     "start": "to make its program work at all",
@@ -309,6 +340,7 @@ class _Need:
     kind: str
     text: str
     next: str
+    more: Mapping[str, Any] = field(default_factory=dict)  # for programs, in full
 
 
 class View:
@@ -334,8 +366,9 @@ class View:
 
         ``state`` is "no-task", "ready", "running", "needs-operator" or "done". ``stage`` says how
         far the task is: "tests", "reference", "approval", "code" or "done". ``needs`` has a
-        ``kind``: "approval", "answer", "agent", "limit", "stalled" or "machine". A criterion is
-        "pass", "fail", "held" (only held-back tests fail) or "unknown".
+        ``kind``: "approval", "answer", "agent", "limit", "stalled" or "machine". An approval has
+        the id of these ``tests``, and all ``hints``, the texts that a failing test may tell the
+        coder. A criterion is "pass", "fail", "held" (only held-back tests fail) or "unknown".
         """
         need = None if self.running or self.state.published else self._need()
         state = "needs-operator" if need else "done" if self.state.published else "ready"
@@ -344,7 +377,7 @@ class View:
             "state": "running" if self.running else state,
             "stage": self._stage(),
             "doing": self._doing(),
-            "needs": {"kind": need.kind, "text": need.text} if need else None,
+            "needs": {"kind": need.kind, "text": need.text, **need.more} if need else None,
             "happened": [*(t.text for t in self.told if t.line > since), *notes],
             "criteria": self._criteria(),
             "branch": self.state.published,
@@ -355,8 +388,9 @@ class View:
         """The journal line of the operator's last decision."""
         return next((t.line for t in reversed(self.told) if t.decision), 1)
 
-    def _last(self, kind: str) -> Told | None:
-        return next((t for t in reversed(self.told) if t.event["type"] == kind), None)
+    def _last(self, kind: str, role: str = "") -> Told | None:
+        found = (t for t in reversed(self.told) if t.event["type"] == kind)
+        return next((t for t in found if not role or t.event["role"] == role), None)
 
     def _stage(self) -> str:
         s = self.state
@@ -369,6 +403,22 @@ class View:
         agreed = s.crossed == (s.acceptance, s.tree.get(REFERENCE, ""))
         agreed = agreed and not s.disagreements and not s.untested.get(REFERENCE)
         return "reference" if s.with_reference and (s.due(REFERENCE) or not agreed) else "approval"
+
+    def notice(self) -> str:
+        """The same in one line, for a notification. It says who speaks, as a reply does."""
+        step, letters = self.step, self.state.mail(OPERATOR)
+        if step.kind == "done":
+            return f"done, see branch {step.reason}"
+        if step.kind == "lock":
+            return "the tests are ready to be locked"
+        if step.needs == "answer":
+            return f"the test writer asks: {said(letters[0].text, 300)}"
+        last = self._last("trouble") if step.needs == "machine" else self._last("turn", step.role)
+        if step.needs == "machine" and last:
+            return _trouble(last.event, 300)
+        if step.needs == "agent" and last:
+            return f"the {NAMES[step.role]} failed again and again: {_failure(last.event)}"
+        return step.reason
 
     # -- what is going on ------------------------------------------------------------------
 
@@ -399,7 +449,7 @@ class View:
         if not turns.alive(self.turn_dir):
             return (f"{name}, not started yet" if self.by_hand else "", "")
         seen = turns.activity(self.turn_dir) if role != WRITER else ""
-        return f"{name}, {self.state.place.get(role, '')}", _said(seen, 120) if seen else ""
+        return f"{name}, {self.state.place.get(role, '')}", said(seen, 120) if seen else ""
 
     def _doing(self) -> str:
         what, seen = self.activity()
@@ -489,27 +539,60 @@ class View:
             if s.with_reference
             else "No reference is used: nobody tried them on a program that follows the spec."
         )
+        checked = self._last("checked")
+        known = checked.event.get("hints") if checked else None
+        hints = list(known or ())
+        told = "When they fail, they tell the coder nothing but the criterion."
+        if known is None:
+            told = (
+                "An older version of cheeseless checked them, so their hints are not listed here."
+            )
+        if hints:
+            shown = bullets(said(hint, 300) for hint in hints[:_HINTS_SHOWN])
+            more = len(hints) - _HINTS_SHOWN
+            shown += (
+                f"\n- and {more} more: `needs.hints` in the data (`--json`) has them all"
+                if more > 0
+                else ""
+            )
+            told = (
+                f"A test that fails may tell the coder one of {len(hints)} texts. The test writer "
+                f"wrote them, and they must not give a test away:\n{shown}"
+            ).replace("\n", "\n  ")
+        crossed = self._last("crosschecked")
+        loose = crossed.event.get("loose", ()) if crossed else ()
         points = [
             f"{sum(tests.values())} tests for {len(tests)} criteria: "
             f"{', '.join(f'{cid} {count}' for cid, count in tests.items())}.",
             f"{fail}, except those of {old}, which it does already." if old else f"{fail}.",
             tried,
+            told,
             f"The user can read them in {self.task.acceptance / 'hidden'}. An agent leaves them "
             "closed unless the user asks it to look: what it knows could reach the coder.",
         ]
+        if loose:
+            points.append(
+                f"The tests of {', '.join(loose)} pass even when every letter and digit that the "
+                "program prints is changed. That is fine if the wording is free there, or if they "
+                "are about something else, such as the exit code. If the spec says what is "
+                f"printed, have the test writer look again with {_TELL.format(WRITER)}."
+            )
         text = f"{self._since_approval()}\n{bullets(points)}"
-        if s.agreed != s.spec:
+        if s.approved != s.spec:
+            since = "the last approval" if self._last("locked") else "the task was opened"
             text += (
-                "\n\nThe test writer changed the contract. The program is judged by this version, "
+                f"\n\nThe contract changed since {since}. The program is judged by this version, "
                 "and approving accepts it, so show the user the difference:\n\n"
-                f"```diff\n{clean(self.task.trees.diff(s.agreed, s.spec)).strip()}\n```"
+                f"```diff\n{clean(self.task.trees.diff(s.approved, s.spec)).strip()}\n```"
             )
         return _Need(
             "approval",
             text,
             "show this to the user and ask whether the tests may be locked. If yes, run "
-            "`cheeseless approve --by NAME` with the user's name. If something has to change, run "
+            f"`cheeseless approve {s.version} --by NAME` with the user's name; the id stands for "
+            "exactly these tests. If something has to change, run "
             f"{_TELL.format(WRITER)} or change the contract, then run `cheeseless step`.",
+            {"tests": s.version, "hints": hints},
         )
 
     def _since_approval(self) -> str:
@@ -534,14 +617,21 @@ class View:
             "answer",
             f"The test writer asks, in its own words:\n\n{questions}",
             "ask the user, unless the spec or what the user already said settles it. Give the "
-            f"answer with {_TELL.format(WRITER)}, then run `cheeseless step`.",
+            f"answer with {_TELL.format(WRITER)}, then run `cheeseless step`. If it is about "
+            f"`run`, `build`, `env` or `tests`, also change that in {FOLDER}/{CRITERIA_FILE}: "
+            "nobody but you can.",
         )
 
     def _agent(self) -> _Need:
         role, number = self.step.role, sum(self.state.turns.values())
         look = f" `cheeseless log --turn {number}` shows the last attempt."
-        why = self.state.last_failure.get(role) or "no reason was reported"
-        times, most = self.config.limits.retries, 120 if role == WRITER else 600
+        if role == WRITER:
+            look = (
+                f" `cheeseless log --turn {number} --hidden` shows the last attempt. It is about "
+                "hidden tests, so ask the user before you look."
+            )
+        last = self._last("turn", role)
+        why, times = self.state.last_failure.get(role, ""), self.config.limits.retries
         cause = "often an expired login, a used-up quota or a wrong model name"
         if turns.VANISHED in why:
             cause = "a restart, a lack of memory, or whatever ends programs in the engine you use"
@@ -552,11 +642,11 @@ class View:
             )
         return _Need(
             "agent",
-            f"The {NAMES[role]} failed {times} times: {_said(why, most)}.",
+            f"The {NAMES[role]} failed {times} times: {_failure(last.event if last else {}, 600)}.",
             f"remove the cause ({cause}), "
             "then run `cheeseless step` to try again. To give the role to another agent, first run "
             f"`cheeseless assign {role} AGENT` with one of: {', '.join(self.config.agents)}."
-            f"{look if role != WRITER else ''}",
+            f"{look}",
         )
 
     def _limit(self) -> _Need:
@@ -628,9 +718,10 @@ class View:
         return _Need("stalled", text, what)
 
     def _machine(self) -> _Need:
+        last = self._last("trouble")
         return _Need(
             "machine",
-            _sentence(_ends(_trouble(self.state.trouble), 1000)),
+            _sentence(_trouble(last.event, 1000) if last else self.state.trouble),
             "remove the cause (`cheeseless doctor` checks this machine), then run `cheeseless "
             "step` to try again; nothing was lost. If it is about one agent, `cheeseless assign "
             "ROLE AGENT` gives its role to another.",

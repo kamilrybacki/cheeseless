@@ -29,7 +29,9 @@ cannot let slip.
 A test, as the test writer sees it:
 
 ```python
-@pytest.mark.criterion("bad-line", hint="a line with a missing field")
+@pytest.mark.criterion("bad-line")
+@pytest.mark.tell("It crashes on a broken line.", when=lambda r: "Traceback" in r.stderr)
+@pytest.mark.tell("A line with a missing field is broken, too.")
 def test_missing_duration(candidate):
     result = candidate.run(["report"], stdin="2026-12-01 blog\n")
     assert result.returncode == 1
@@ -43,13 +45,17 @@ What the coder is told when its program fails it:
 
 FAIL  bad-line: Each broken line is reported with its number,
       the rest are counted, exit code 1.
-      hint: a line with a missing field
+      hint: A line with a missing field is broken, too.
 ok    totals
 ```
 <!-- until here -->
 
 The sentence after `bad-line` comes from your description, so the coder knew it before. The hint was
-written by the test writer for this moment. It names the kind of case and never the values.
+written by the test writer for this moment. A test can have several of them, and each one says when it
+fits. Here the first is for a crash, and the second for everything else.
+
+A hint explains the rule that is broken and never names the values. cheeseless compares all hints with the
+tests before anything runs, and shows them to you before you approve.
 
 About a third of the tests give no hint at all. They are **held back**:
 

@@ -1,0 +1,17 @@
+{
+  "name": "cheeseless",
+  "description": "Skills and the MCP server for driving cheeseless",
+  "owner": { "name": "Kamil Rybacki", "url": "https://github.com/kamilrybacki" },
+  "plugins": [
+    {
+      "name": "cheeseless",
+      "description": "Have programs written by agents that never see the acceptance tests. Needs the cheeseless command; the setup skill installs it.",
+      "source": "./src/cheeseless/skills",
+      "skills": ["./cheeseless", "./cheeseless-contract", "./cheeseless-review", "./cheeseless-setup"],
+      "mcpServers": { "cheeseless": { "command": "cheeseless", "args": ["mcp"] } },
+      "homepage": "https://kamilrybacki.github.io/cheeseless/",
+      "repository": "https://github.com/kamilrybacki/cheeseless",
+      "license": "Apache-2.0"
+    }
+  ]
+}

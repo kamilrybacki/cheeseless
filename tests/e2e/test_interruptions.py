@@ -204,7 +204,7 @@ def test_the_test_writers_change_of_the_spec_is_never_taken_for_the_operators(
     monkeypatch.setattr(loops.Loop, "_record", record)
     assert world.run(auto_approve=False).needs == "approval"
     assert (world.repo / "acceptance/contract/spec.md").read_text() == clearer
-    assert world.state.agreed != world.state.spec  # so the approval shows the difference
+    assert world.state.approved != world.state.spec  # so the approval shows the difference
 
 
 def test_when_both_change_the_spec_at_once_the_operators_version_counts(

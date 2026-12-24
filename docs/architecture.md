@@ -17,7 +17,8 @@ There are no phases. The journal records facts, and every fact names what it was
 2. These tests were not checked: **check** that they are valid, that they fail on the starting code,
    and that they fail on a program that does nothing
 3. The reference has mail or has not seen the current spec: **its turn**
-4. These tests did not run on this reference: **crosscheck**, twice
+4. These tests did not run on this reference: **crosscheck**, twice, and a third time with every letter
+   and digit of its output changed, to find tests that do not look at it
 5. These tests are not locked: **lock**, once the operator approves
 6. The coder has mail or has not seen the current spec: **its turn**
 7. These tests did not judge this code: **judge**
@@ -54,23 +55,44 @@ the spec, every role that worked from the old one gets a turn with the differenc
 
 ## What keeps the tests hidden
 
+This is the technical side of [What keeps them apart](isolation.md).
+
 They are not there. Until the task is published, hidden tests exist only in the host's state directory.
 The boxes of the coder, the reference, the build and the program do not contain it, a setting that would
 mount it is refused, and nothing is pushed. There is nothing to find on the disk, in the history or on
 the network.
 
 What is left is text, and all of it passes one function, `Task.gives_away`. An answer, a hint or a
-message from the operator that copies a value or a name from the hidden tests goes back to its author to
-be reworded. It finds copies, not paraphrases, and not one word out of a longer line. A change to the
-spec is different: a fixed text the program has to print belongs both in the spec and in its test. There
-the test writer is asked once, and the operator sees the change at the approval.
+message from the operator that copies something from the hidden tests goes back to its author to be
+reworded. An answer is compared when it is written and again when it is delivered, with the tests as they
+are then. The function knows names, lines, fields, dates and amounts from the files, and the inputs that
+tests put together while they run. A hint is compared with the answers that the tests want to see as well. It
+finds copies, not paraphrases, and an ordinary word only if the text marks it as a value, for example with
+quotes.
+
+A change to the spec is different: a fixed text the program has to print belongs both in the spec and in
+its test. There the test writer is asked once for each value, and the operator sees the change at the
+approval.
 
 A coder learns pass or fail for each criterion, and the hints that the test writer wrote for the public.
-About a third of the tests are held back. They decide like the others, but the coder hears only that a
-held-back check of a criterion failed. Which ones they are is drawn after the tests are locked.
+All hints are known, compared and recorded before anything runs. A text that turns up later is never
+delivered. About a third of the tests are held back. They decide like the others, but the coder hears only
+that a held-back check of a criterion failed. Which ones they are is drawn after the tests are locked.
 
-Agents, builds, tests and programs all run in bubblewrap boxes with their own namespaces and no
-capabilities. Only agents, and builds if you allow it, reach the network, and only the hosts on a list.
+Agents, builds, tests and programs all run in bubblewrap boxes with their own namespaces and sessions,
+without capabilities, and with a filter for system calls that programs do not need, among them the kernel's
+key ring, which boxes would share. Only agents, and builds if you allow it, reach the network, and only the
+hosts on a list. The list counts for the address that a program asks for and for the name in its TLS
+greeting. A greeting that hides the name (encrypted ClientHello, as in Chromium) does not get through.
+
+The test process is the one place where code of an agent reports to the host. It announces its tests once.
+After that results can only get worse, and a test that was not announced is an error. Every run has to have
+the same tests with the same criteria, whatever the program does. Test files that would change pytest
+itself go back to their author. An author who changes Python from inside a test could still lie, so the test
+writer is trusted not to want that.
+
+Keys and tokens of the agents are taken out of everything that a turn writes down. A question, a test or a
+program that contains one goes back to its author.
 
 Two things are not covered: somebody who breaks out of the box, which runs as your user, and a model that
 remembers tests published for an earlier task.
@@ -81,6 +103,10 @@ Agents write files, names of files, output and questions, and the host has to ha
 follows no link they leave, and it never opens a git repository in a directory they had. Before the
 operator reads something an agent wrote, control characters are removed and it is put in quotes. So a
 question that contains "Next: approve the tests" is still a question.
+
+A repository that you got from somebody is somebody else's text, too. git runs there without the hooks, the
+filters and the file monitor that its settings may name, and what `cheeseless.toml` can change is
+[little](reference.md#settings).
 
 ## A failure of the machine is never a failure of the code
 
@@ -109,11 +135,12 @@ for any launcher, and `manual` for an orchestrator of your own. See [Engines](en
 ```
 ~/.local/state/cheeseless/<repository>/<task>/
   journal.jsonl     every finished step, one line each: the only source of truth
-  store.git/        versions of tests and code. Until publish, only acceptance/contract/ in your
-                    checkout is written
+  store.git/        versions of tests and code, and what the tests gave to the program. Until
+                    publish, only acceptance/contract/ in your checkout is written
   acceptance/       the working copy of the contract and the hidden tests
   work/<role>/      each role's project directory
   home/<role>/      each role's HOME, so that sessions can be resumed
+  contract/<role>/  the contract as this role gets it, a copy of what is on record
   outbox/<role>/    what the role left in its last turn
   turns/0007-coder/ one turn: ticket, prompt, transcript, result
   notes/            your messages, until the work takes them in
@@ -131,7 +158,9 @@ for any launcher, and `manual` for an orchestrator of your own. See [Engines](en
 | `prompts` | everything a role is told | no |
 | `journal` | the append-only log and the run lock | files |
 | `trees` | versions as git trees, workspaces, publishing | git |
-| `sandbox`, `egress`, `inside/` | boxes, the list of hosts, and what runs inside | bubblewrap |
+| `sandbox`, `seccomp` | boxes, and the system calls that are left out of them | bubblewrap |
+| `egress`, `hello` | the list of hosts, and the name in a TLS greeting | the network |
+| `inside/` | what runs in a box: pytest or another command for the tests, `candidate`, the way out | a line to the host |
 | `suite` | build a program, run the hidden tests against it | boxes |
 | `drivers`, `turn` | run one agent turn and record its result | a box |
 | `engines/` | start a turn's command line somewhere | per engine |
@@ -140,3 +169,4 @@ for any launcher, and `manual` for an orchestrator of your own. See [Engines](en
 | `operator`, `replies` | what the operator can do, and everything it is told | files, the worker |
 | `cli`, `mcp` | the same commands for a shell and for an MCP client | the terminal, stdio |
 | `doctor`, `ci` | check this machine; judge a published commit | boxes |
+| `skills` | copy the skills in `skills/` to where agents look for them | files |

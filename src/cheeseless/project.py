@@ -8,9 +8,10 @@ from __future__ import annotations
 
 import hashlib
 import os
-import subprocess
+import stat
 from collections.abc import Sequence
 from dataclasses import dataclass
+from errno import errorcode
 from functools import cached_property
 from pathlib import Path
 
@@ -18,31 +19,54 @@ from cheeseless import barrier
 from cheeseless import contract as contracts
 from cheeseless.contract import Contract, ContractError
 from cheeseless.journal import Journal
+from cheeseless.sandbox import SandboxError, clear, seen_by_all
 from cheeseless.state import OPERATOR, Event, State, fold
-from cheeseless.trees import ACCEPTANCE, CONTRACT, Trees, find_repository
+from cheeseless.trees import ACCEPTANCE, CONTRACT, GitError, Trees, find_repository
 
 _EDITORS = ("*.sw[op]", "*~", ".#*")  # what editors leave next to an open file
+# Errors of every machine and of most services. That a test has the same words means nothing.
+_SAID_ANYWAY = "\n".join([*map(os.strerror, errorcode), "command not found"]).casefold()
 
 
 def state_home() -> Path:
-    base = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state"
-    return Path(base) / "cheeseless"
+    base = Path(os.environ.get("XDG_STATE_HOME", ""))
+    # A relative one means nothing: it would be another place for every directory we start in.
+    return (base if base.is_absolute() else Path.home() / ".local" / "state") / "cheeseless"
 
 
-def exposes_tasks(path: Path) -> bool:
-    """Would a box that mounts ``path`` see hidden tests, of whatever task?"""
-    home, path = state_home().resolve(), path.expanduser().resolve()
-    return home.is_relative_to(path) or path.is_relative_to(home)
+def private(place: Path) -> None:
+    """Make ``place`` a directory of ours that nobody else can enter.
+
+    Who can write there reads the hidden tests, and decides what we run for the next turn.
+    """
+    for missing in reversed([p for p in (place, *place.parents) if not p.exists()]):
+        missing.mkdir(mode=0o700, exist_ok=True)
+    info = place.stat()
+    if info.st_uid != os.geteuid():
+        raise SandboxError(
+            f"{place} belongs to another user of this machine, who could read the hidden tests "
+            "there. Point XDG_STATE_HOME to a directory of your own"
+        )
+    if stat.S_IMODE(info.st_mode) & 0o077:
+        place.chmod(0o700)
 
 
-def clear(path: Path) -> None:
-    """Remove whatever is at ``path``. An agent may have been there: links are not followed, and
-    directories may be locked, or nested deeper than Python can go."""
-    if path.is_dir() and not path.is_symlink():
-        subprocess.run(["chmod", "-R", "u+rwx", "--", path], capture_output=True)
-    done = subprocess.run(["rm", "-rf", "--", path], capture_output=True)
-    if done.returncode != 0:
-        raise OSError(f"cannot remove {path}: {done.stderr.decode(errors='replace').strip()}")
+def holds(outer: Path, inner: Path) -> bool:
+    """Is ``inner`` somewhere in ``outer``, or the same? A directory can have more than one name (a
+    link, a bind mount), so this compares the directories themselves."""
+    outer, inner = outer.expanduser().resolve(), inner.expanduser().resolve()
+    above = (place for place in (inner, *inner.parents) if place.exists())
+    return inner.is_relative_to(outer) or (outer.exists() and any(map(outer.samefile, above)))
+
+
+def exposes_tasks(path: Path, project: Sequence[str] = ()) -> bool:
+    """Would a box that mounts ``path`` see hidden tests, of whatever task?
+
+    ``project`` are places in the operator's repository that hold the tests of earlier tasks. Those
+    are hidden tests of the next one as well.
+    """
+    places = (state_home(), *map(Path, project))
+    return any(holds(path, place) or holds(place, path) for place in places)
 
 
 @dataclass(frozen=True)
@@ -53,11 +77,40 @@ class Project:
 
     @classmethod
     def find(cls, start: Path) -> Project:
-        return cls(find_repository(start))
+        repo = find_repository(start)
+        for what, place in (
+            ("the repository", repo),
+            ("your home directory", Path.home()),
+            ("the state directory", state_home()),
+        ):
+            if seen_by_all(place):  # old tests in the history, keys, the hidden tests
+                raise SandboxError(
+                    f"{what} is {place}, in a part of the system that every box can see. "
+                    "cheeseless works only when it is somewhere else"
+                )
+        project = cls(repo)
+        for place in (state_home(), project.root):
+            if place.exists():
+                private(place)
+        return project
 
     @property
     def contract_dir(self) -> Path:
         return self.repo / ACCEPTANCE / CONTRACT
+
+    def misplaced(self) -> str:
+        """Why nothing is read or written at the place of the contract, or "".
+
+        A cloned repository can have a link there. What it leads to (keys, ``.git``) would become
+        part of the contract: shown to every agent, and published with the tests.
+        """
+        for place in (self.repo / ACCEPTANCE, self.contract_dir):
+            if place.is_symlink():
+                name = place.relative_to(self.repo)
+                return (
+                    f"{name} is a link, and cheeseless follows none: put a directory in its place"
+                )
+        return ""
 
     @cached_property
     def root(self) -> Path:
@@ -66,6 +119,8 @@ class Project:
 
     def contract(self) -> Contract:
         """The contract in the operator's checkout; raises :class:`ContractError`."""
+        if why := self.misplaced():
+            raise ContractError([why])
         paths = [
             self.contract_dir / name for name in (contracts.CRITERIA_FILE, contracts.SPEC_FILE)
         ]
@@ -81,20 +136,40 @@ class Project:
         )
         return [Task(self, path.parent) for path in journals]
 
-    def task(self, name: str = "") -> Task | None:
-        """The named task, or the one the checkout's contract names, or the latest one."""
-        if not name:
-            try:
-                name = self.contract().task
-            except (ContractError, OSError):
-                known = self.tasks()
-                return known[0] if known else None
-        found = Task(self, self.root / name)
-        return found if found.journal.path.exists() else None
+    def named(self) -> str:
+        """The task that the contract in the checkout is about, or "" if it does not say."""
+        file = self.contract_dir / contracts.CRITERIA_FILE
+        try:
+            if any(place.is_symlink() for place in (file, *file.parents[:2])):
+                return ""
+            return contracts.named(file.read_bytes().decode(errors="replace"))
+        except OSError:
+            return ""
+
+    def task(self, name: str = "", *, latest: bool = False) -> Task | None:
+        """The named task, or the one that the checkout's contract is about.
+
+        If that says nothing, ``latest`` gives the task that moved last. This is for looking only:
+        a message or an approval must not land in another task because a file is half-edited.
+        """
+        if name := name or self.named():
+            found = Task(self, self.root / name)
+            if not found.journal.path.exists():
+                return None
+            if found.foreign():
+                raise SandboxError(
+                    f"task {name} belongs to another repository that was here before: this one has "
+                    f"no commit of it. Take another `task` name, or delete {found.root} if nobody "
+                    "needs that task any more"
+                )
+            return found
+        return next((task for task in self.tasks() if latest and not task.foreign()), None)
 
     def open(self, *, reference: bool) -> Task:
         """Start the task the checkout's contract describes, from the current commit."""
         contract = self.contract()
+        private(state_home())
+        private(self.root)
         task = Task(self, self.root / contract.task)
         baseline = task.trees.head()
         tree = task.trees.subtree(baseline, ACCEPTANCE)
@@ -106,6 +181,7 @@ class Project:
                 "type": "opened",
                 "task": contract.task,
                 "baseline": baseline,
+                "roots": task.trees.roots(baseline),
                 "reference": reference,
             },
             task.acceptance_event(OPERATOR),
@@ -129,8 +205,14 @@ class Task:
 
     @cached_property
     def trees(self) -> Trees:
-        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        private(self.root)
         return Trees(self.project.repo, self.root)
+
+    def foreign(self) -> bool:
+        """Was the task opened in another repository, one that was at this path before?"""
+        opened = next(iter(self.journal.events()), {})
+        first = opened.get("roots", [])  # an older version of cheeseless did not write them down
+        return bool(first) and not self.trees.known([opened["baseline"], *first])
 
     @property
     def acceptance(self) -> Path:
@@ -170,7 +252,9 @@ class Task:
     def checkout_spec(self) -> str:
         """The digest of the contract as it is now in the operator's checkout."""
         source = self.project.contract_dir
-        return self.trees.snapshot(source, ignore=_EDITORS) if source.is_dir() else self.trees.empty
+        if self.project.misplaced() or not source.is_dir():
+            return self.trees.empty
+        return self.trees.snapshot(source, ignore=_EDITORS)
 
     def take_contract(self) -> None:
         """Copy the contract from the operator's checkout."""
@@ -222,9 +306,37 @@ class Task:
         Whatever goes from the hidden to the public side passes here.
         """
         known = self.public_text(public or self.trees.subtree(acceptance, CONTRACT))
-        found = barrier.quoted(text, self.hidden_files(acceptance), known, most=most)
+        try:
+            contract = self.contract(acceptance)
+            named = contract.ids if contract.tests else ()
+        except ContractError:
+            named = ()  # its author is about to correct it
+        # An input that a test puts together while it runs is in no file.
+        hidden = {**self.hidden_files(acceptance), "": self.trees.kept(f"inputs/{acceptance}")}
+        found = barrier.quoted(text, hidden, known, named=named)
         old = self.trees.mentioned(self.projection(baseline), found)
-        return [value for value in found if value not in old]
+        return [value for value in found if value not in old][:most]
+
+    def repeats(self, text: str, state: State) -> bool:
+        """Would ``text`` tell the operator something about the hidden tests? In doubt it would.
+
+        What the operator knows can reach a coder. So it hears only where the user can read this.
+        """
+        if not text:
+            return False
+        try:
+            # What the test writer has in its directory can be newer than what is on record.
+            versions = {state.acceptance, self.trees.snapshot(self.acceptance)}
+            return any(
+                value.casefold() not in _SAID_ANYWAY
+                for version in versions
+                # Public is the contract as the operator has seen it, not as it was just written.
+                for value in self.gives_away(
+                    text, version, state.baseline, public=state.shown, most=50
+                )
+            )
+        except (GitError, OSError):
+            return True
 
 
 def summary(names: Sequence[str], limit: int = 5) -> str:

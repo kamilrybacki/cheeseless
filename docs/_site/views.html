@@ -7,7 +7,9 @@
   </div>
   <div class="cl-file">
     <p class="cl-file__name">acceptance/hidden/test_worklog.py</p>
-    <pre><code><span>@pytest.mark.criterion("bad-line", hint="a line with a missing field")</span>
+    <pre><code><span>@pytest.mark.criterion("bad-line")</span>
+<span>@pytest.mark.tell("It crashes on a broken line.", when=lambda r: "Traceback" in r.stderr)</span>
+<span>@pytest.mark.tell("A line with a missing field is broken, too.")</span>
 <span>def test_missing_duration(candidate):</span>
     <span>result = candidate.run(["report"], stdin="2026-12-01 blog\n")</span>
     <span>assert result.returncode == 1</span>
@@ -18,7 +20,7 @@
 
 FAIL  bad-line: Each broken line is reported with its number,
       the rest are counted, exit code 1.
-      hint: a line with a missing field
+      hint: A line with a missing field is broken, too.
 ok    totals</code></pre>
   </div>
 </div>
