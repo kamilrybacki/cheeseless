@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted; one [sandbox] table for every box since ADR-0034 (proposed)
 date: 2026-12-02
 reviewers: []
 ---

@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: superseded by ADR-0034 (proposed)
 date: 2026-12-05
 reviewers: []
 ---

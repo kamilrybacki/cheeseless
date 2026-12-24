@@ -1,0 +1,327 @@
+"""One agent turn: a process that gets its mail on stdin, works in a box and exits.
+
+:func:`prepare` settles everything in advance and leaves it in the turn's directory, so the
+command line it returns runs the same from any engine: it needs no environment, no terminal and
+no particular directory. :func:`main` is what that command line does.
+
+Two files tell how a turn is doing. ``lock`` is held for as long as the runner lives, however it
+dies. ``result.json`` is complete as soon as it exists. Nothing else signals anything.
+
+No secret is in the ticket or in a command line. Variables wait in a file that is deleted before
+the agent starts, login files in private copies that are deleted when it is done.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import signal
+import stat
+import sys
+import threading
+import time
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager, suppress
+from dataclasses import asdict, dataclass
+from functools import partial
+from pathlib import Path, PurePosixPath
+from typing import IO
+
+from cheeseless.config import AgentConfig, ConfigError, SandboxConfig
+from cheeseless.drivers import Driver, Progress, clean, driver, locate, short
+from cheeseless.egress import open_egress
+from cheeseless.project import clear, exposes_tasks
+from cheeseless.sandbox import HOME, Box, Mount, Process
+from cheeseless.suite import toolchain
+
+TRANSCRIPT = "transcript.txt"
+_TICKET, _PROMPT, _RESULT, _LOCK = "ticket.json", "prompt.md", "result.json", "lock"
+_SECRETS, _LOGIN, _ERRORS = "secrets.json", "login-", "stderr.txt"
+_LINE_LIMIT = 64 * 1024 * 1024
+_REASON_LIMIT = 2000
+OUT_OF_TIME = "it ran out of time"
+VANISHED = "its process ended without leaving a result"
+_LINGER_SECONDS = 10.0  # for a CLI to exit by itself once it said that its turn is over
+
+
+@dataclass(frozen=True, slots=True)
+class Ticket:
+    """Everything the runner needs to know, except secrets."""
+
+    title: str
+    driver: str
+    argv: Sequence[str]
+    mounts: Sequence[Mount]
+    path: Sequence[str]
+    env: Mapping[str, str]
+    hosts: Sequence[str]
+    timeout: float
+
+
+@dataclass(frozen=True, slots=True)
+class TurnResult:
+    ok: bool
+    reason: str = ""
+    session: str = ""
+    text: str = ""
+    cost: float = 0.0
+    seconds: float = 0.0
+    refused: tuple[str, ...] = ()  # hosts the box asked for and did not get
+
+
+def prepare(
+    directory: Path,
+    *,
+    role: str,
+    title: str,
+    agent: AgentConfig,
+    session: str,
+    prompt: str,
+    mounts: Sequence[Mount],
+    settings: SandboxConfig,
+    home: Path,
+    timeout: float,
+) -> tuple[str, ...]:
+    """Write the turn's directory, which must be new, and return the command line that runs it.
+
+    What is wrong with the operator's settings is found here, before anything has started.
+    """
+    speaker = driver(agent.driver)
+    env, logins = _credentials(role, agent)
+    cli = locate(agent.command[0], (*agent.mounts, *settings.mounts))
+    own = [*cli.mounts, *(Mount(p, str(p)) for p in map(Path.expanduser, map(Path, agent.mounts)))]
+    for mount in own:
+        if exposes_tasks(mount.source) or not mount.source.exists():
+            why = "would show the agent hidden tests" if mount.source.exists() else "does not exist"
+            raise ConfigError(f"[agents.{agent.name}] mounts: {mount.source} {why}")
+    tools, tool_path, tool_env = toolchain(settings)
+    directory = directory.absolute()
+    directory.mkdir(parents=True, mode=0o700)
+    home.mkdir(parents=True, exist_ok=True, mode=0o700)
+    inside = [*mounts, Mount(home, HOME, "rw"), *tools, *own]
+    for number, (name, source) in enumerate(logins.items()):
+        copy = directory / f"{_LOGIN}{number}"
+        _write_private(copy, source.read_bytes())
+        inside.append(Mount(copy, os.path.normpath(f"{HOME}/{name}"), "rw"))
+    _make_way(inside, home)
+    argv, path = (cli.argv0, *speaker.argv(agent, session)[1:]), (*tool_path, *cli.path)
+    ticket = Ticket(title, agent.driver, argv, inside, path, tool_env, agent.hosts, timeout)
+    (directory / _TICKET).write_text(json.dumps(asdict(ticket), default=str, indent=1))
+    (directory / _PROMPT).write_bytes(prompt.encode(errors="replace"))
+    # The runner gets no environment, but it has to find bwrap and the way to the internet.
+    host = {n: os.environ[n] for n in ("PATH", "HTTPS_PROXY", "https_proxy") if n in os.environ}
+    secrets = json.dumps({"host": host, "agent": speaker.env(env)})
+    _write_private(directory / _SECRETS, secrets.encode())
+    return (sys.executable, "-P", "-m", "cheeseless", "turn", str(directory))
+
+
+def _credentials(role: str, agent: AgentConfig) -> tuple[dict[str, str], dict[str, Path]]:
+    """The variables and login files that this machine has. An agent needs at least one.
+
+    An agent or a gateway often starts cheeseless without the operator's shell environment, so
+    the value of a variable may be in a file as well.
+    """
+    stored = {name: Path(file).expanduser() for name, file in agent.secrets.items()}
+    env = {name: file.read_text().strip() for name, file in stored.items() if file.is_file()}
+    env |= {n: os.environ[n] for n in (*agent.env, *stored) if os.environ.get(n)}
+    env = {name: value for name, value in env.items() if value}
+    logins = {name: Path(file).expanduser() for name, file in agent.files.items()}
+    logins = {name: file for name, file in logins.items() if file.is_file()}
+    if (agent.env or agent.secrets or agent.files) and not (env or logins):
+        login = driver(agent.driver).login
+        ways = [f"{login} and put the token into {file}" for file in agent.secrets.values()]
+        ways += [f"{login}, which creates {file}" for file in agent.files.values()]
+        ways += [f"set {' or '.join(agent.env)}"] if agent.env else []
+        raise ConfigError(f"no credentials for {agent.name}, the {role}: {', or '.join(ways)}")
+    return env, logins
+
+
+def _make_way(mounts: Sequence[Mount], home: Path) -> None:
+    """Remove what the agent may have put where something gets mounted in its HOME.
+
+    bwrap creates missing mount points. It follows links while it does, even back out of the
+    box (``~/.codex -> /oldroot/somewhere``), so nothing on the way may be one.
+    """
+    for mount in mounts:
+        target, place = PurePosixPath(mount.target), home
+        parts = target.relative_to(HOME).parts if target.is_relative_to(HOME) else ()
+        for left, part in zip(range(len(parts), 0, -1), parts, strict=True):
+            place /= part
+            right = stat.S_ISREG if left == 1 and mount.source.is_file() else stat.S_ISDIR
+            if os.path.lexists(place) and not right(place.lstat().st_mode):
+                clear(place)
+
+
+def _write_private(path: Path, data: bytes) -> None:
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as handle:
+        handle.write(data)
+
+
+def main(directory: Path) -> int:
+    """Run a prepared turn, once: a second runner for the same directory leaves at once."""
+    begun = time.monotonic()
+    with _lock(directory, 2.0) as ours:  # somebody who asks ``alive`` holds it for an instant
+        if not ours or result(directory) is not None:
+            _say("Nothing to do: this turn is already running, or over.")
+            return 0
+        progress, refused = Progress(), set[str]()
+        try:
+            _on_signals(_end)
+            reason = _run(directory, progress, refused)
+            _on_signals(signal.SIG_IGN)
+        except Exception as exc:  # whatever went wrong, the result is where to look for it
+            _on_signals(signal.SIG_IGN)
+            reason = progress.error if progress.over else str(exc) or type(exc).__name__
+        # From here on, people see it: in this terminal, in replies and in the journal.
+        reason, session, text = map(clean, (reason, progress.session, progress.text.strip()))
+        seconds, hosts = round(time.monotonic() - begun, 1), tuple(map(short, sorted(refused)))
+        outcome = TurnResult(not reason, reason, session, text, progress.cost, seconds, hosts)
+        _finish(directory, outcome)
+    _say(f"\n{f'Failed: {reason}' if reason else 'Done'} ({seconds:g} s)")
+    return 1 if reason else 0
+
+
+class _Ended(Exception):
+    """The turn ends now, whatever is going on. Not an OSError: those get ignored here and there."""
+
+
+def _end(number: int, _frame: object) -> None:
+    name = signal.Signals(number).name
+    raise _Ended(OUT_OF_TIME if name == "SIGALRM" else f"it was stopped ({name})")
+
+
+def _on_signals(action: Callable[[int, object], None] | signal.Handlers) -> None:
+    for number in (signal.SIGALRM, signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        if signal.getsignal(number) is not signal.SIG_IGN:  # nohup means what it says
+            signal.signal(number, action)
+
+
+def _run(directory: Path, progress: Progress, refused: set[str]) -> str:
+    """Run the agent and return why its turn failed, or ""."""
+    data = json.loads((directory / _TICKET).read_text())
+    mounts = tuple(Mount(Path(m["source"]), m["target"], m["mode"]) for m in data["mounts"])
+    ticket = Ticket(**{**data, "mounts": mounts})
+    if not (directory / _SECRETS).exists():
+        return "its first runner was killed, or this machine went down"
+    secrets = json.loads((directory / _SECRETS).read_text())
+    (directory / _SECRETS).unlink()
+    os.environ.update(secrets["host"])
+    speaker, prompt = driver(ticket.driver), (directory / _PROMPT).read_bytes()
+    _say(f"{ticket.title}\n")
+    signal.setitimer(signal.ITIMER_REAL, ticket.timeout)
+    with (directory / _ERRORS).open("w+b") as errors, open_egress(ticket.hosts) as egress:
+        egress.refused = refused
+        box = Box(mounts, {**ticket.env, **secrets["agent"]}, tuple(ticket.path))
+        command = egress.wrap(ticket.argv)
+        with Process(egress.attach(box), command, stderr=errors) as process:
+            stdin, stdout = process.popen.stdin, process.popen.stdout
+            assert stdin and stdout  # noqa: S101 - always piped
+            threading.Thread(target=_feed, args=(stdin, prompt), daemon=True).start()
+            _listen(stdout, speaker, progress, directory / TRANSCRIPT)
+            errors.seek(max(0, errors.seek(0, os.SEEK_END) - _REASON_LIMIT))
+            complaint = errors.read()
+            code = process.finish(err=complaint).code
+    if progress.over:  # the CLI's own word counts more than how it exited
+        return progress.error
+    if code == 0 and not speaker.reports:
+        return ""
+    how = f"it exited with status {code}" if code else "it exited without reporting a result"
+    why = progress.error or complaint.decode(errors="replace").strip() or progress.text.strip()
+    return f"{how}: {why[-_REASON_LIMIT:]}" if why else how
+
+
+def _listen(stdout: IO[bytes], speaker: Driver, progress: Progress, transcript: Path) -> None:
+    """Follow what the agent does until its output ends."""
+    with transcript.open("a", encoding="utf-8", errors="replace") as record:
+        for raw in iter(partial(stdout.readline, _LINE_LIMIT), b""):
+            over = progress.over
+            if shown := speaker.read(raw.decode(errors="replace").rstrip("\r\n"), progress):
+                record.write(f"{shown}\n")
+                record.flush()
+                _say(shown)
+            if progress.over and not over:
+                signal.setitimer(signal.ITIMER_REAL, _LINGER_SECONDS)
+
+
+def _feed(stdin: IO[bytes], prompt: bytes) -> None:
+    """In a thread: an agent that does not read its prompt must not keep us from its output."""
+    with suppress(OSError, ValueError), stdin:
+        stdin.write(prompt)
+
+
+def _say(text: str) -> None:
+    """Show something to whoever watches. The turn goes on without them."""
+    with suppress(OSError, ValueError):
+        print(text, flush=True)
+
+
+def _finish(directory: Path, outcome: TurnResult) -> None:
+    for private in (directory / _SECRETS, *directory.glob(f"{_LOGIN}*")):
+        private.unlink(missing_ok=True)
+    fresh = directory / f"{_RESULT}.new"
+    with fresh.open("w") as handle:
+        json.dump(asdict(outcome), handle)
+        handle.flush()
+        os.fsync(handle.fileno())
+    fresh.replace(directory / _RESULT)
+
+
+@contextmanager
+def _lock(directory: Path, patience: float) -> Iterator[bool]:
+    """Try to become the only one in charge of this turn."""
+    with (directory / _LOCK).open("a+") as handle:
+        deadline = time.monotonic() + patience
+        while not (ours := _flock(handle, fcntl.LOCK_EX)) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        if ours:
+            handle.truncate(0)
+            handle.write(str(os.getpid()))
+            handle.flush()
+        yield ours
+
+
+def _flock(handle: IO[str], kind: int) -> bool:
+    try:
+        fcntl.flock(handle, kind | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
+def result(directory: Path) -> TurnResult | None:
+    """How the turn ended, or None while it has not."""
+    try:
+        data = json.loads((directory / _RESULT).read_text())
+    except FileNotFoundError:
+        return None
+    return TurnResult(**{**data, "refused": tuple(data["refused"])})
+
+
+def alive(directory: Path) -> bool:
+    """Is the runner of this turn running? False before it starts as well."""
+    try:
+        with (directory / _LOCK).open() as handle:
+            return not _flock(handle, fcntl.LOCK_SH)
+    except FileNotFoundError:
+        return False
+
+
+def stop(directory: Path) -> None:
+    """End the turn, or see to it that it never starts. Afterwards there is a result."""
+    # Ask, then insist, then only wait: signal 0 does nothing.
+    for number, patience in ((signal.SIGTERM, 0.0), (signal.SIGKILL, 10.0), (0, 5.0)):
+        with _lock(directory, patience) as ours:
+            if ours and result(directory) is None:
+                _finish(directory, TurnResult(False, "it was stopped"))
+            if ours:
+                return
+            with suppress(ValueError, ProcessLookupError):
+                os.kill(int((directory / _LOCK).read_text()), number)
+
+
+def activity(directory: Path) -> str:
+    """The last thing the agent was seen doing, or ""."""
+    path = directory / TRANSCRIPT
+    lines = path.read_text("utf-8", "replace").splitlines() if path.exists() else []
+    return lines[-1] if lines else ""

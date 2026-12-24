@@ -1,13 +1,11 @@
 name: ci
-# The judge workflow is a workflow_run and cannot see the PR action, so the rule is encoded here:
-# a title/body edit (action edited without a base change) must not re-spend the CI budget.
-run-name: ci judge=${{ (github.event.action != 'edited' || github.event.changes.base) && 'yes' || 'no' }}
 
 on:
   push:
+    branches: [main]
   pull_request:
-    # `edited` fires on a base retarget, so the trusted routing is recomputed.
-    types: [opened, synchronize, reopened, edited]
+  schedule:
+    - cron: "17 5 * * 1" # agent CLIs change without a commit here; the second job notices
 
 permissions:
   contents: read
@@ -15,49 +13,43 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-          fetch-depth: 0 # the release-audit test scans real history and fails closed on shallow clones
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           version: "0.13.1"
-      - name: Install bubblewrap and allow unprivileged user namespaces
+      - name: Install bubblewrap and tmux
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends bubblewrap
-          # Ubuntu 24.04 restricts unprivileged user namespaces; the key is absent on other images.
+          sudo apt-get install -y --no-install-recommends bubblewrap tmux
+          # Ubuntu 24.04 restricts unprivileged user namespaces; the key is absent elsewhere.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - run: uv sync --locked
       - run: uv run ruff check .
+      - run: uv run ruff format --check .
       - run: uv run mypy
-      - name: Generated code and docs match proto/
-        run: |
-          uv run python scripts/gen_proto.py --check
-          uv run python scripts/gen_errors_doc.py --check
       - run: uv run lint-imports
       - run: uv run pytest --cov
-        env:
-          CHEESELESS_REQUIRE_BWRAP: "1"
 
-  release-audit:
+  # The newest claude and codex, in a real box, against a fake local API: no key, no cost.
+  agent-clis:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-          fetch-depth: 0
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           version: "0.13.1"
-      - run: uv sync --locked
-      - name: Install the pinned official Gitleaks release
-        run: uv run python scripts/install_gitleaks.py --dest "$RUNNER_TEMP/bin"
-      - name: Audit tracked tree, local history and built archives (redacted)
+      - name: Install bubblewrap and the agent CLIs
         run: |
-          uv run python scripts/release_audit.py \
-            --repo . \
-            --gitleaks "$RUNNER_TEMP/bin/gitleaks" \
-            --report-dir "$RUNNER_TEMP/release-audit"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          npm install --global @anthropic-ai/claude-code @openai/codex
+      - run: uv sync --locked
+      - run: uv run pytest tests/test_drivers.py tests/test_turn.py

@@ -4,145 +4,133 @@
 
 # cheeseless
 
-A git-native black-box quality gate for coding agents: locked acceptance tests the agent
-cannot see, a sandboxed verifier it can only ask "does my tree pass?", a shared run
-budget, egress DLP, and CI as the source of truth.
+**Acceptance tests a coding agent cannot see, edit or game.**
 
-The docs use plain role names (test writer, reference coder, coder, operator, lock the
-tests); [`docs/glossary.md`](docs/glossary.md) maps each to the term the CLI uses.
+A coding agent that can read its tests will make the tests pass, which is not always what you asked
+for. With cheeseless one agent turns your spec into hidden tests and another writes the program. The
+second one hears which criteria fail. It never sees a test.
 
-**Status:** host-side core, authenticated UDS/MCP, isolated host sessions, the egress
-DLP proxy, the CI judge, the cross-run CI budget counter and the phase 12 local release
-audit are implemented (PR #1–#5 merged at `924d953`), including the phase 11 follow-ups
-(baked MCP shim, per-request allow audit, opt-in real-agent E2E). The live GitHub
-`P10-6` release gate and the opt-in real-agent E2E have passed (ledger P13-10, P14-2); the
-known server-side pull refs and explicit publication approval remain open; see
-`planning/handoff.md`. A clean local audit is
-not a release-readiness claim.
+You talk to neither of them. You talk to the agent you already use, for example Claude Code, and it
+becomes the **operator**: it works out the spec with you, starts one stage after another, brings you
+the questions, and at the end tells you the name of a branch.
 
-Usage:
 ```
-cheeseless freeze [--yes] | --approve ID (--as ACTOR | --auto) | --allow-auto
-cheeseless run [--worktree PATH] [--json]
-cheeseless status [--json]
-cheeseless promote [--worktree PATH] [--approve PATH ...]
-cheeseless doctor
-cheeseless serve-uds --socket PATH --pidns-fd N
-cheeseless serve-mcp --uds-socket PATH --task TASK
-cheeseless session [--task TASK] [--ro PATH] [--home-seed REL=SRC] [--env K=V] \
-    [--evidence-dir NEW_DIR] -- AGENT [ARGS...]
+ you ── operator ── cheeseless ──┬── test writer   writes hidden tests from the spec
+                                 ├── reference     follows the spec alone, to try the tests on
+                                 └── coder         writes the program, hears what fails
 ```
 
-Operator decisions need a person at the terminal (ADR 0017): locking the tests
-(`freeze --approve ID --as ACTOR`), `dispute resolve`, the test writer's recovery finish step
-(`author recover`), `promote --approve` on sensitive paths and
-`freeze --allow-auto` each show a random code on the controlling terminal (`/dev/tty`, never
-stdin) that you must retype. Piped, headless or terminal-less runs are refused. Headless
-operators use the unattended route, `freeze --approve ID --auto` (ADR 0016), which takes no
-challenge. The challenge proves terminal interaction, not a human: an agent that drives its own
-pty can pass it.
+## What a task looks like
 
-## Launchers: which model a session ran
+Here is the log of a trial run with a language model in every role. The job: add a `report` command
+to a small script that sums up working hours.
 
-The model cheeseless records for a launched agent session comes from operator-owned config,
-not from a typed label. Declare named launchers in `$XDG_CONFIG_HOME/cheeseless/launchers.toml`
-(default `~/.config/cheeseless/launchers.toml`):
-
-```toml
-[launchers.claude-sonnet]
-command = ["claude", "--model", "claude-sonnet-5-5"]
-model = "claude-sonnet-5-5"
+```
+18:40 the task was opened from commit 53ad0e1938
+18:50 test writer, turn 1 (#1): finished in 10 min
+18:50 the test writer changed the contract, see acceptance/contract
+18:50 the host checked the tests: 105 tests for 6 criteria, no problems
+18:51 reference, turn 1 (#2): finished in 31 s
+18:51 the reference asked the test writer: "# Questions on spec.md …"
+18:52 test writer, turn 2 (#3): finished in 78 s
+18:52 the test writer answered the reference: "All four are settled in …"
+18:52 the test writer changed the contract, see acceptance/contract
+18:52 the host checked the tests: 112 tests for 6 criteria, no problems
+18:52 reference, turn 2 (#4): finished in 13 s
+18:53 the reference's program passes all tests, twice
+18:54 the tests were approved by … and locked
+18:55 coder, turn 1 (#5): finished in 35 s
+18:55 round 1: all 6 criteria pass, held-back tests included
+18:55 branch cheeseless/report was made; the coder changed test_worklog.py, worklog.py
 ```
 
-Names match `[a-z0-9._-]+`; `command` is a non-empty list of strings and `model` a non-empty
-string. Select one with `--launcher NAME` on `session`, `dev`, `dev-reference` and
-`strength-review --run`: the host runs the configured command and records the configured model.
-A command after `--` or a `--reviewer-model` that contradicts the launcher is refused.
+The interesting line is 18:51. The reference had found four places where the spec could be read in
+two ways, one of them about Windows line ends. It asked. The spec was clearer 78 seconds later, and
+the coder had not even started.
 
-A launcher table may also carry a launch profile (`egress_policy`, `ro`, `home_seed`, `env`,
-`credential_env`) so any vendor's agent runs unchanged; see `docs/t3-phase-view.md`. The
-optional `initial_prompt = "argv"` and `trust = "claude-json"` keys let a view-only agent start
-without a prompt or trust dialog (ADR 0022), and `permissions = "claude-bypass"` lets it run
-without permission dialogs (ADR 0023). `transcript = "claude-jsonl"` or `"codex-rollout"` lets
-the host turn the agent's session file into `cheeseless role-events` (ADR 0031).
-`cheeseless dev-reference-cancel --lineage L` cancels a stuck reference attempt.
+## What it does for you
 
-Read-only host views for T3 threads: `cheeseless dev-events`, `cheeseless gate-report --lineage L`
-(verified criterion ids only) and `cheeseless role-events --lineage L --role test-writer|coder
-[--follow]` (a role agent's transcript as bounded, redacted JSON lines); see
-`docs/t3-phase-view.md`.
+The tests stay out of reach. Until the branch exists they are in a directory on your machine that is
+in no coder's box. They are not in the repository, not in its history and not on GitHub, so there is
+nothing to find.
 
-- The file is refused unless it is a regular file owned by you that group and others cannot
-  write, in a directory that is likewise yours; it is never read from inside the repository.
-- Without `--launcher` a session still runs, but no model is recorded, so unattended locking
-  of tests (`freeze --auto`) keeps refusing (`author_unknown_launch`). Attended use is unaffected.
-- Limit: the file is operator-declared. cheeseless records what you configured and cannot
-  verify which model the CLI actually talks to.
+The tests are tried before they count. For every criterion some have to fail on a program that does
+nothing and, unless you said that it works already, on your current code. Then all of them have to
+pass, twice, on a program that another agent wrote from the spec alone. A test that contradicts the
+spec shows up here, not after the coder's third attempt.
 
-## Toolchains: tools outside /usr in the sandbox
+Agents can ask. A coder who is unsure writes to the test writer and gets an answer, or a clearer spec,
+before anything is judged. What only you can decide comes to you.
 
-Projects whose tools live outside `/usr` (a uv-managed Python, for example) build and run with an
-operator-declared toolchain from `~/.config/cheeseless/toolchains.toml`, selected with
-`--toolchain NAME` or `CHEESELESS_TOOLCHAIN`. See `docs/toolchains.md` and ADR 0020.
+The coder learns little: which criteria pass, which fail, and a hint if the test has one. About a
+third of the tests are held back. They count, but all the coder hears is that a held-back one failed.
 
-## Real-agent study
+You keep the last word. The coder starts after you have approved the tests, and you are shown every
+change that was made to your spec. cheeseless leaves a local branch. It does not merge or push.
 
-A preregistered comparison of naive vs cheeseless runs with real coding agents lives in
-[`docs/study/protocol.md`](docs/study/protocol.md). Harness check without any agent:
-`uv run --frozen python -m study.run --dry-run --phase pilot`. Results: `docs/study/results.md`. Real pilot setup and commands are in
-[protocol Amendment 2](docs/study/protocol.md#amendment-2-2026-11-15-before-any-real-study-run).
+Closing the terminal costs nothing, and neither does a reboot: `cheeseless step` goes on from there.
+When something needs you, the work stops and the reply says what it is and what to do.
 
-## Egress DLP guarantees (phase 8)
+Any agent can play any role: `claude`, `codex`, or a CLI of your own that reads a prompt on stdin. They
+run in the background, in [Herdr](https://herdr.dev) or tmux panes, through a launcher you have, or
+your own orchestrator starts them. See [engines](docs/engines.md).
 
-- The sandbox has no direct network, DNS or UDP. The only egress path is a per-session
-  UDS mounted into the sandbox and exposed to clients as loopback `HTTPS_PROXY` through a
-  tiny in-sandbox TCP->UDS forwarder; mitmproxy listens on host loopback behind a host
-  UDS->TCP bridge.
-- Locking the tests (`freeze`) stores digest-only fingerprints: every k-gram hash of the hidden suite minus
-  the k-grams of the agent-visible projection (k=24, no winnowing on the protected side),
-  plus raw/base64/hex/reversed digests of planted sentinel markers per artifact class.
-  Hidden plaintext never enters the trusted-store fingerprint file or the proxy.
-- The proxy applies an exact host allowlist (no wildcard/suffix), GET-only registries,
-  own package/repo identity denial, server-side tool schema rejection and forced identity
-  encoding. Requests and responses (URL, headers, body) are scanned. Bytes already clean
-  before a hit may have reached the client; the matching bytes are held back.
-- Archives are detected by magic, buffered within caps and recursively inspected in
-  memory; they are forwarded only after a clean scan. Encrypted, unsafe-path, symlink,
-  over-cap and uninspectable archives are blocked.
-- A hit persists a signed `BLOCKED` result, rotates the holdout without changing the task
-  id or lineage budget, kills the whole agent process tree and alerts with host, rule and
-  fingerprint id only. Public proxy errors are `cheeseless.v1.Error` JSON with
-  `X-Cheeseless-Code`.
-- Every admitted request is also audited with bounded, non-secret metadata: a stable
-  request id, stage (`request_admitted` / `response_clean`), normalised host, method,
-  allow decision and rule. Paths, queries, headers, bodies, tokens and exception text
-  have no field. An audit write failure fails the request (or session, once response
-  bytes are already out) closed. See [`docs/egress-audit.md`](docs/egress-audit.md).
+## Start
 
-Residual limits (ADR 0001/0007 and ledger P8-9): paraphrase/transform leaks below the
-k-gram or marker length, theoretical 64-bit rolling-hash collisions, bytes already
-forwarded before a mid-stream hit, archive caps are hard blocks, and HTTP upgrades/QUIC
-are blocked rather than inspected. Sentinel markers are harvested from the test writer's
-hidden artifacts, and locking the tests requires at least two distinct markers per artifact class
-that has hidden files. A marker that also appears in the agent-visible projection does
-not count and makes the lock refuse.
+You need Linux, Python 3.12 or newer, git, [bubblewrap](https://github.com/containers/bubblewrap),
+and `claude` or `codex`.
 
-The staged `cheeseless-mcp` shim has the session's verifier socket and task id baked in
-as quoted literals. MCP clients that filter or override `CHEESELESS_SOCKET` and
-`CHEESELESS_TASK` still reach the authenticated per-session UDS; the environment cannot
-redirect it.
+```sh
+uv tool install git+https://github.com/kamilrybacki/cheeseless
+cheeseless init      # writes ~/.config/cheeseless/config.toml
+cheeseless doctor    # checks this machine and says how to fix what is missing
+```
 
-Requires Python >=3.12 and `mitmproxy>=12.3.1,<13` (pinned in `pyproject.toml`).
+The agents work in boxes without a browser, so give them a login that works there:
 
-- Start here: [`planning/handoff.md`](planning/handoff.md)
-- Plan: [`planning/implementation-plan.md`](planning/implementation-plan.md)
-- Decisions: [`planning/ledger.md`](planning/ledger.md), [`docs/adr/`](docs/adr/README.md)
-- Role names in plain words: [`docs/glossary.md`](docs/glossary.md)
-- Prompt writers: [`docs/agent-prompting.md`](docs/agent-prompting.md)
-- Egress audit: [`docs/egress-audit.md`](docs/egress-audit.md)
-- Defence demo: [`docs/demo/README.md`](docs/demo/README.md)
-- Effectiveness brief: [`docs/effectiveness.md`](docs/effectiveness.md)
-- Release audit: [`docs/release-audit.md`](docs/release-audit.md)
-- Agent rules: [`AGENTS.md`](AGENTS.md)
+- For `claude`, run `claude setup-token` and put the token into `~/.config/cheeseless/claude-token`.
+  `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` also work, if they are set where cheeseless runs.
+- For `codex`, log in once with `codex` on this machine, or set `CODEX_API_KEY`.
 
-Licensed under Apache-2.0.
+Then go to your project and tell the agent you talk to:
+
+> Run `cheeseless guide` and follow it. I want …
+
+It can use the command line or MCP. In Claude Code that is
+`claude mcp add cheeseless -- cheeseless mcp`; other clients take:
+
+```json
+{ "mcpServers": { "cheeseless": { "command": "cheeseless", "args": ["mcp"] } } }
+```
+
+No agent at hand? Write the contract yourself and run `cheeseless run`. It asks you directly.
+
+## What it does not promise
+
+A box keeps agents away from your files, but it runs as your user. Whoever can break out of bubblewrap
+or the Linux kernel gets past it.
+
+Pass or fail for each criterion is not nothing. A coder with many turns learns something from it.
+
+A model may have seen the tests you published for an earlier task.
+
+And the tests are only as good as the spec. The reference finds contradictions. It does not find
+what nobody thought of.
+
+## Read on
+
+- [Using cheeseless](docs/using.md) follows one feature from the first sentence to the branch
+- [Reference](docs/reference.md): commands, MCP tools, the contract, tests, settings, files
+- [Engines](docs/engines.md): where agents run, and how to add another place
+- [CI](docs/ci.md): the same tests on every pull request
+- [Architecture](docs/architecture.md): how it works and why, with the [decisions](docs/adr/README.md)
+- [AGENTS.md](AGENTS.md): rules for contributors, human or not
+
+Coming from version 0.0? Contracts and tests are read as they are, except that a criterion now needs
+two tests or more. Tasks that were running do not carry over. The proxy that read traffic, the MCP
+server inside the box, the codes to retype, the two GitHub Apps and the private ledger are gone, and
+ADRs [34](docs/adr/0034-host-computes-the-next-step.md),
+[35](docs/adr/0035-hidden-tests-stay-on-the-host.md) and
+[36](docs/adr/0036-engines-only-start-a-command.md) say why.
+
+Apache-2.0.

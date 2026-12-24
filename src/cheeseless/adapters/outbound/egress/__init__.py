@@ -1,1 +1,0 @@
-"""Egress DLP proxy adapter."""

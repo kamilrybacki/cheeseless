@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted; the dispute channel and lifecycle are superseded by ADR-0034 (proposed)
 date: 2026-11-16
 reviewers: [gpt-6.1-sol, claude-haiku-5-5]
 ---
