@@ -89,6 +89,8 @@ def processes():
                     links.append(re.sub(r"\[\d+\]", "[N]", os.readlink(f"{place}/fd/{fd}")))
                 except OSError:
                     pass
+            # We call the kernel through this library, which may keep its own file open.
+            links = [link for link in links if "/libffi.so" not in link]
         except OSError:
             links = ["unreadable"]
         found[str(pid)] = {"command": command, "environment": sorted(names), "open": sorted(links)}

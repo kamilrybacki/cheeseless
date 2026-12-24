@@ -196,8 +196,7 @@ def test_processes_and_what_they_have_open(reports: Reports) -> None:
             # It has the line to the host open, and lets nobody in the box see or take that: the
             # links are refused, and to an ordinary user even the list of them.
             assert way_out["open"] in ([], ["unreadable"]) and way_out["environment"] == []
-            # The spy calls the kernel through libffi, which may keep a file of its own open.
-            assert [name for name in agent["open"] if "/libffi.so" not in name] == plain
+            assert agent["open"] == plain
         elif kind == TESTS:
             assert len(others) == 1 and "/cheeseless/tests.py" in commands[0]
             # pytest puts files of its own in the place of what the tests print.

@@ -32,7 +32,7 @@ CASES = [
         old="            _reset_devices()\n",
         new="",
         test=f"{_CHANNELS}test_the_times_of_devices_say_nothing",
-        says="assert min(accessed, modified) > ",
+        says="when this box started, and nothing older",
     ),
     Case(
         what="a box has its own IPC namespace",

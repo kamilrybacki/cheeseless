@@ -284,7 +284,7 @@ CASES = [
         old="    if info.st_uid != os.geteuid():",
         new="    if False:",
         test=STATE,
-        says="belongs to another user",
+        says="but somebody was there first",
     ),
     Case(
         what="a state directory that everybody can replace is refused",

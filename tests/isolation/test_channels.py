@@ -19,7 +19,7 @@ from typing import Any
 
 import pytest
 
-from cheeseless import seccomp
+from cheeseless import sandbox, seccomp
 from cheeseless.sandbox import Box, run
 from cheeseless.state import AGENTS, CODER, REFERENCE, WRITER
 from tests.isolation.reports import BUILD, KINDS, OLD_BWRAP, PROGRAM, TESTS, Reports
@@ -101,7 +101,9 @@ def test_no_process_outlives_its_box(reports: Reports) -> None:
         assert not left & set(words)
 
 
-def test_the_times_of_devices_say_nothing(bwrap: None) -> None:
+def test_the_times_of_devices_say_nothing(
+    bwrap: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Every box has the machine's own /dev/null, and everybody may set the times of that."""
     touch = """
         import json, os
@@ -122,6 +124,13 @@ def test_the_times_of_devices_say_nothing(bwrap: None) -> None:
     for accessed, modified, mode in inside(look):
         assert min(accessed, modified) > begun - 0.1  # when this box started, and nothing older
         assert mode == 0o666
+    # Other programs use the devices as well, so once more with a file that nobody else touches.
+    stand_in = tmp_path / "stand-in"
+    stand_in.touch()
+    os.utime(stand_in, (1, 1))
+    monkeypatch.setattr(sandbox, "_DEVICES", (str(stand_in),))
+    inside("print(0)")
+    assert stand_in.stat().st_mtime > begun
 
 
 # -- system calls that do not exist in a box -----------------------------------------------------
