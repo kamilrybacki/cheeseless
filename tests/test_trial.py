@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+import cheeseless
 from cheeseless import suite
 from cheeseless.config import SandboxConfig
 from cheeseless.contract import parse
@@ -188,7 +189,9 @@ def test_it_brings_its_own_python_and_nothing_that_is_not_needed(desk: Desk) -> 
     script += "find / -path /proc -prune -o -path '*/cheeseless/*' -name '*.py' -print"
     done = desk.shell(script, broken, path=("/broken",))
     assert done.err == b"there is no Python here\n" and b"1 failed, 1 passed" in done.out
-    ours = {Path(line).name for line in done.out.decode().splitlines() if line.endswith(".py")}
+    package = Path(cheeseless.__file__).parent  # the checkout may be called cheeseless as well
+    paths = [Path(line) for line in done.out.decode().splitlines() if line.endswith(".py")]
+    ours = {path.name for path in paths if path.is_relative_to(package)}
     assert ours == {"contract.py", "results.py", "tests.py", "trial.py"}
 
 

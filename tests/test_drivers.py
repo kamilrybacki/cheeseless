@@ -233,12 +233,12 @@ def bin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def test_a_native_binary_shows_its_own_directory_and_nothing_else(bin: Path) -> None:
     real = bin.parent / "share" / "agent" / "1.0" / "agent"
     real.parent.mkdir(parents=True)
-    shutil.copy(shutil.which("echo") or "", real)
+    shutil.copy(shutil.which("sh") or "", real)  # echo may be one of many names of one program
     (bin / "agent").symlink_to(real)
     found = locate("agent")
     assert found.argv0 == str(real)
     assert [mount.target for mount in found.mounts] == [str(real.parent)]
-    assert start(found, "hello").out == b"hello\n"
+    assert start(found, "-c", "echo hello").out == b"hello\n"
 
 
 def test_an_npm_package_comes_with_its_modules_and_its_node(bin: Path, tmp_path: Path) -> None:

@@ -665,7 +665,7 @@ def test_after(): pass
         ("socket.socket(fileno=FD).shutdown(socket.SHUT_RDWR)", "closed their connection"),
         ("os._exit(0)", "exit code 0"),
         ("os.kill(os.getpid(), 9)", "exit code 137"),
-        ("import ctypes; ctypes.string_at(0)", "Segmentation fault"),
+        ("import ctypes; ctypes.string_at(0)", "exit code 139"),
     ],
 )
 def test_misbehaving_tests_end_in_a_report(
