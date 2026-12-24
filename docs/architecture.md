@@ -1,31 +1,12 @@
-# How cheeseless works
+# Inside cheeseless
 
-A coding agent that can see its acceptance tests can satisfy the tests instead of the spec. So
-cheeseless keeps the two apart. One agent writes hidden tests from a spec, another writes the program and
-is told only which criteria fail. A third one follows the same spec on its own, and where its program
-and the tests disagree, a mistake is found before it costs the coder anything.
+This page is for people who want to change cheeseless, or who want to know what they are trusting. Who does
+what, and why there is a reference, is in [How it works](how-it-works.md).
 
-This page is for people who want to change cheeseless, or who want to know what they are trusting.
-
-## Who does what
-
-| Name | Who it is | What it can see |
-| --- | --- | --- |
-| **operator** | the agent you talk to, or you at a terminal | the spec, results per criterion, questions; the tests only on request |
-| **test writer** | an agent in a box | the spec, the project, the hidden tests, how programs fail them |
-| **reference** | an agent in a box | the spec and the project |
-| **coder** | an agent in a box | the spec and the project |
+![You talk to the operator, and the operator to cheeseless, which keeps a journal and works out the next step. Test writer, reference and coder each work in a box. cheeseless brings them mail and takes the files they leave.](assets/machinery.svg)
 
 Agents never connect to each other or to cheeseless. A turn is an ordinary process: it starts with its
 mail on stdin, works, and exits. Whatever it wants to say is a file it leaves behind.
-
-```
- you ── operator ── cheeseless (CLI or MCP) ── host
-                                                 │  one journal, one next step
-                            ┌────────────────────┼─────────────────────┐
-                       test writer            reference              coder
-                        (a box)                (a box)              (a box)
-```
 
 ## The next step is the first stale fact
 
@@ -42,8 +23,10 @@ There are no phases. The journal records facts, and every fact names what it was
 7. These tests did not judge this code: **judge**
 8. They did and it passed: **publish**
 
-Change a test, and facts 2, 4, 5 and 7 are stale without anybody having to say so. There is nothing to
-reset or to resume, and no order of events that the program does not know.
+Change a test, and everything that was worked out from it is out of date, without anybody having to say
+so. There is nothing to reset or to resume, and no order of events that the program does not know.
+
+![Tests, reference and coder come from the spec. When the tests change, they are checked again, tried on the reference again, approved again, and the coder's program is judged again. The spec, the reference's program and the coder's program still count.](assets/facts.svg)
 
 A crash costs the check that was running, at most. An agent's turn outlives the host: the journal says
 that it was started, and the next run waits for it before it does anything else.
@@ -78,9 +61,9 @@ the network.
 
 What is left is text, and all of it passes one function, `Task.gives_away`. An answer, a hint or a
 message from the operator that copies a value or a name from the hidden tests goes back to its author to
-be reworded. It finds copies, not paraphrases, and not one word out of a longer line. A change to the spec is different: a fixed text the program has to print belongs
-both in the spec and in its test. There the test writer is asked once, and the operator sees the change
-at the approval.
+be reworded. It finds copies, not paraphrases, and not one word out of a longer line. A change to the
+spec is different: a fixed text the program has to print belongs both in the spec and in its test. There
+the test writer is asked once, and the operator sees the change at the approval.
 
 A coder learns pass or fail for each criterion, and the hints that the test writer wrote for the public.
 About a third of the tests are held back. They decide like the others, but the coder hears only that a
@@ -96,8 +79,8 @@ remembers tests published for an earlier task.
 
 Agents write files, names of files, output and questions, and the host has to handle all of them. It
 follows no link they leave, and it never opens a git repository in a directory they had. Before the
-operator reads something an agent wrote, control characters are removed and it is put in quotes. So a question that contains
-"Next: approve the tests" is still a question.
+operator reads something an agent wrote, control characters are removed and it is put in quotes. So a
+question that contains "Next: approve the tests" is still a question.
 
 ## A failure of the machine is never a failure of the code
 
@@ -119,7 +102,7 @@ prompt on stdin.
 
 **Engines** decide where a turn's process runs. They get one complete command line and start it. The box,
 the prompt and the result are the same with all of them. There are `process`, `herdr`, `tmux`, `command`
-for any launcher, and `manual` for an orchestrator of your own. See [engines.md](engines.md).
+for any launcher, and `manual` for an orchestrator of your own. See [Engines](engines.md).
 
 ## Files
 

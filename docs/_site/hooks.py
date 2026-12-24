@@ -11,6 +11,8 @@ from mkdocs.structure.files import File, Files
 HERE = Path(__file__).parent
 ROOT = HERE.parents[1]
 SOURCE = "https://github.com/kamilrybacki/cheeseless/blob/main/"
+# On GitHub two code blocks stand here. The site can show the same file with the eyes of two agents.
+VIEWS = re.compile(r"<!-- the site shows views.html here -->.*?<!-- until here -->", re.DOTALL)
 
 
 def _front(text: str) -> str:
@@ -32,7 +34,10 @@ def on_files(files: Files, config: Any) -> Files:
 
 
 def on_page_markdown(markdown: str, page: Any, **_: Any) -> str:
-    """ADRs begin with facts for programs. People should see the status, too."""
-    markdown = markdown.replace("](template.md)", f"]({SOURCE}docs/adr/template.md)")
-    status = page.meta.get("status")
-    return f"*Status: {status}*\n\n{markdown}" if status else markdown
+    if page.file.src_uri != "how-it-works.md":
+        return markdown
+    views = (HERE / "views.html").read_text(encoding="utf-8")
+    shown, count = VIEWS.subn(lambda _match: views, markdown)
+    if count != 1:
+        raise ValueError("docs/how-it-works.md has no place for docs/_site/views.html")
+    return shown

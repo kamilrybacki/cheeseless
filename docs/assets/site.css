@@ -69,6 +69,9 @@
 .md-typeset table:not([class]) td:first-child { min-width: 12rem; }
 .md-typeset table:not([class]) th { background: var(--cl-blue); color: var(--cl-yellow); }
 
+/* The pictures are black themselves, so the page around them is their frame. */
+.md-typeset img[src$=".svg"] { display: block; height: auto; margin: 1.6em 0; max-width: 100%; }
+
 /* -- front page ------------------------------------------------------------------------------ */
 
 .cl-hero {
@@ -130,6 +133,7 @@
   .cl-hero { grid-template-columns: minmax(0, 1fr); }
   .cl-hero__badge { margin: 0 auto; max-width: 15rem; order: -1; }
   .cl-views__who label { flex: 1; padding: 0.5rem; text-align: center; }
+  .md-typeset h1 { font-size: 1.55rem; }
   /* A table may scroll. Squeezed into a phone, it cannot be read. */
   .md-typeset table:not([class]) td { min-width: 9rem; }
   .md-typeset table:not([class]) td:first-child { min-width: 4rem; }

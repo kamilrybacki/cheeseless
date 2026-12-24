@@ -10,19 +10,18 @@ edit_uri: ""
 hooks: [docs/_site/hooks.py]
 exclude_docs: |
   _site/
-  adr/template.md
-not_in_nav: |
-  adr/00*.md
 
 nav:
   - Start: index.md
+  - What is test gaming?: gaming.md
+  - How it works: how-it-works.md
   - Using cheeseless: using.md
-  - Reference: reference.md
-  - Engines: engines.md
-  - CI: ci.md
-  - Guide for the operator: guide.md
-  - Architecture: architecture.md
-  - Decisions: adr/README.md
+  - Look things up:
+      - Reference: reference.md
+      - Engines: engines.md
+      - CI: ci.md
+      - Guide for the operator: guide.md
+  - Inside cheeseless: architecture.md
 
 theme:
   name: material
@@ -30,7 +29,7 @@ theme:
   logo: assets/mark.svg
   favicon: assets/mark.svg
   palette: { scheme: slate, primary: custom, accent: custom } # the logo is black, and so is this
-  features: [navigation.footer, navigation.top, content.code.copy, toc.follow, search.highlight]
+  features: [navigation.footer, navigation.top, navigation.sections, content.code.copy, toc.follow, search.highlight]
 
 extra_css: [assets/site.css]
 
