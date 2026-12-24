@@ -96,7 +96,6 @@ BUILTIN = {
         driver="codex",
         command=("codex",),
         env=("CODEX_API_KEY",),  # `codex exec` ignores OPENAI_API_KEY
-        files={".codex/auth.json": "~/.codex/auth.json"},
         hosts=("api.openai.com", "chatgpt.com"),  # not auth.openai.com, see drivers.py
     ),
 }
@@ -117,6 +116,10 @@ def _variable(value: object) -> bool:
 
 def _path(value: object) -> bool:
     return isinstance(value, str) and value.startswith(("/", "~/"))
+
+
+def _below_home(value: object) -> bool:
+    return isinstance(value, str) and value.startswith("~/")
 
 
 def _named(value: object) -> bool:
@@ -152,8 +155,9 @@ _KINDS: Mapping[str, tuple[Callable[[Any], bool], str]] = {
         'a table of variables and the files that hold their values, e.g. {API_KEY = "~/.key"}',
     ),
     "Mapping[str, HostPath]": (
-        _table(_text, _path),
-        'a table of paths in HOME and files, e.g. {".tool/login.json" = "~/.tool/login.json"}',
+        lambda value: _list(_below_home)(value) or _table(_text, _path)(value),
+        'a list of files in HOME, e.g. ["~/.tool/login.json"], or a table of paths in the HOME of '
+        'the box and files, e.g. {".tool/login.json" = "~/other/login.json"}',
     ),
     "table": (lambda value: isinstance(value, dict), "a table"),
     "engine": (_named, 'a name such as "herdr", or a table with a name and its options'),
@@ -199,6 +203,8 @@ def _agents(data: Mapping[str, Any], where: str) -> dict[str, AgentConfig]:
     for name in sorted(data, key=lambda name: name not in BUILTIN):  # others may start from them
         place = f"{where} [agents.{name}]"
         table = _checked(data[name], kinds, place)
+        if isinstance(files := table.get("files"), tuple):  # the same place in the box
+            table["files"] = {file.removeprefix("~/"): file for file in files}
         blank = AgentConfig(name, "")
         base = agents.get(table.get("driver", name)) or agents.get(name) or blank
         agent = replace(base, name=name, **table)

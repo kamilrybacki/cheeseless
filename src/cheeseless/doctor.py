@@ -168,7 +168,8 @@ def _agent(role: str, agent: AgentConfig, config: Config) -> Iterator[Check]:
     try:
         driver(agent.driver)
         locate(agent.command[0], (*agent.mounts, *config.sandbox.mounts))
-        end = _probe(role, agent, config, *command)
+        login = turn.credentials(role, agent)
+        end = _probe(role, agent, config, login, *command)
     except ConfigError as exc:
         yield Check("FAIL", agent.name, str(exc))
         return
@@ -177,15 +178,17 @@ def _agent(role: str, agent: AgentConfig, config: Config) -> Iterator[Check]:
         yield Check("FAIL", agent.name, text, "`mounts` for this agent can add files it needs")
         return
     version = f"{end.text.splitlines()[0]}, " if end.text else ""
-    yield Check("ok", agent.name, f"{version}starts in a box, with its credentials")
+    yield Check("ok", agent.name, f"{version}starts in a box, with {login.origin}")
     python, _ = interpreter()
-    away = _probe(role, agent, config, python, "-I", "-c", _REACH, *agent.hosts)
+    away = _probe(role, agent, config, login, python, "-I", "-c", _REACH, *agent.hosts)
     if away.text or not away.ok:
         text = f"cannot reach {', '.join(away.text.split()) or 'its hosts'} from here"
         yield Check("warn", agent.name, text, "check the network, and `hosts` for this agent")
 
 
-def _probe(role: str, agent: AgentConfig, config: Config, *command: str) -> turn.TurnResult:
+def _probe(
+    role: str, agent: AgentConfig, config: Config, login: turn.Credentials, *command: str
+) -> turn.TurnResult:
     """Run ``command`` as a turn of ``agent``: same runner, box, credentials and way out."""
     stand_in = replace(agent, driver="command", command=command, args=())
     with tempfile.TemporaryDirectory(prefix="cheeseless-doctor-") as tmp:
@@ -202,6 +205,7 @@ def _probe(role: str, agent: AgentConfig, config: Config, *command: str) -> turn
             settings=config.sandbox,
             home=Path(tmp) / "home",
             timeout=60,
+            login=login,
         )
         done = subprocess.run(runner, capture_output=True, text=True)
         return turn.result(place) or turn.TurnResult(False, done.stderr.strip())

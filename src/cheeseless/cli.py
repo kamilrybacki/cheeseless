@@ -251,8 +251,8 @@ _NEXT = """
 Next:
   cheeseless doctor     checks this machine, these settings and the agents' logins
 
-claude needs a token of its own: run `claude setup-token` and put it into
-~/.config/cheeseless/claude-token. codex uses the login it has on this machine.
+The agents use the login that `claude` or `codex` has on this machine. If one of them works in
+your terminal, there is nothing else to set up.
 
 Then, in your project, tell the agent you talk to:
   Run `cheeseless guide` and follow it. I want ...

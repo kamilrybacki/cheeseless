@@ -404,16 +404,121 @@ def test_a_variable_can_come_from_a_file(stage: Stage, monkeypatch: pytest.Monke
     assert stage.run(agent).text == "from the shell"
 
 
-def test_missing_credentials_are_noticed_before_anything_starts(stage: Stage) -> None:
+def test_a_missing_login_is_noticed_before_anything_starts(stage: Stage) -> None:
     with pytest.raises(ConfigError) as error:
         stage.prepare(replace(BUILTIN["claude"], command=("true",)))
     assert str(error.value) == (
-        "no credentials for claude, the coder: run `claude setup-token` and put the token into "
-        "~/.config/cheeseless/claude-token, or set CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY"
+        "no login for claude, the coder: start `claude` in a terminal and log in, "
+        "or set CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY, "
+        "or put the value of CLAUDE_CODE_OAUTH_TOKEN into ~/.config/cheeseless/claude-token"
     )
-    with pytest.raises(ConfigError, match="run `codex login`, which creates ~/.codex/auth.json"):
+    with pytest.raises(ConfigError, match="run `codex login`, or set CODEX_API_KEY"):
         stage.prepare(replace(BUILTIN["codex"], command=("true",)))
     assert not stage.last.exists()
+
+
+ONCE = "works-only-once"  # what a login is renewed with; it has to stay on the host
+
+
+def claude_login(token: str, minutes: float) -> str:
+    """What ``/login`` in Claude Code leaves behind."""
+    ends = int((time.time() + minutes * 60) * 1000)
+    login = {"accessToken": token, "refreshToken": ONCE, "expiresAt": ends}
+    return json.dumps({"claudeAiOauth": {**login, "scopes": ["user:inference"]}})
+
+
+def logged_in(name: str, content: str) -> Path:
+    """The login of ``name`` on this machine, which is a HOME made for this test."""
+    file = {"claude": ".claude/.credentials.json", "codex": ".codex/auth.json"}[name]
+    place = Path.home() / file
+    assert "pytest" in str(place)
+    place.parent.mkdir(parents=True, exist_ok=True)
+    place.write_text(content)
+    return place
+
+
+OVER = json.dumps({"type": "turn.completed"})  # what Codex says at the end of a turn
+
+
+@pytest.mark.parametrize("name", ["claude", "codex"])
+def test_an_agent_uses_the_login_of_this_machine(stage: Stage, name: str) -> None:
+    """It gets what is good for this turn, and never what the login is renewed with."""
+    content = claude_login("good-today", 60) if name == "claude" else chatgpt_login(3600)
+    login = logged_in(name, content)
+    text = f"cat <<'END'\n{json.dumps(RESULT)}\n{OVER}\nEND\nenv > env.txt; cp -r ~ home"
+    agent = replace(BUILTIN[name], command=("sh", "-c", text, "sh"))
+    assert turn.credentials("coder", agent).origin == "the login of this machine"
+    outcome = stage.run(agent)
+    assert outcome.ok, outcome
+    if name == "claude":
+        assert "CLAUDE_CODE_OAUTH_TOKEN=good-today" in (stage.work / "env.txt").read_text()
+        assert not (stage.work / "home" / ".claude").exists()
+    else:
+        lent = json.loads((stage.work / "home" / ".codex" / "auth.json").read_text())
+        given = json.loads(content)
+        assert lent["tokens"].pop("refresh_token") == ""
+        assert given["tokens"].pop("refresh_token") == ONCE
+        assert lent == given
+    assert login.read_text() == content and traces(stage.root, ONCE) == []
+
+
+def test_what_the_operator_has_set_comes_before_the_login_of_this_machine(
+    stage: Stage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    logged_in("claude", claude_login("of this machine", 60))
+    logged_in("codex", chatgpt_login(3600))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "a key")
+    monkeypatch.setenv("CODEX_API_KEY", "another key")
+    for name, variable in (("claude", "ANTHROPIC_API_KEY"), ("codex", "CODEX_API_KEY")):
+        found = turn.credentials("coder", BUILTIN[name])
+        assert (list(found.env), found.files, found.origin) == ([variable], {}, variable)
+
+
+def stand_in(place: Path, name: str, *lines: str) -> None:
+    """A CLI called ``name``, first on PATH, that does what these lines of shell say."""
+    place.mkdir(exist_ok=True)
+    (place / name).write_text("\n".join(["#!/bin/sh", *lines, ""]))
+    (place / name).chmod(0o755)
+
+
+@pytest.mark.parametrize(("name", "asked"), [("claude", "auth status"), ("codex", "doctor")])
+def test_a_login_that_is_about_to_end_is_renewed_by_its_own_cli(
+    stage: Stage, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, asked: str
+) -> None:
+    write = {"claude": lambda minutes: claude_login(f"token-{minutes}", minutes)}
+    write["codex"] = lambda minutes: chatgpt_login(minutes * 60)
+    login = logged_in(name, write[name](4))
+    renewed = tmp_path / "renewed.json"
+    renewed.write_text(write[name](480))
+    stand_in(
+        tmp_path / "bin",
+        name,
+        f'echo "$@" >> {tmp_path}/asked; ls -A >> {tmp_path}/around',
+        f"cp {renewed} {login}",
+    )
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
+    found = turn.credentials("coder", BUILTIN[name])
+    given = json.dumps([dict(found.env), {k: v.decode() for k, v in found.files.items()}])
+    expected = "token-480" if name == "claude" else json.loads(renewed.read_text())["tokens"]
+    assert (expected if isinstance(expected, str) else expected["access_token"]) in given
+    assert (tmp_path / "asked").read_text() == f"{asked}\n"
+    assert (tmp_path / "around").read_text() == ""  # it was started in an empty directory
+    turn.credentials("coder", BUILTIN[name])  # good for hours now: nobody is asked again
+    assert (tmp_path / "asked").read_text() == f"{asked}\n"
+
+
+def test_a_login_that_has_ended_and_cannot_be_renewed(
+    stage: Stage, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    logged_in("claude", claude_login("old", -1))
+    stand_in(tmp_path / "bin", "claude", "exit 1")
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
+    with pytest.raises(ConfigError) as error:
+        stage.prepare(BUILTIN["claude"])
+    assert str(error.value) == (
+        "the login of claude on this machine has ended: "
+        "start `claude` in a terminal and log in again"
+    )
 
 
 def with_login(stage: Stage, text: str) -> tuple[AgentConfig, Path]:
@@ -665,23 +770,29 @@ def chatgpt_login(expires_in: float) -> str:
     claims = {"exp": int(now + expires_in), "https://api.openai.com/auth": account}
     parts = (json.dumps(part).encode() for part in ({"alg": "none"}, claims, {}))
     token = ".".join(base64.urlsafe_b64encode(part).rstrip(b"=").decode() for part in parts)
-    tokens = {"id_token": token, "access_token": token, "refresh_token": "works-only-once"}
+    tokens = {"id_token": token, "access_token": token, "refresh_token": ONCE}
     refreshed = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 30 * 86400))
     login = {"auth_mode": "chatgpt", "tokens": {**tokens, "account_id": ACCOUNT}}
     return json.dumps({**login, "last_refresh": refreshed})
 
 
-@pytest.mark.parametrize("expires_in", [5 * 86400, -86400])
-def test_a_real_codex_never_renews_the_operators_chatgpt_login(
-    stage: Stage, model: FakeModel, tmp_path: Path, expires_in: float
+def test_a_real_cli_with_the_login_of_this_machine(
+    stage: Stage, model: FakeModel, cli: AgentConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    cli = installed("codex", model)
-    login = tmp_path / "operator" / ".codex" / "auth.json"
-    login.parent.mkdir(parents=True)
-    login.write_text(content := chatgpt_login(expires_in))
-    shipped = replace(BUILTIN["codex"], env=("CODEX_CA_CERTIFICATE",), mounts=cli.mounts)
+    """As shipped, and with nothing set up: it works, and leaves the login as it was."""
+    for name in ("ANTHROPIC_API_KEY", "CODEX_API_KEY", "ANTHROPIC_BASE_URL"):
+        monkeypatch.delenv(name)
+    claude = cli.name == "claude"
+    content = claude_login("not-a-token", 60) if claude else chatgpt_login(5 * 86400)
+    login = logged_in(cli.name, content)
+    shipped = replace(BUILTIN[cli.name], mounts=cli.mounts)
+    # The fake server has a certificate of its own. It comes in as a setting of the box, because a
+    # variable of the agent would count as its login.
+    trust = {n: str(model.ca) for n in ("NODE_EXTRA_CA_CERTS", "CODEX_CA_CERTIFICATE")}
     model.script(Say("Hi."))
-    outcome = stage.run(replace(shipped, args=("--disable", "enable_request_compression")))
-    assert outcome.ok and outcome.text == "Hi.", outcome  # the fake does not mind an old token
-    assert outcome.refused == (() if expires_in > 0 else ("auth.openai.com",))
+    args = () if claude else ("--disable", "enable_request_compression")
+    outcome = stage.run(replace(shipped, args=args), settings=SandboxConfig(env=trust))
+    assert outcome.ok and outcome.text == "Hi." and outcome.refused == (), outcome
+    if claude:
+        assert model.requests[0].headers["authorization"] == "Bearer not-a-token"
     assert "/oauth/token" not in model.strays and login.read_text() == content

@@ -121,6 +121,26 @@ def test_a_token_can_come_from_a_file(tmp_path: Path) -> None:
     assert claude.secrets == {"ANTHROPIC_API_KEY": "/run/keys/anthropic"}
 
 
+def test_the_login_files_of_any_other_cli(tmp_path: Path) -> None:
+    """Usually they belong in the same place in the box. A table can put them elsewhere."""
+    mine = """
+[agents.other]
+driver = "command"
+command = ["other", "run"]
+files = ["~/.other/auth.json", "~/.config/other/settings.json"]
+[agents.second]
+driver = "command"
+command = ["other", "run"]
+files = {".other/auth.json" = "/srv/second/auth.json"}
+"""
+    found = settings(tmp_path, mine).agents
+    assert found["other"].files == {
+        ".other/auth.json": "~/.other/auth.json",
+        ".config/other/settings.json": "~/.config/other/settings.json",
+    }
+    assert found["second"].files == {".other/auth.json": "/srv/second/auth.json"}
+
+
 @pytest.mark.parametrize(
     ("chosen", "expected"),
     [

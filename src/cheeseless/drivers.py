@@ -9,12 +9,14 @@ Every flag and variable here was tried on Claude Code 2.1.357 and Codex 0.180.0.
 
 from __future__ import annotations
 
+import base64
 import json
+import math
 import os
 import shlex
 import shutil
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -35,11 +37,29 @@ class Progress:
     over: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class Login:
+    """A login that a CLI has on this machine, cut down to what one turn needs.
+
+    It never holds what the CLI renews its login with. That works only once: an agent that used it
+    would log the operator out.
+    """
+
+    env: Mapping[str, str] = field(default_factory=dict)
+    files: Mapping[str, str] = field(default_factory=dict)  # by their path in HOME
+    until: float = math.inf  # when it ends, in seconds since 1970
+
+
 class Driver:
     """Runs anything that reads a prompt on stdin. What it prints is its answer; no sessions."""
 
     reports = False  # does the CLI say when a turn is over, or does only its exit status tell?
-    login = "log in"  # how to get credentials that work in a box
+    login = "log in"  # how to get a login that agents can use
+    renews: tuple[str, ...] = ()  # with these arguments the CLI renews a login that is about to end
+
+    def borrow(self) -> Login | None:
+        """The login that this CLI has on this machine, if there is one."""
+        return None
 
     def argv(self, agent: AgentConfig, session: str) -> list[str]:
         """The command line of one turn. The prompt goes to stdin."""
@@ -88,8 +108,17 @@ class _Events(Driver):
         raise NotImplementedError
 
 
+def _saved(place: str, file: str) -> dict[str, Any]:
+    """What a CLI has written down in ``file`` below the directory where it keeps its things."""
+    try:
+        return _get(json.loads(Path(place).expanduser().joinpath(file).read_text()), dict)
+    except (OSError, ValueError):
+        return {}
+
+
 class _Claude(_Events):
-    login = "run `claude setup-token`"
+    login = "start `claude` in a terminal and log in"
+    renews = ("auth", "status")
     # The first two go around the box's allowlist. The others outlive the turn or leave /work:
     # while one of them runs, ``claude -p`` does not exit, however finished its turn is.
     _denied = "WebSearch,WebFetch,Monitor,ScheduleWakeup,CronCreate,Workflow,EnterWorktree"
@@ -104,6 +133,15 @@ class _Claude(_Events):
         argv += ["--disallowedTools", self._denied]
         argv += ["--model", agent.model] if agent.model else []
         return [*argv, *(["--resume", session] if session else []), *agent.args]
+
+    def borrow(self) -> Login | None:
+        place = os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude"
+        saved = _get(_saved(place, ".credentials.json"), dict, "claudeAiOauth")
+        token, until = _get(saved, str, "accessToken"), saved.get("expiresAt")
+        if not token:
+            return None
+        ends = until / 1000 if isinstance(until, int | float) else math.inf
+        return Login(env={"CLAUDE_CODE_OAUTH_TOKEN": token}, until=ends)
 
     def env(self, given: Mapping[str, str]) -> dict[str, str]:
         """Given both credentials the CLI takes the API key, which is billed by the token."""
@@ -142,17 +180,26 @@ def _call(block: object) -> str:
 
 
 class _Codex(_Events):
-    """With a ChatGPT login, a box must not reach auth.openai.com. A refresh token works once, so
-    renewing the login in a box would log the operator out, and Codex tries dozens of times. It
-    works without: only when the token has expired does the operator have to renew it."""
+    """With a ChatGPT login, a box does not reach auth.openai.com: once its token has expired, Codex
+    would ask there for a new one dozens of times, and it has nothing to get one with."""
 
     login = "run `codex login`"
+    renews = ("doctor",)
     # By default it fetches plugins from GitHub and feature gates at every start, and offers
     # the agent the connectors of the operator's ChatGPT account.
     _quiet = (
         *("--web-search", "disabled", "--disable", "plugins", "--disable", "apps"),
         *("--disable", "statsig_gates", "-c", "analytics.enabled=false"),
     )
+
+    def borrow(self) -> Login | None:
+        saved = _saved(os.environ.get("CODEX_HOME") or "~/.codex", "auth.json")
+        token = _get(saved, str, "tokens", "access_token")
+        if not (token or _get(saved, str, "OPENAI_API_KEY")):
+            return None
+        if token:  # Codex insists on having the field
+            saved["tokens"]["refresh_token"] = ""
+        return Login(files={".codex/auth.json": json.dumps(saved)}, until=_expiry(token))
 
     def argv(self, agent: AgentConfig, session: str) -> list[str]:
         argv = [*agent.command, "exec", "--json", "--skip-git-repo-check"]
@@ -187,6 +234,15 @@ class _Codex(_Events):
                 progress.text = _get(item, str, "text")
                 return progress.text
         return ""
+
+
+def _expiry(token: str) -> float:
+    """When a JSON web token ends, as it says itself."""
+    try:
+        claims = json.loads(base64.urlsafe_b64decode(f"{token.split('.')[1]}=="))
+        return float(claims["exp"])
+    except (IndexError, KeyError, TypeError, ValueError):
+        return math.inf
 
 
 _DRIVERS = {"claude": _Claude(), "codex": _Codex(), "command": Driver()}
