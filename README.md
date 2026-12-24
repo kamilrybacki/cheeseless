@@ -74,7 +74,6 @@ cheeseless skills install   # teaches your agent when and how to use it
 
 There is no key to copy. If `claude` or `codex` works in your terminal, cheeseless uses the same login. An
 agent gets a copy that is good for one turn, without the part that could renew it and log you out.
-[Other agents](docs/reference.md#another-agent) can be added.
 
 Go to your project and tell your agent:
 
