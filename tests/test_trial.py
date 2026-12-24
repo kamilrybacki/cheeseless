@@ -186,7 +186,7 @@ def test_it_brings_its_own_python_and_nothing_that_is_not_needed(desk: Desk) -> 
     (desk.root / "broken" / "python3").chmod(0o755)
     broken = Mount(desk.root / "broken", "/broken")
     script = "python3; /cheeseless/try-tests -q -- echo good morning; ls -R /cheeseless; "
-    script += "find / -path /proc -prune -o -path '*/cheeseless/*' -name '*.py' -print"
+    script += "find / -path /proc -prune -o -path '*/cheeseless/*' -name '*.py' -print 2>/dev/null"
     done = desk.shell(script, broken, path=("/broken",))
     assert done.err == b"there is no Python here\n" and b"1 failed, 1 passed" in done.out
     package = Path(cheeseless.__file__).parent  # the checkout may be called cheeseless as well
