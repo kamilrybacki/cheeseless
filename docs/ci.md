@@ -26,14 +26,18 @@ jobs:
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@v6
-      - run: sudo apt-get update && sudo apt-get install -y bubblewrap
-      # Ubuntu 24.04 lets only programs with an AppArmor profile make boxes.
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+      # Ubuntu 24.04 keeps programs from making boxes. This allows it.
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - run: uvx --from git+https://github.com/kamilrybacki/cheeseless cheeseless ci
+      - run: |
+          url=git+https://github.com/kamilrybacki/cheeseless
+          uvx --from $url cheeseless ci
 ```
 
 Add it when the first branch is merged, or together with it: a commit without `acceptance/contract` fails.
-Pin the last line to a commit you trust (`...cheeseless@<commit>`). It needs no secrets, so it is safe on
+Pin the address to a commit you trust (`...cheeseless@<commit>`). It needs no secrets, so it is safe on
 pull requests from strangers.
 
 Boxes see `/usr` and nothing else of the computer. If the tools of your project or of its tests live

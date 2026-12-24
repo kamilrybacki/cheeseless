@@ -132,20 +132,20 @@ for any launcher, and `manual` for an orchestrator of your own. See [Engines](en
 
 ## Files
 
-```
-~/.local/state/cheeseless/<repository>/<task>/
-  journal.jsonl     every finished step, one line each: the only source of truth
-  store.git/        versions of tests and code, and what the tests gave to the program. Until
-                    publish, only acceptance/contract/ in your checkout is written
-  acceptance/       the working copy of the contract and the hidden tests
-  work/<role>/      each role's project directory
-  home/<role>/      each role's HOME, so that sessions can be resumed
-  contract/<role>/  the contract as this role gets it, a copy of what is on record
-  outbox/<role>/    what the role left in its last turn
-  turns/0007-coder/ one turn: ticket, prompt, transcript, result
-  notes/            your messages, until the work takes them in
-  lock, heard, review-<role>.md, worker.log, tmp/, try-tests    small helpers; none of them decides anything
-```
+Everything about a task is in one directory, `~/.local/state/cheeseless/<repository>/<task>/`:
+
+| Name | What is in it |
+| --- | --- |
+| `journal.jsonl` | every finished step, one line each: the only source of truth |
+| `store.git/` | versions of tests and code, and what the tests gave to the program. Until publish, only `acceptance/contract/` in your checkout is written |
+| `acceptance/` | the working copy of the contract and the hidden tests |
+| `work/<role>/` | the project directory of a role |
+| `home/<role>/` | the HOME of a role, so that its sessions can be resumed |
+| `contract/<role>/` | the contract as this role gets it, a copy of what is on record |
+| `outbox/<role>/` | what the role left in its last turn |
+| `turns/0007-coder/` | one turn: ticket, prompt, transcript, result |
+| `notes/` | your messages, until the work takes them in |
+| `lock`, `heard`, `review-<role>.md`, `worker.log`, `tmp/`, `try-tests` | small helpers; none of them decides anything |
 
 ## Modules
 

@@ -42,7 +42,7 @@ markdown_extensions:
   - md_in_html
   - tables
   - toc: { permalink: true }
-  - pymdownx.highlight
+  - pymdownx.highlight: { line_spans: __span }
   - pymdownx.superfences
 
 validation:

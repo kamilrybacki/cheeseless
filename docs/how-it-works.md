@@ -30,7 +30,10 @@ A test, as the test writer sees it:
 
 ```python
 @pytest.mark.criterion("bad-line")
-@pytest.mark.tell("It crashes on a broken line.", when=lambda r: "Traceback" in r.stderr)
+@pytest.mark.tell(
+    "It crashes on a broken line.",
+    when=lambda r: "Traceback" in r.stderr,
+)
 @pytest.mark.tell("A line with a missing field is broken, too.")
 def test_missing_duration(candidate):
     result = candidate.run(["report"], stdin="2026-12-01 blog\n")
@@ -43,8 +46,7 @@ What the coder is told when its program fails it:
 ```
 1 of 2 criteria pass.
 
-FAIL  bad-line: Each broken line is reported with its number,
-      the rest are counted, exit code 1.
+FAIL  bad-line: Each broken line is reported with its number, exit code 1.
       hint: A line with a missing field is broken, too.
 ok    totals
 ```

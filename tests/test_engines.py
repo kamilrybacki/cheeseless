@@ -671,7 +671,7 @@ def test_every_config_in_the_guide_is_accepted(tmp_path: Path) -> None:
             load(engine)
             names.append(engine.name)
     assert names == ["process", "herdr", "tmux", "command", "manual", "kitty"]
-    alternatives = re.findall(r"^command = .*$", GUIDE, re.M)
+    alternatives = re.findall(r"^command = \[.*?\]$", GUIDE, re.M | re.S)
     assert len(alternatives) == 4
     for line in alternatives:
         load(EngineConfig("command", tomllib.loads(line)))

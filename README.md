@@ -67,10 +67,13 @@ and [so can the tests](docs/reference.md#in-another-language).
 
 ```sh
 uv tool install git+https://github.com/kamilrybacki/cheeseless
-cheeseless init             # writes your settings to ~/.config/cheeseless/config.toml
-cheeseless doctor           # checks this computer and says how to fix what is missing
-cheeseless skills install   # teaches your agent when and how to use it
+cheeseless init
+cheeseless doctor
+cheeseless skills install
 ```
+
+`init` writes your settings to `~/.config/cheeseless/config.toml`. `doctor` checks this computer and says how to
+fix what is missing. `skills install` teaches your agent when and how to use cheeseless.
 
 There is no key to copy. If `claude` or `codex` works in your terminal, cheeseless uses the same login. An
 agent gets a copy that is good for one turn, without the part that could renew it and log you out.
@@ -87,7 +90,11 @@ because the sandbox of its shell does not let cheeseless start boxes:
 `claude mcp add cheeseless -- cheeseless mcp`; other clients take:
 
 ```json
-{ "mcpServers": { "cheeseless": { "command": "cheeseless", "args": ["mcp"] } } }
+{
+  "mcpServers": {
+    "cheeseless": { "command": "cheeseless", "args": ["mcp"] }
+  }
+}
 ```
 
 No agent at hand? Write the description yourself and run `cheeseless run`. It asks you directly.

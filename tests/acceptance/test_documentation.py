@@ -63,6 +63,20 @@ def test_no_diagrams_made_of_letters(path: str) -> None:
     assert not drawn
 
 
+GUIDE = ROOT / "src" / "cheeseless" / "guide.md"
+
+
+@pytest.mark.parametrize(
+    "path", [ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md")), GUIDE], ids=lambda p: p.name
+)
+def test_code_is_not_wider_than_the_page(path: Path) -> None:
+    """A phone shows even that in two lines. Then no comment can stand in a column of its own."""
+    code = re.findall(r"^( *)```.*\n(.*?)^\1```", path.read_text(), re.MULTILINE | re.DOTALL)
+    lines = [line for _, block in code for line in block.splitlines()]
+    log = re.compile(r"\d\d:\d\d ")  # what cheeseless prints is shown as it is
+    assert [x for x in lines if len(x) > 79 and not log.match(x) or re.search(r"\S {3,}#", x)] == []
+
+
 # -- the examples ------------------------------------------------------------------------------
 
 LINES = "import sys\nfor number, line in enumerate(sys.stdin, 1):\n    "

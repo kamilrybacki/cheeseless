@@ -25,16 +25,19 @@ too: "the wording of the reason is free" saves everybody a round.
 **`criteria.yaml`** says how the program is started, and lists the points it is judged by:
 
 ```yaml
-task: report                  # a name; the result will be the branch cheeseless/report
-run: [python3, worklog.py]    # how to start the program; the tests add their arguments
+# a name; the result will be the branch cheeseless/report
+task: report
+# how to start the program; the tests add their arguments
+run: [python3, worklog.py]
 criteria:
   - id: totals
     description: report adds up time per project and ends with the total.
   - id: bad-line
-    description: Each broken line is reported with its number, the rest are counted, exit code 1.
+    description: Each broken line is reported with its number, exit code 1.
   - id: sum
     description: sum adds durations from stdin and prints the result.
-    regression: true          # works already and has to keep working
+    # works already and has to keep working
+    regression: true
 ```
 
 The coder will hear little more than "bad-line fails". So give everything that can go wrong on its own a

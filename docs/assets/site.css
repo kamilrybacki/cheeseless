@@ -63,8 +63,21 @@
 .md-nav__link--active { color: var(--cl-yellow) !important; font-weight: 700; }
 :focus-visible { outline: 3px solid var(--cl-yellow); outline-offset: 2px; }
 
-.md-typeset pre > code { background: var(--cl-lines); font-size: 0.72rem; line-height: 1.6; }
 .md-typeset pre { clip-path: var(--cl-cut); }
+/* A long line goes on below, a little further in, so that nothing has to be pushed aside to read it. */
+.md-typeset pre > code, .md-typeset pre > .md-code__content {
+  background: var(--cl-lines);
+  display: block;
+  font-size: 0.72rem;
+  line-height: 1.6;
+  overflow: visible;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.cl-line { --hang: calc((var(--in, 0) + 2) * 1ch); display: block; padding-left: var(--hang); text-indent: calc(-1 * var(--hang)); }
+.cl-option { white-space: nowrap; }
+/* The text makes room for the button, and is not below it. */
+.md-code__nav { float: right; margin: 0.25em 0.25em 0.25em 0.75em; position: static; }
 .md-typeset table:not([class]) { border-color: #1c2766; font-size: 0.7rem; }
 .md-typeset table:not([class]) td:first-child { min-width: 12rem; }
 .md-typeset table:not([class]) th { background: var(--cl-blue); color: var(--cl-yellow); }
@@ -118,15 +131,15 @@
 .md-typeset .cl-file pre > code { background: none; padding: 0; }
 .md-typeset .cl-file__name { color: var(--cl-cheese); font-family: var(--md-code-font-family, monospace); font-size: 0.7rem; margin: 0; }
 .md-typeset .cl-file__note { font-size: 0.78rem; margin: 0.8rem 0 0; }
-.cl-file span { background: linear-gradient(#000, #000) no-repeat 0 / 0 100%; }
+.md-typeset .cl-file b { background: linear-gradient(#000, #000) no-repeat 0 / 0 100%; font-weight: inherit; }
 .md-typeset .cl-for-coder,
 .cl-file .md-clipboard, .cl-file .md-code__nav { display: none; }
 .md-typeset #cl-coder:checked ~ .cl-file .cl-for-coder { display: block; }
 .md-typeset #cl-coder:checked ~ .cl-file .cl-for-writer { display: none; }
-#cl-coder:checked ~ .cl-file span { background-size: 100% 100%; color: transparent; user-select: none; }
+.md-typeset #cl-coder:checked ~ .cl-file b { background-size: 100% 100%; color: transparent; user-select: none; }
 @media (prefers-reduced-motion: no-preference) {
-  .cl-file span { transition: background-size 0.35s ease-in, color 0s 0.3s; }
-  .cl-file span:nth-child(2n) { transition-delay: 0.08s, 0.34s; }
+  .md-typeset .cl-file b { transition: background-size 0.35s ease-in, color 0s 0.3s; }
+  .md-typeset .cl-file .cl-line:nth-child(2n) b { transition-delay: 0.08s, 0.34s; }
 }
 
 @media (max-width: 44.9em) {
@@ -134,7 +147,22 @@
   .cl-hero__badge { margin: 0 auto; max-width: 15rem; order: -1; }
   .cl-views__who label { flex: 1; padding: 0.5rem; text-align: center; }
   .md-typeset h1 { font-size: 1.55rem; }
-  /* A table may scroll. Squeezed into a phone, it cannot be read. */
-  .md-typeset table:not([class]) td { min-width: 9rem; }
-  .md-typeset table:not([class]) td:first-child { min-width: 4rem; }
+  .md-typeset .headerlink { display: none; } /* nobody sees it here, and it can take a line of its own */
+
+  /* Nothing is wider than the text around it. */
+  .md-content__inner > .highlight, .md-typeset__scrollwrap { margin-left: 0; margin-right: 0; }
+  .md-typeset pre > code, .md-typeset pre > .md-code__content { font-size: 0.62rem; padding: 0.8em 0.9em; }
+  .cl-file { padding: 0.7rem; }
+
+  /* There is no room for columns: each row is a card, and its first cell is the title. */
+  .md-typeset__scrollwrap { overflow: visible; }
+  .md-typeset__table { display: block; padding: 0; }
+  html .md-typeset table:not([class]), .md-typeset table:not([class]) :is(tbody, tr, td) { display: block; }
+  .md-typeset table:not([class]) thead { display: none; }
+  .md-typeset table:not([class]) td, .md-typeset table:not([class]) td:first-child { border: 0; min-width: 0; padding: 0.4rem 0.7rem 0; }
+  .md-typeset table:not([class]) td:last-child { padding-bottom: 0.6rem; }
+  .md-typeset table:not([class]) td:first-child { background: var(--cl-blue); color: var(--cl-yellow); font-weight: 700; padding-bottom: 0.4rem; }
+  .md-typeset table:not([class]) td:first-child code { background: none; color: inherit; padding: 0; }
+  .md-typeset td[data-label]::before { color: var(--cl-yellow); content: attr(data-label) " "; font-weight: 700; }
+  .md-typeset td[data-label]:first-child::before { color: var(--cl-paper); }
 }
