@@ -44,6 +44,7 @@ def test_everything_a_contract_can_say() -> None:
           - [npm, ci]
           - [npm, run, build]
         run: [node, dist/main.js]
+        tests: [node, --test, --test-reporter=tap]
         env: {TZ: UTC, _lower1: x}
         criteria:
           - id: totals
@@ -70,7 +71,9 @@ def test_everything_a_contract_can_say() -> None:
         run=("node", "dist/main.js"),
         build=(("npm", "ci"), ("npm", "run", "build")),
         env={"TZ": "UTC", "_lower1": "x"},
+        tests=("node", "--test", "--test-reporter=tap"),
     )
+    assert contract.commands == (*contract.build, contract.run, contract.tests)
     assert contract.ids == ("totals", "help")
     assert contract.describe("totals") == "Prints one line per column."
     assert contract.describe("nothing") == ""
@@ -126,7 +129,8 @@ def test_what_is_optional_can_be_missing_or_empty() -> None:
     contract = parse(good(), SPEC)
     assert (contract.build, contract.env) == ((), {})
     assert contract.criteria == (Criterion("lower", "Lowercases every line."),)
-    assert parse(good(more="    examples:\nbuild:\nenv:\n"), SPEC) == contract
+    assert parse(good(more="    examples:\nbuild:\ntests:\nenv:\n"), SPEC) == contract
+    assert contract.tests == () and contract.commands == (contract.run,)
 
 
 # -- YAML does not get to change it --------------------------------------------------------
@@ -198,7 +202,8 @@ THE_FILE = [
     ("hello", f"the file is 'hello': {KEYS}"),
     (
         good(more="limits: {}\nowner: me\n"),
-        "the file has unknown keys: 'limits', 'owner' (known: task, run, build, env, criteria)",
+        "the file has unknown keys: 'limits', 'owner' "
+        "(known: task, run, build, tests, env, criteria)",
     ),
     # YAML would keep only the last of two keys with one name, and drop criteria silently.
     (
@@ -237,6 +242,8 @@ TASK_AND_COMMANDS = [
     ),
     *((good(more=f"build: {b}\n"), BUILD) for b in ("make", "[make, all]", "{make: all}")),
     (good(more="build: [[make], []]\n"), f"build[1] {RUN}"),
+    (good(more="tests: npm test\n"), f"tests {RUN}"),
+    (good(more="tests: [[npm, test]]\n"), f"tests {RUN}"),
     (good(more="env: [A=1]\n"), "env must be a mapping of names and texts, such as {TZ: UTC}"),
     (good(more="env: {PATH: /evil}\n"), "env: PATH is set by the box: remove it"),
     (
@@ -317,7 +324,7 @@ def test_everything_that_is_wrong_is_said_at_once() -> None:
     assert problems(dedent(text), spec=" \n") == [
         "spec.md is missing or empty: write down what the program does",
         "criteria.yaml: the file has unknown keys: 'owner' "
-        "(known: task, run, build, env, criteria)",
+        "(known: task, run, build, tests, env, criteria)",
         f"criteria.yaml: task is 'Bad Name': {NAME} 'csv-export'",
         f"criteria.yaml: run {RUN}",
         "criteria.yaml: env: HOME is set by the box: remove it",

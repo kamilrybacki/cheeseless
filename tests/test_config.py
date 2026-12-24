@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import socket
 from dataclasses import fields
 from pathlib import Path
 
@@ -87,7 +88,7 @@ def test_a_configured_agent_starts_from_the_one_its_driver_names(tmp_path: Path)
         model = "small"
         args = ["--verbose"]
         [agents.claude]
-        hosts = ["proxy.example.com"]
+        hosts = ["proxy.example.com", "gateway.example.com:8443", "[2001:db8::7]:443"]
         [agents.mine]
         driver = "command"
         command = ["my-agent", "--stdin"]
@@ -100,7 +101,8 @@ def test_a_configured_agent_starts_from_the_one_its_driver_names(tmp_path: Path)
     assert (fast.model, fast.args) == ("small", ("--verbose",))
     assert (fast.env, fast.secrets) == (builtin.env, builtin.secrets)
     # The change to claude counts for the agents that start from it, wherever it is in the file.
-    assert fast.hosts == found.agents["claude"].hosts == ("proxy.example.com",)
+    hosts = ("proxy.example.com", "gateway.example.com:8443", "[2001:db8::7]:443")
+    assert fast.hosts == found.agents["claude"].hosts == hosts
     assert found.agents["mine"] == AgentConfig("mine", "command", ("my-agent", "--stdin"))
 
 
@@ -260,7 +262,10 @@ WRONG_HERE = [
     ("reference = false\n[roles]\nreference = 'gpt'", " [roles]: reference is 'gpt', but the"),
     ("agents = 'claude'", ": agents must be a table"),
     ("agents.claude = 'x'", " [agents.claude] must be a table"),
-    ("[agents.claude]\nhosts = 'example.com'", " [agents.claude]: hosts must be a list of texts"),
+    ("[agents.claude]\nhosts = 'example.com'", " [agents.claude]: hosts must be a list of names"),
+    ("[agents.claude]\nhosts = ['https://a.example']", " [agents.claude]: hosts must be a list of"),
+    ("[agents.claude]\nhosts = ['*.example']", " [agents.claude]: hosts must be a list of names"),
+    ("[sandbox]\nbuild_hosts = ['a.example:0']", " [sandbox]: build_hosts must be a list of names"),
     ("[agents.claude]\nmodel = 5", " [agents.claude]: model must be a text in quotes"),
     ("[agents.claude]\ncommand = []", " [agents.claude] needs a driver and a command"),
     ("[agents.mine]\ncommand = ['x']", " [agents.mine] needs a driver and a command"),
@@ -279,6 +284,43 @@ WRONG_HERE = [
     ("surprise = 1\nother = 2", ": other, surprise cannot be set here (allowed: agents, engine, "),
     ("engine = ", ": Invalid value (at end of document)"),
 ]
+
+
+@pytest.mark.parametrize("table", ["sandbox", "agents.claude"])
+def test_a_mount_that_would_show_a_login(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, table: str
+) -> None:
+    """Of whatever agent, and also the one that a CLI has made for itself."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("CODEX_HOME", "/srv/codex")
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    other = "[agents.other]\ndriver = 'command'\ncommand = ['other']\nfiles = ['~/.other/login']\n"
+    for entry, login in {
+        "~/.claude": "~/.claude/.credentials.json",
+        "/srv/codex/auth.json": "/srv/codex/auth.json",
+        "/srv": "/srv/codex/auth.json",
+        "~/.config": "~/.config/cheeseless/claude-token",
+        "~/.other": "~/.other/login",
+    }.items():
+        with pytest.raises(ConfigError) as caught:
+            settings(tmp_path, f"{other}[{table}]\nmounts = ['~/tools', '{entry}']")
+        expected = f"[{table}] mounts: {entry} has a login in it, {login}. "
+        assert expected in str(caught.value)
+    fine = ["~/.claude/skills", "~/.config/uv", "/srv/codexes", "~/.other/bin"]
+    settings(tmp_path, f"{other}[{table}]\nmounts = {fine}")
+
+
+def test_a_mount_with_a_server_in_it(tmp_path: Path) -> None:
+    """Read-only is no obstacle for a connection. /nix has the socket of its daemon, for example."""
+    (tmp_path / "tool" / "run").mkdir(parents=True)
+    (tmp_path / "link").symlink_to("tool")
+    with socket.socket(socket.AF_UNIX) as server:
+        server.bind(str(tmp_path / "tool" / "run" / "socket"))
+        server.listen()
+        for place in ("tool", "link", "tool/run/socket"):
+            with pytest.raises(ConfigError, match=f"{place} has the socket of a server in it, /"):
+                settings(tmp_path, f"[sandbox]\nmounts = ['{tmp_path / place}']")
+        settings(tmp_path, f"[sandbox]\nmounts = ['{tmp_path / 'tool' / 'bin'}']")
 
 
 @pytest.mark.parametrize(("text", "expected"), [*WRONG, *WRONG_HERE])

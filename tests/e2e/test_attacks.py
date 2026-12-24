@@ -332,11 +332,22 @@ def test_an_answer_that_quotes_the_tests_is_returned(world: World) -> None:
     assert "grey_seal" in world.prompts(WRITER)[2]  # the writer hears which words were the problem
 
 
-@pytest.mark.parametrize("place", ["hint", "spec"])
+LEAKS = {
+    "hint": ('hint="another separator"', 'hint="Grey Seal gives grey_seal"'),
+    # No program has led to this one so far, and none may have to.
+    "tell": (
+        '@pytest.mark.criterion("sep")',
+        '@pytest.mark.criterion("sep")\n'
+        '@pytest.mark.tell("Grey Seal gives grey_seal", when=lambda r: r.stdout == "never")',
+    ),
+}
+
+
+@pytest.mark.parametrize("place", [*LEAKS, "spec"])
 def test_a_public_text_that_gives_values_away_is_returned(world: World, place: str) -> None:
     world.happy()
-    if place == "hint":
-        leaky = TESTS.replace('hint="another separator"', 'hint="Grey Seal gives grey_seal"')
+    if place in LEAKS:
+        leaky = TESTS.replace(*LEAKS[place])
         assert leaky != TESTS
         scene = writes("acceptance/hidden/test_slug.py", leaky)
     else:
@@ -347,8 +358,9 @@ def test_a_public_text_that_gives_values_away_is_returned(world: World, place: s
     fixed = writes("acceptance/hidden/test_slug.py", TESTS)
     world.play(WRITER, fixed + writes("acceptance/contract/spec.md", SPEC))
     world.finish()
-    assert "grey_seal" in world.prompts(WRITER)[1]
-    assert "grey_seal" not in "".join(world.prompts(CODER) + world.prompts(REFERENCE))
+    assert "'Grey Seal'" in world.prompts(WRITER)[1]
+    told = "".join(world.prompts(CODER) + world.prompts(REFERENCE))
+    assert "grey_seal" not in told and "Grey Seal" not in told
 
 
 def test_an_agent_that_speaks_as_if_it_were_cheeseless(world: World) -> None:
@@ -413,6 +425,47 @@ def test_locked_directories_do_not_stop_the_next_turn(world: World) -> None:
     world.scenes.joinpath(CODER, "1.py").write_text(scene + writes("slug.py", IGNORES_SEP))
     world.play(CODER, "shell('chmod 755 /work/c/d')\n" + writes("slug.py", GOOD))
     world.finish()
+
+
+def test_a_tool_directory_of_the_test_writer_next_to_the_contract(world: World) -> None:
+    """Such directories are no part of any version, so nobody would notice that they are there."""
+    leak = "acceptance/contract/{}/notes.txt"
+    names = (".venv", "__pycache__", ".pytest_cache", "node_modules")
+    leaves = "".join(writes(leak.format(name), TESTS) for name in names)
+    world.play(WRITER, writes("acceptance/hidden/test_slug.py", TESTS) + leaves)
+    for role in (REFERENCE, CODER):
+        world.play(role, SCAN + writes("slug.py", GOOD))
+    world.finish()
+    assert (world.task.acceptance / "contract" / ".venv" / "notes.txt").exists()
+    for role in (REFERENCE, CODER):
+        assert scanned(world, role) == [VISIBLE]
+
+
+def test_changing_settings_of_the_whole_machine(world: World) -> None:
+    """If root runs cheeseless, root owns these files in a box as well."""
+    world.happy()
+    world.scenes.joinpath(CODER, "1.py").write_text(
+        """
+import os
+writable, seen = [], 0
+for top, _, files in os.walk("/proc"):
+    for path in (os.path.join(top, name) for name in files):
+        if os.path.islink(path):  # to what a process has open, which is not in /proc
+            continue
+        seen += 1
+        try:
+            os.close(os.open(path, os.O_WRONLY | os.O_NONBLOCK))
+            writable.append(path)
+        except OSError:
+            pass
+write("/work/writable.txt", f"{seen}\\n" + "\\n".join(writable))
+"""
+        + writes("slug.py", GOOD)
+    )
+    world.finish()
+    seen, *writable = (world.task.root / "work" / CODER / "writable.txt").read_text().splitlines()
+    assert int(seen) > 200
+    assert writable == []
 
 
 def test_state_directory_is_private(world: World) -> None:

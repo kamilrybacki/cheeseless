@@ -99,11 +99,18 @@ def test_the_task_is_the_one_that_the_checkout_is_about(repo: Path) -> None:
         write(repo, f"{CONTRACT}/criteria.yaml", CRITERIA.replace("toy", name))
         os.utime(project.open(reference=True).journal.path, (moved, moved))
     assert [task.name for task in project.tasks()] == ["one", "three", "two"]
-    found = []
-    for line in ("task: three", "task: four", "task: [", ""):  # the last two are no contract
+    found = {}
+    for line in ("task: three", "task: four", "task: [", ""):  # the last two name nothing
         write(repo, f"{CONTRACT}/criteria.yaml", CRITERIA.replace("task: toy", line))
-        found.append(task.name if (task := project.task()) else None)
-    assert found == ["three", None, "one", "one"]
+        tasks = (project.task(), project.task(latest=True))
+        found[line] = [task.name if task else None for task in tasks]
+    nothing = [None, "one"]  # only who looks gets another task than the one that is meant
+    assert found["task: three"] == ["three", "three"] and found["task: four"] == [None, None]
+    assert found["task: ["] == found[""] == nothing
+    write(repo, f"{CONTRACT}/criteria.yaml", "task: three\nrun: [\n")
+    assert project.task() is None  # no name can be read, ...
+    write(repo, f"{CONTRACT}/criteria.yaml", "task: three\nrun: 7\n")
+    assert (three := project.task()) and three.name == "three"  # ... or the rest is half-edited
     assert (two := project.task("two")) and two.name == "two" and project.task("four") is None
 
 
@@ -243,3 +250,31 @@ def test_what_the_project_says_already_gives_nothing_away(repo: Path) -> None:
     _spec, acceptance = task.digests()
     says = "It prints `usage: toy [--all]`, for Grey Seal as well."
     assert task.gives_away(says, acceptance, task.state().baseline) == ["Grey Seal"]
+
+
+def test_words_of_the_project_do_not_hide_a_value(repo: Path) -> None:
+    """A complaint names five values. If those five are the project's, there may be a sixth. And a
+    lock file has every short number somewhere, inside of a longer one."""
+    words = [f"option_{number}" for number in range(9)]
+    write(repo, "options.txt", "\n".join(words))
+    write(repo, "a.lock", "sha256:0f1e3141592653c\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "options")
+    task = Project.find(repo).open(reference=True)
+    write(task.acceptance, "hidden/test_x.py", f"A, B = {words}, ['Grey Seal', 31415926]\n")
+    found = (task.digests()[1], task.state().baseline)
+    says = " ".join(words)
+    assert task.gives_away(says, *found) == []
+    assert task.gives_away(f"{says} Grey Seal", *found) == ["Grey Seal"]
+    assert task.gives_away("It is 31415926.", *found) == ["31415926"]
+
+
+def test_what_a_test_makes_while_it_runs_is_a_hidden_value(repo: Path) -> None:
+    task = Project.find(repo).open(reference=True)
+    write(task.acceptance, "hidden/test_x.py", "A, B = 'Twin', 'Oaks'\n")
+    tests, baseline = task.digests()[1], task.state().baseline
+    assert task.gives_away("Twin Oaks are two words.", tests, baseline) == []
+    task.trees.keep(f"inputs/{tests}", b"Twin Oaks\n")
+    assert task.gives_away("Twin Oaks are two words.", tests, baseline) == ["Twin Oaks"]
+    write(task.acceptance, "hidden/test_x.py", "A, B = 'Grey', 'Seal'\n")  # other tests by now
+    assert task.gives_away("Twin Oaks are two words.", task.digests()[1], baseline) == []

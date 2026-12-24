@@ -92,7 +92,10 @@ class Stage:
     def start(self, command: tuple[str, ...], **more: Any) -> subprocess.Popen[str]:
         """What an engine does: no environment, no terminal, some other directory."""
         given: dict[str, Any] = {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE}
-        given |= {"stderr": subprocess.STDOUT, "env": {}, "cwd": "/", "text": True, **more}
+        # Except for one variable, if it is set: it says that another cheeseless than the installed
+        # one is tried here, as in a second worktree or by the tests in sabotage/.
+        env = {n: os.environ[n] for n in ("PYTHONPATH",) if n in os.environ}
+        given |= {"stderr": subprocess.STDOUT, "env": env, "cwd": "/", "text": True, **more}
         self.started.append(subprocess.Popen(command, start_new_session=True, **given))
         return self.started[-1]
 
@@ -219,7 +222,10 @@ def test_hosts_that_are_not_allowed_are_refused_and_named(stage: Stage) -> None:
 )
 def test_why_a_turn_failed(stage: Stage, agent: AgentConfig, reason: str) -> None:
     outcome = stage.run(agent)
-    assert not outcome.ok and reason in outcome.reason
+    assert not outcome.ok and reason in outcome.why
+    # What the agent itself said is kept apart: a test writer's last words can be about its tests.
+    if outcome.unexplained and outcome.text:
+        assert outcome.text not in outcome.reason
 
 
 def test_nothing_an_agent_prints_can_control_the_operators_terminal(stage: Stage) -> None:
@@ -381,13 +387,15 @@ def traces(root: Path, value: str) -> list[str]:
 
 def test_a_secret_is_only_ever_in_the_box(stage: Stage, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AGENT_TOKEN", value := uuid.uuid4().hex)
-    agent = replace(shell('echo "${#AGENT_TOKEN}"; sleep 0.5'), env=("AGENT_TOKEN", "NOT_SET"))
+    text = 'echo "${#AGENT_TOKEN}"; touch up; sleep 0.5'
+    agent = replace(shell(text), env=("AGENT_TOKEN", "NOT_SET"))
     command = stage.prepare(agent)
     waiting = stage.last / "secrets.json"
     assert waiting.stat().st_mode & 0o777 == 0o600
     assert traces(stage.root, value) == ["secrets.json"]
     process = stage.start(command)
-    eventually(lambda: not waiting.exists())
+    eventually((stage.work / "up").exists)
+    assert not waiting.exists()  # and the agent is at work
     for line in Path("/proc").glob("[0-9]*/cmdline"):
         with suppress(OSError):  # it ended in the meantime
             assert value.encode() not in line.read_bytes()
@@ -585,6 +593,73 @@ def test_the_box_has_the_operators_tools(stage: Stage, tmp_path: Path) -> None:
     settings = SandboxConfig(mounts=(folder,), path=(folder,), env={"WHO": "you"})
     agent = shell(f"greet; cat {notes}; touch {notes} || echo read-only", mounts=(str(notes),))
     assert stage.run(agent, settings=settings).text == "hello you\nread meread-only"
+
+
+def test_no_setting_of_the_box_is_kept(stage: Stage) -> None:
+    """The token of a registry belongs there, for example. Programs that need it get to see it."""
+    settings = SandboxConfig(env={"REGISTRY_LOGIN": (value := uuid.uuid4().hex)})
+    command = stage.prepare(shell('echo "${#REGISTRY_LOGIN}"'), settings=settings)
+    assert traces(stage.root, value) == ["secrets.json"]
+    assert stage.start(command).wait(20) == 0 and traces(stage.root, value) == []
+    assert (stage.last / turn.TRANSCRIPT).read_text() == "32\n"
+
+
+@pytest.mark.parametrize(
+    ("variable", "value", "secret"),
+    [
+        ("SOME_API_KEY", "Zq8-0123456789-long-enough", True),
+        ("SOME_API_KEY", "sk-1234", False),  # a word like this could be anywhere
+        ("SOME_MODEL", "a-model-with-a-long-name-20261224", False),
+        ("SOME_URL", "https://gateway.example.com/0123456789abcdef0123456789/v1", False),
+        ("SOME_KEY_FILE", "short", False),
+    ],
+)
+def test_what_counts_as_a_key(
+    stage: Stage, monkeypatch: pytest.MonkeyPatch, variable: str, value: str, secret: bool
+) -> None:
+    """The rest are settings: an error message needs them, and a program may well name them."""
+    monkeypatch.setenv(variable, value)
+    agent = replace(shell(f'echo "so: ${variable}"; echo "${variable}" >&2'), env=(variable,))
+    assert turn.lent(agent) == ([value] if secret else [])
+    assert stage.run(agent).text == f"so: {'[secret]' if secret else value}"
+    assert (traces(stage.root, value) == []) == secret
+
+
+@pytest.mark.parametrize(
+    ("word", "secret"),
+    [
+        ("sk-or-v1-0123456789abcdef0123456789abcdef", True),
+        ("eyJhbGciOiJub25lIn0.eyJleHAiOjE3OTh9.c2lnbmF0dXJlc2lnbmF0dXJl", True),
+        ("/home/olga/.local/share/tool/versions/0123456789abcdef0123", False),
+        ("https://gateway.example.com/0123456789abcdef0123456789/v1", False),
+        ("some-vendor/a-model-with-a-long-name-20261224-thinking", False),
+    ],
+)
+def test_what_counts_as_a_key_in_a_login_file(stage: Stage, word: str, secret: bool) -> None:
+    """Such a file has other things in it as well."""
+    login = stage.root / "login.json"
+    login.write_text(json.dumps({"it": word}))
+    agent = replace(shell("true"), files={".tool/login.json": str(login)})
+    assert turn.lent(agent) == ([word] if secret else [])
+
+
+# -- the test writer -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("driver", "flags"),
+    [("claude", ["--setting-sources", "user"]), ("codex", ["-c", "project_doc_max_bytes=0"])],
+)
+def test_the_cli_of_a_test_writer_is_told_to_leave_the_project_out(
+    stage: Stage, driver: str, flags: list[str]
+) -> None:
+    """What the flags do is tried with the real ones, see tests/isolation."""
+    agent = AgentConfig("fake", driver, ("sh",))
+    given = {}
+    for role in ("test-writer", "reference", "coder"):
+        stage.prepare(agent, role=role)
+        given[role] = " ".join(json.loads((stage.last / "ticket.json").read_text())["argv"])
+    assert {role for role, argv in given.items() if " ".join(flags) in argv} == {"test-writer"}
 
 
 # -- the real thing ------------------------------------------------------------------------

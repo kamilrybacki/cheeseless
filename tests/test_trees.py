@@ -14,9 +14,10 @@ import socket
 import stat
 import subprocess
 import tempfile
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -283,6 +284,30 @@ def test_a_file_a_folder_and_a_link_can_change_places(trees: Trees, work: Path) 
 
 
 # -- hostile workspaces --------------------------------------------------------------------
+
+
+def test_secret_texts_are_in_no_list_of_processes(
+    trees: Trees, work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Everybody on this machine can read the arguments of a command."""
+    (work / "deep").mkdir()
+    (work / "deep" / "a b.txt").write_text("one\nwith a Quiet Harbour in it\n")
+    (work / "data.bin").write_bytes(b"\0\xff grey_seal \0")
+    tree = trees.snapshot(work)
+    arguments: list[str] = []
+    works = subprocess.run
+
+    def run(argv: Sequence[str], **more: Any) -> Any:
+        arguments.extend(argv)
+        return works(argv, **more)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    texts = ["Quiet Harbour", "grey_seal", "-e", "nowhere"]
+    assert trees.mentioned(tree, texts) == ["Quiet Harbour", "grey_seal"]
+    assert trees.holding(tree, texts) == ["data.bin", "deep/a b.txt"]
+    assert trees.holding(tree, ["quiet harbour"]) == trees.holding(tree, []) == []
+    assert "grep" in arguments
+    assert not [word for word in arguments if "Quiet" in word or "grey" in word]
 
 
 @pytest.fixture
@@ -790,7 +815,7 @@ def test_a_diff_shows_everything(trees: Trees, work: Path) -> None:
     old = trees.snapshot(work)
     write(work, {"spec.md": "one\nzwei\n", "żółć.md": "new\n", "bin": b"\0\2"})
     diff = trees.diff(old, trees.snapshot(work)).splitlines()
-    for line in ("-two", "+zwei", "+++ b/żółć.md", "+new", "Binary files a/bin and b/bin differ"):
+    for line in ("-two", "+zwei", "+++ b/żółć.md", "+new", "-\0\1", "+\0\2"):
         assert line in diff
     assert trees.diff(old, old) == ""
 

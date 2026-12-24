@@ -143,3 +143,19 @@ def test_help(candidate):
     asked = world.prompts(WRITER)[1]
     assert "'usage: slug.py [--sep X]'" in asked and "leave it as it is" in asked
     assert len(world.prompts(WRITER)) == 2
+
+
+def test_the_test_writer_hears_when_its_tests_are_to_be_run_in_another_way(world: World) -> None:
+    """Its session has a brief about pytest, and one line in the contract does not explain more."""
+    world.play(WRITER, writes(HIDDEN, TESTS))
+    world.run(one=True)
+    turn = {"type": "turn", "role": WRITER, "ok": True, "agent": f"scripted-{WRITER}"}
+    turn |= {"session": "1", "spec": world.state.spec, "delivered": [], "seconds": 1}
+    world.task.journal.append("by hand", [turn])  # from now on it has a session to go on with
+    for criteria in (CRITERIA + "# more\n", CRITERIA + "tests: [sh, hidden/run.sh]\n"):
+        world.contract(criteria=criteria)
+        world.run(one=True)
+    first, changed, other = world.prompts(WRITER)
+    assert "You are the test writer" in first and "candidate.run(" in first
+    assert "You are the test writer" not in changed and "+# more" in changed
+    assert "You are the test writer" in other and "`candidate ARGS...` is a command" in other

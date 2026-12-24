@@ -39,8 +39,10 @@ Herdr has to be running; cheeseless does not start it.
 - **Where the panes are.** If you start cheeseless in a Herdr pane, the task gets a tab called
   `cheeseless TASK` in the same workspace. If you start it anywhere else, the task gets a
   workspace with that name. It is in your default session, unless `HERDR_SESSION` names another.
-- **What you see.** Every role has its own pane and keeps it from turn to turn. The title says
-  which turn it was and how it ended, and the sidebar lists the roles that are working.
+- **What you see.** Every role is an agent of its own in Herdr, with its own pane, which it keeps
+  from turn to turn, and a line in the sidebar while it works. The title says which turn it was and
+  how it ended. The pane shows what the agent does as it happens. It is not the window that
+  `claude` or `codex` opens when you start it yourself.
 - **What it leaves alone.** Your focus never moves, and cheeseless only uses panes that it made.
   Rename one of them and it is yours: the role gets a new one.
 - **What you type there** does not reach the agent; `cheeseless tell` does.

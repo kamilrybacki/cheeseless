@@ -98,8 +98,8 @@ def test_what_is_not_understood_is_an_error_and_not_the_end(world: World) -> Non
     assert json.loads(client.out.getvalue())["error"]["code"] == -32700
     assert client.ask("resources/list")["error"]["code"] == -32601
     assert client.ask("tools/call", {"name": "freeze"})["error"]["code"] == -32602
-    soon = client.ask("tools/call", {"name": "step", "arguments": {"wait": "soon"}})
-    assert soon["error"]["code"] == -32603 and "soon" in soon["error"]["message"]
+    odd = client.ask("tools/call", {"name": "status", "arguments": [1]})
+    assert odd["error"]["code"] == -32603 and "cheeseless failed" in odd["error"]["message"]
     assert client.ask("ping")["result"]
 
 
@@ -146,9 +146,10 @@ def test_a_task_through_tools(world: World) -> None:
     ready_to_lock(world)
     ready = client.call("status")
     assert ready["structuredContent"]["needs"]["kind"] == "approval"
-    assert 'call `approve(by="NAME")`' in ready["structuredContent"]["next"]
+    name = ready["structuredContent"]["needs"]["tests"]
+    assert f'call `approve(tests="{name}", by="NAME")`' in ready["structuredContent"]["next"]
     assert ready["structuredContent"]["next"] in said(ready)
-    assert "approved by Kamil" in said(client.call("approve", by="Kamil"))
+    assert "approved by Kamil" in said(client.call("approve", tests=name, by="Kamil"))
     assert client.call("log", last=1)["structuredContent"]["happened"][0].endswith("locked")
 
 
@@ -188,7 +189,10 @@ def test_one_server_for_several_projects(world: World, tmp_path: Path) -> None:
         ("`cheeseless step --more` allows", "`step(more=true)` allows"),
         ('run `cheeseless tell coder "..."`', 'call `tell(role="coder", text="...")`'),
         ("run `cheeseless log --turn 7 --hidden`", "call `log(turn=7, hidden=true)`"),
-        ("run `cheeseless approve --by NAME`", 'call `approve(by="NAME")`'),
+        (
+            "run `cheeseless approve 01234567 --by NAME`",  # an id, although it looks like a number
+            'call `approve(tests="01234567", by="NAME")`',
+        ),
         ("`cheeseless assign coder AGENT`", '`assign(role="coder", agent="AGENT")`'),
         ("`cheeseless doctor` checks", "`cheeseless doctor` checks"),
         ("`git diff a b` and `run`", "`git diff a b` and `run`"),

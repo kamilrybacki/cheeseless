@@ -32,7 +32,8 @@ program is ready.
    wrong or the description is unclear. That gets sorted out before the real work begins.
 4. **You approve.** You see how many tests each point has and every change to your description. You can
    read the tests, too.
-5. **The coder writes the program.** After each attempt it hears which points pass and which fail.
+5. **The coder writes the program.** After each attempt it hears which points pass and which fail, and what
+   the test writer has to say about that kind of mistake.
 6. **You get a branch**: a version of your project with the new program and its tests in it, on your own
    computer. Look at it, and merge it when you like it.
 
@@ -45,7 +46,8 @@ needed 35 seconds, and all 112 tests passed at its first attempt.
 
 - **The tests are out of reach.** Until the branch exists they are in a folder on your computer that
   neither the reference nor the coder can open. They are not in your project, not in its history and not
-  published anywhere.
+  published anywhere. [What keeps them apart](docs/isolation.md) is tested with every change of cheeseless,
+  attacks included.
 - **The tests mean something.** For every new point, some of them have to fail on your project as it is
   now and on a program that does nothing. All of them have to pass, twice, on the program of the
   reference.
@@ -59,12 +61,15 @@ needed 35 seconds, and all 112 tests passed at its first attempt.
 ## Start
 
 You need Linux, Python 3.12 or newer, git, [bubblewrap](https://github.com/containers/bubblewrap) and an
-agent for the command line that you are logged in to: `claude` or `codex`.
+agent for the command line that you are logged in to: `claude` or `codex`. For another one, such as Pi, you
+add [a few lines of settings](docs/reference.md#another-agent). Your project can be written in any language,
+and [so can the tests](docs/reference.md#in-another-language).
 
 ```sh
 uv tool install git+https://github.com/kamilrybacki/cheeseless
-cheeseless init      # writes your settings to ~/.config/cheeseless/config.toml
-cheeseless doctor    # checks this computer and says how to fix what is missing
+cheeseless init             # writes your settings to ~/.config/cheeseless/config.toml
+cheeseless doctor           # checks this computer and says how to fix what is missing
+cheeseless skills install   # teaches your agent when and how to use it
 ```
 
 There is no key to copy. If `claude` or `codex` works in your terminal, cheeseless uses the same login. An
@@ -75,7 +80,11 @@ Go to your project and tell your agent:
 
 > Run `cheeseless guide` and follow it. I want …
 
-It can use the command line or MCP, a standard way to plug tools into agents. In Claude Code that is
+With the [skills](docs/skills.md) installed, "Use cheeseless. I want …" will do.
+
+Your agent can use the command line or MCP, a standard way to plug tools into agents. Codex needs MCP,
+because the sandbox of its shell does not let cheeseless start boxes:
+`codex mcp add cheeseless -- cheeseless mcp`. In Claude Code it is
 `claude mcp add cheeseless -- cheeseless mcp`; other clients take:
 
 ```json
@@ -103,8 +112,11 @@ does.
 
 - [What is test gaming?](docs/gaming.md) The tricks, with examples, and what happens to them here
 - [How it works](docs/how-it-works.md): who does what, who sees what, and the words you will meet
+- [What keeps them apart](docs/isolation.md): the boxes, how they are tested, and where it ends
 - [Using cheeseless](docs/using.md): one feature from the first sentence to the branch
-- [Reference](docs/reference.md): commands, settings, files
+- [Skills](docs/skills.md): what your agent can learn about cheeseless, and a plugin for Claude Code and
+  Codex
+- [Reference](docs/reference.md): commands, settings, logins, files
 - [Engines](docs/engines.md): where the agents run, for example in [Herdr](https://herdr.dev) or tmux
 - [CI](docs/ci.md): the same tests on every pull request
 - [Inside cheeseless](docs/architecture.md): for people who want to change it, with the rules in

@@ -10,7 +10,7 @@ from typing import Any
 
 from cheeseless import engines
 from cheeseless import loop as loops
-from cheeseless.config import BUILTIN, AgentConfig, Config, EngineConfig
+from cheeseless.config import BUILTIN, AgentConfig, Config, EngineConfig, SandboxConfig
 from cheeseless.project import Project, Task
 from cheeseless.state import AGENTS, CODER, REFERENCE, WRITER, Limits, State, Step
 
@@ -106,6 +106,7 @@ class World:
         self.limits: dict[str, Any] = {"review_after": 2, "turn_minutes": 1, "suite_minutes": 2}
         self.reference = True
         self.hosts: tuple[str, ...] = ()
+        self.sandbox = SandboxConfig()  # the operator's own tools
 
     def git(self, *args: str) -> str:
         done = subprocess.run(["git", *args], cwd=self.repo, capture_output=True, text=True)
@@ -148,6 +149,7 @@ class World:
             roles=agents,
             agents={agent.name: agent for agent in agents.values()},
             engine=EngineConfig("process"),
+            sandbox=self.sandbox,
             limits=Limits(**self.limits),
             reference=self.reference,
         )
@@ -158,7 +160,7 @@ class World:
 
     @property
     def task(self) -> Task:
-        return self.project.task() or self.project.open(reference=self.reference)
+        return self.project.task(latest=True) or self.project.open(reference=self.reference)
 
     @property
     def state(self) -> State:

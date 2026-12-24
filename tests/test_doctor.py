@@ -45,6 +45,15 @@ def test_a_machine_that_is_ready(world: World, capsys: pytest.CaptureFixture[str
     assert not any(line.startswith("FAIL") for line in lines) and lines[-1] == "Ready."
 
 
+@pytest.mark.parametrize(("uid", "level"), [(0, "warn"), (1000, "ok")])
+def test_root_is_warned(
+    world: World, monkeypatch: pytest.MonkeyPatch, uid: int, level: str
+) -> None:
+    monkeypatch.setattr(doctor, "has_overlay", lambda: True)
+    monkeypatch.setattr(doctor.os, "geteuid", lambda: uid)
+    assert find(world, "boxes").level == level
+
+
 def test_ubuntu_that_forbids_boxes(
     world: World,
     tmp_path: Path,

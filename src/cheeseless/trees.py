@@ -58,9 +58,16 @@ def _run(argv: Sequence[str], env: Mapping[str, str] | None, cwd: Path, data: by
     except OSError as exc:
         raise GitError(f"cannot run git in {cwd}: {exc}") from exc
     if done.returncode != 0:
-        reason = done.stderr.decode(errors="replace").strip()
-        raise GitError(f"git {argv[0]}: {reason or f'exit {done.returncode}'}")
+        # Every line but the first is moved in: a file name in there can hold line breaks and words.
+        reason = done.stderr.decode(errors="replace").strip().replace("\n", "\n    ")
+        name = next((a for a in argv if not a.startswith("-") and "=" not in a), "git")
+        raise GitError(f"git {name}: {reason or f'exit {done.returncode}'}")
     return done.stdout
+
+
+# A repository that came from somewhere may bring settings of its own, and git runs the commands in
+# them whenever somebody looks at it. The operator's hooks are not for us either.
+_NOTHING_RUNS = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
 
 
 def _clean_env() -> dict[str, str]:
@@ -75,10 +82,36 @@ def _text(path: bytes) -> str:
     return path.decode(errors="backslashreplace")
 
 
+def _parts(path: str) -> list[str]:
+    """The names in ``path``, as a file system that ignores case would compare them."""
+    return [part.casefold() for part in path.split("/") if part not in ("", ".")]
+
+
+def reaches(path: str, places: Sequence[str]) -> bool:
+    """Is the file or link at ``path`` one of ``places``, inside of one, or on the way to one?
+
+    Whole names count: ``.GitHub/x`` is in ``.github/``, ``.githubbed`` is not. A link called
+    ``.github`` is, and so is a link ``infra`` for ``infra/prod/``: it brings another one along.
+    """
+    names = _parts(path)
+    return any(all(a == b for a, b in zip(names, _parts(p), strict=False)) for p in places)
+
+
+def rewrites(path: str) -> bool:
+    """Does git take orders from ``path`` to change files whenever it checks them out?"""
+    return ".gitattributes" in _parts(path)
+
+
 def find_repository(path: Path) -> Path:
     """The top of the operator's repository, asked with the operator's own configuration."""
-    top = _run(["rev-parse", "--show-toplevel"], None, path)
+    top = _run([*_NOTHING_RUNS, "rev-parse", "--show-toplevel"], None, path)
     return Path(os.fsdecode(top.removesuffix(b"\n")))
+
+
+def history_of(repo: Path) -> Path:
+    """Where a repository keeps its history. For a worktree that is somewhere else."""
+    found = _run(["rev-parse", "--git-common-dir"], None, repo)
+    return repo / os.fsdecode(found.removesuffix(b"\n"))
 
 
 class Trees:
@@ -126,7 +159,7 @@ class Trees:
         self, *args: str, data: bytes = b"", more: Mapping[str, str] | None = None
     ) -> bytes:
         """git in the operator's repository, with the operator's own configuration."""
-        return _run(args, {**os.environ, **(more or {})}, self.repo, data)
+        return _run((*_NOTHING_RUNS, *args), {**os.environ, **(more or {})}, self.repo, data)
 
     def _ask(self, *args: str) -> str:
         """The one line that git answers about the operator's repository."""
@@ -171,15 +204,47 @@ class Trees:
         self._copy(self._git, self._objects, self._their_objects, "--no-walk", commit)
         return commit
 
+    def roots(self, commit: str) -> list[str]:
+        """The first commits of the history that led to ``commit``: whose repository this is."""
+        return self._theirs("rev-list", "--max-parents=0", commit).decode().split()[:5]
+
+    def known(self, commits: Sequence[str]) -> bool:
+        """Does the operator's repository have one of ``commits``?"""
+        asked = "".join(f"{commit}\n" for commit in commits).encode()
+        answers = self._theirs("cat-file", "--batch-check", data=asked).splitlines()
+        return any(not answer.endswith(b" missing") for answer in answers)
+
     def dirty(self) -> list[str]:
         """What differs from the last commit in the operator's checkout, except acceptance tests.
 
         A task starts from the commit, so none of this is part of it.
         """
         args = ("status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=normal")
-        raw = self._theirs(*args, more={"GIT_OPTIONAL_LOCKS": "0"})  # or it rewrites the index
+        more = {"GIT_OPTIONAL_LOCKS": "0", **self._without_filters()}  # or it rewrites the index
+        # It does not look into submodules, which have settings of their own. Agents get an empty
+        # directory in the place of each.
+        raw = self._theirs(*args, "--ignore-submodules=dirty", more=more)
         paths = [_text(record[3:]) for record in raw.split(b"\0") if record]
         return [path for path in paths if not path.startswith(f"{ACCEPTANCE}/")]
+
+    def _without_filters(self) -> dict[str, str]:
+        """Variables that switch off the filters which the repository itself brings: git runs their
+        commands to find out whether a file that somebody touched has changed. Those in the
+        operator's own settings, such as git-lfs, stay."""
+        asked = ("config", "-z", "--show-scope", "--name-only", "--get-regexp", r"^filter\.")
+        try:
+            words = os.fsdecode(self._theirs(*asked)).split("\0")
+        except GitError:  # there are none
+            return {}
+        found = zip(words[::2], words[1::2], strict=False)
+        names = {key.rpartition(".")[0] for scope, key in found if scope in ("local", "worktree")}
+        off = [(f"{name}.{key}", "") for name in sorted(names) for key in ("clean", "process")]
+        off += [(f"{name}.required", "false") for name in sorted(names)]
+        first = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+        more = {"GIT_CONFIG_COUNT": str(first + len(off))}
+        for number, (key, value) in enumerate(off, first):
+            more |= {f"GIT_CONFIG_KEY_{number}": key, f"GIT_CONFIG_VALUE_{number}": value}
+        return more
 
     def subtree(self, tree: str, path: str) -> str:
         """The tree at ``path`` inside ``tree``; the empty tree when there is none."""
@@ -201,9 +266,11 @@ class Trees:
 
     def files(self, tree: str) -> dict[str, bytes]:
         """Path to content for every regular file in ``tree`` that is not :meth:`huge`."""
-        out: dict[str, bytes] = {}
         without = {*self.huge(tree), *self.odd_entries(tree)}
-        entries = [entry for entry in self._entries(tree) if _text(entry[2]) not in without]
+        return self._contents([e for e in self._entries(tree) if _text(e[2]) not in without])
+
+    def _contents(self, entries: Sequence[tuple[str, str, bytes]]) -> dict[str, bytes]:
+        out: dict[str, bytes] = {}
         wanted = "".join(f"{oid}\n" for _, oid, _ in entries).encode()
         raw = self._git("cat-file", "--batch", data=wanted)
         at = 0
@@ -231,13 +298,25 @@ class Trees:
 
     def mentioned(self, tree: str, texts: Sequence[str]) -> list[str]:
         """Those of ``texts`` that are somewhere in the files of ``tree``, on one line."""
-        wanted = [arg for text in texts for arg in ("-e", text)]
-        try:
-            found = self._git("grep", "-a", "-h", "-o", "-F", *wanted, tree) if wanted else b""
-        except GitError:  # git's way to say that there is none
-            return []
+        # -w: a lock file has every short number somewhere inside a longer one.
+        found = self._grep(tree, texts, "-h", "-o", "-w")
         lines = set(found.decode(errors="replace").splitlines())
         return [text for text in texts if any(text in line for line in lines)]
+
+    def holding(self, tree: str, texts: Sequence[str]) -> list[str]:
+        """The files of ``tree`` that have any of ``texts`` in them."""
+        found = self._grep(tree, texts, "-l", "-z").split(b"\0")
+        return [_text(path.split(b":", 1)[1]) for path in found if path]
+
+    def _grep(self, tree: str, texts: Sequence[str], *how: str) -> bytes:
+        """The texts are secrets, so git reads them where no list of processes shows them."""
+        if not texts:
+            return b""
+        try:
+            data = "\n".join(texts).encode(errors="surrogateescape")
+            return self._git("grep", "-a", "-F", *how, "-f", "-", tree, data=data)
+        except GitError:  # git's way to say that there is none
+            return b""
 
     def nested(self, tree: str) -> list[str]:
         """Repositories inside ``tree``: their paths are in it, their files are not."""
@@ -247,14 +326,36 @@ class Trees:
         """Links and nested repositories: everything that is not a plain file."""
         return [_text(path) for mode, _oid, path in self._entries(tree) if mode in (_LINK, _MODULE)]
 
+    def links(self, tree: str) -> dict[str, str]:
+        """Path of every link in ``tree`` to the path where it leads, both seen from the top."""
+        found = self._contents([entry for entry in self._entries(tree) if entry[0] == _LINK])
+        return {
+            path: os.path.normpath(os.path.join(os.path.dirname(path), _text(target)))
+            for path, target in found.items()
+        }
+
     def changed(self, old: str, new: str) -> list[str]:
         raw = self._git("diff-tree", "-r", "-z", "--name-only", "--no-renames", old, new)
         return [_text(path) for path in raw.split(b"\0") if path]
 
-    def diff(self, old: str, new: str) -> str:
-        return self._git("diff-tree", "-p", "--no-color", old, new).decode(errors="replace")
+    def diff(self, old: str, new: str, *paths: str) -> str:
+        # As text whatever it holds: with a NUL byte git would only say that something changed.
+        raw = self._git("diff-tree", "-p", "--text", "--no-color", old, new, "--", *paths)
+        return raw.decode(errors="replace")
+
+    def kept(self, name: str) -> bytes:
+        """What :meth:`keep` has put away under this name, or nothing."""
+        try:
+            return self._git("cat-file", "blob", f"refs/kept/{name}")
+        except GitError:
+            return b""
 
     # -- writing -------------------------------------------------------------------------
+
+    def keep(self, name: str, data: bytes) -> None:
+        """Put away something that belongs to a version, under a name of its own."""
+        blob = self._git("hash-object", "-w", "--stdin", data=data).decode().strip()
+        self._git("update-ref", f"refs/kept/{name}", blob)
 
     def snapshot(
         self, directory: Path, base: str = "", *, skip: str = "", ignore: Sequence[str] = ()

@@ -101,6 +101,13 @@ def test_a_public_test_counts_and_is_shown_in_full() -> None:
     assert found == Verdict(public=(FREE,)) and not found.passed
 
 
+def test_a_hint_that_nobody_has_checked_is_not_passed_on() -> None:
+    known, new = made("a", "failed", hint="tabs"), made("b", "failed", hint="SECRET")
+    run = Report((known, new))
+    assert results.only_checked(run, {"tabs"}) == Report((known, replace(new, hint="")))
+    assert not any(test.hint for test in results.only_checked(run, ()).tests)
+
+
 # -- tests that are not worth running --------------------------------------------------------
 
 MALFORMED = {
@@ -155,12 +162,35 @@ def test_tests_that_prove_nothing_are_named(
     assert [text[: len(e)] for text, e in zip(found, expected, strict=True)] == expected
 
 
+def test_the_tests_have_to_be_the_same_in_every_run() -> None:
+    """Otherwise a verdict could come from tests that nobody has checked."""
+    first = Report((made("a"), made("b"), made("c"), OPEN))
+    checked = results.named(first)
+    assert results.other_tests(checked, first) == []
+    failed = Report(tuple(replace(test, outcome="failed") for test in reversed(first.tests)))
+    assert results.other_tests(checked, failed) == []
+    second = Report((made("a"), made("b", criteria="names"), OPEN, made("d")))
+    where = "hidden/test_SECRET.py::test_"
+    assert results.other_tests(checked, second) == [
+        f"{where}c is missing",
+        f"{where}d is new",
+        f"{where}b was for rows and is for names now",
+    ]
+    assert results.other_tests(checked, Report(timed_out=True)) == []  # it did not get that far
+    assert results.other_tests({}, first) == []  # checked by an older version
+
+
+def test_what_the_program_was_given() -> None:
+    calls = (Call(("--sum", "a b"), "x\n1", 0, "", ""), Call(("--sum",), "", 0, "", ""))
+    report = Report((replace(made("a"), calls=calls),), calls=(Call(("last",), "", 0, "", ""),))
+    assert results.given(report).split("\n") == ["--sum", "a b", "x", "1", "", "last"]
+
+
 def test_flaky_tests_are_those_with_two_different_outcomes() -> None:
-    first = Report((made("a"), made("b"), made("c", "failed"), made("d", "failed", hint="tabs")))
+    first = Report((made("a"), made("b"), made("c", "failed"), made("d", "failed")))
     second = Report((made("d", "failed"), made("c"), made("b", "not run"), made("a"), made("e")))
     assert results.flaky(first, first) == []
     assert results.flaky(first, second) == [made(name).id for name in "cbe"]
-    assert list(results.hints(first)) == [(made("d").id, "tabs")]
 
 
 # -- a program that does not work at all -------------------------------------------------------

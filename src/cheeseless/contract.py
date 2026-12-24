@@ -24,7 +24,7 @@ _NAME = "use up to 64 lowercase letters, digits and '-', such as"
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 _RESERVED_ENV = frozenset({"PATH", "HOME"})
 _HALF_A_CHARACTER = re.compile("[\ud800-\udfff]")
-_TOP_KEYS = ("task", "run", "build", "env", "criteria")
+_TOP_KEYS = ("task", "run", "build", "tests", "env", "criteria")
 _CRITERION_KEYS = ("id", "description", "examples", "regression")
 _BOOLEANS = {"true": True, "yes": True, "on": True, "false": False, "no": False, "off": False}
 
@@ -54,6 +54,12 @@ class Contract:
     run: tuple[str, ...]
     build: tuple[tuple[str, ...], ...] = ()
     env: Mapping[str, str] = field(default_factory=dict)
+    tests: tuple[str, ...] = ()  # the command that runs the hidden tests; without one, pytest does
+
+    @property
+    def commands(self) -> tuple[tuple[str, ...], ...]:
+        """Everything that is started in a box, so that its tool has to be in there."""
+        return (*self.build, self.run, *([self.tests] if self.tests else []))
 
     @property
     def ids(self) -> tuple[str, ...]:
@@ -205,14 +211,20 @@ def _criterion(item: object, where: str, problems: list[str]) -> Criterion:
     return Criterion(cid, description, examples, _BOOLEANS.get(regression, False))
 
 
+def _task(value: object) -> str:
+    """``value`` if it can be the name of a task, or ""."""
+    right = isinstance(value, str) and _ID.fullmatch(value) and not value.endswith(".lock")
+    return str(value) if right else ""
+
+
 def _contract(data: Mapping[str, object], spec: str, problems: list[str]) -> Contract:
     problems += _unknown(data, _TOP_KEYS, "the file")
-    task = data.get("task")
-    if not isinstance(task, str) or not _ID.fullmatch(task) or task.endswith(".lock"):
-        problems.append(f"task is {_shown(task)}: {_NAME} 'csv-export'")
-        task = ""
+    task = _task(data.get("task"))
+    if not task:
+        problems.append(f"task is {_shown(data.get('task'))}: {_NAME} 'csv-export'")
     run = _argv(data.get("run"), "run", problems)
     build = _build(data.get("build") or [], problems)
+    tests = _argv(data["tests"], "tests", problems) if data.get("tests") else ()
     env = _env(data.get("env") or {}, problems)
     items = data.get("criteria")
     if not isinstance(items, list) or not items:
@@ -225,7 +237,13 @@ def _contract(data: Mapping[str, object], spec: str, problems: list[str]) -> Con
         for i, cid in enumerate(ids)
         if cid and ids.index(cid) != i
     ]
-    return Contract(task, spec, tuple(criteria), run, build, env)
+    return Contract(task, spec, tuple(criteria), run, build, env, tests)
+
+
+def named(criteria_yaml: str) -> str:
+    """The task that a contract is about, or "". The rest of it may be half-written."""
+    data = _load(criteria_yaml, []) if len(criteria_yaml) <= MAX_CONTRACT_CHARS else None
+    return _task(data.get("task")) if isinstance(data, dict) else ""
 
 
 def parse(criteria_yaml: str, spec: str) -> Contract:

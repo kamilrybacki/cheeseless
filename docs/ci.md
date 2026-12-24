@@ -36,8 +36,8 @@ Add it when the first branch is merged, or together with it: a commit without `a
 Pin the last line to a commit you trust (`...cheeseless@<commit>`). It needs no secrets, so it is safe on
 pull requests from strangers.
 
-Boxes see `/usr` and nothing else of the computer. If your project's tools live elsewhere, or its build
-downloads packages, write settings before the last step, as you would at home:
+Boxes see `/usr` and nothing else of the computer. If the tools of your project or of its tests live
+elsewhere, or the build downloads packages, write settings before the last step, as you would at home:
 
 ```yaml
       - run: |

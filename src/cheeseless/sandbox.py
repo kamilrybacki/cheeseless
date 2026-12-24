@@ -2,7 +2,8 @@
 
 Agents, builds, the hidden tests and the program under test all use the same wrapper. They
 differ only in what is mounted. Every box has its own user, PID, IPC, UTS and network
-namespaces, no capabilities, a clean environment and a loopback with nothing behind it.
+namespaces, no capabilities, a clean environment and a loopback with nothing behind it. The parts
+of the kernel that know no namespaces are out of reach, see ``seccomp.py``.
 
 Paths inside are fixed (``/work``, ``/home/agent``), so an agent's session, a virtualenv and
 the built program all see the same absolute paths in every box they appear in.
@@ -17,7 +18,9 @@ from __future__ import annotations
 
 import errno
 import os
+import platform
 import re
+import resource
 import select
 import selectors
 import shutil
@@ -33,6 +36,8 @@ from functools import cache
 from pathlib import Path
 from typing import IO, Literal
 
+from cheeseless import seccomp
+
 WORK = "/work"
 HOME = "/home/agent"
 INSIDE = "/cheeseless"  # our own scripts that run inside a box
@@ -44,8 +49,16 @@ _LAST_BREATH_MS = 10_000  # how long a killed box may take to be gone
 _SYSTEM = ("/bin", "/sbin", "/lib", "/lib32", "/lib64")
 _ETC = (
     *("/etc/alternatives", "/etc/ld.so.cache", "/etc/localtime", "/etc/nsswitch.conf"),
-    *("/etc/ssl", "/etc/ca-certificates", "/etc/pki"),
+    # Certificates, and never the directories around them: those hold private keys as well.
+    *("/etc/ssl/certs", "/etc/ssl/cert.pem", "/etc/ssl/openssl.cnf", "/etc/ca-certificates"),
+    *(
+        "/etc/pki/ca-trust",
+        "/etc/pki/tls/certs",
+        "/etc/pki/tls/cert.pem",
+        "/etc/pki/tls/openssl.cnf",
+    ),
 )
+_DEVICES = tuple(f"/dev/{name}" for name in ("null", "zero", "full", "random", "urandom", "tty"))
 _FILES = {  # programs such as Node fail when the current user has no entry
     "/etc/passwd": f"agent:x:1000:1000:agent:{HOME}:/bin/bash\n",
     "/etc/group": "agent:x:1000:\n",
@@ -89,6 +102,32 @@ class Done:
     copying: float = field(default=0.0, compare=False)  # seconds, see _materialised
 
 
+def seen_by_all(path: Path) -> bool:
+    """Is ``path`` in the part of this machine that every box shows?"""
+    shown = (Path(top).resolve() for top in ("/usr", *_SYSTEM))
+    return any(path.resolve().is_relative_to(top) for top in shown)
+
+
+def clear(path: Path) -> None:
+    """Remove whatever is at ``path``. An agent may have been there: links are not followed, and
+    directories may be locked, or nested deeper than Python can go."""
+    if path.is_dir() and not path.is_symlink():
+        subprocess.run(["chmod", "-R", "u+rwx", "--", path], capture_output=True)
+    done = subprocess.run(["rm", "-rf", "--", path], capture_output=True)
+    if done.returncode != 0:
+        raise OSError(f"cannot remove {path}: {done.stderr.decode(errors='replace').strip()}")
+
+
+@contextmanager
+def scratch(parent: Path | None = None, prefix: str = "tmp") -> Iterator[Path]:
+    """A directory for a while. What runs in it may dig deeper than ``tempfile`` can clean up."""
+    place = Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
+    try:
+        yield place
+    finally:
+        clear(place)
+
+
 def find_bwrap() -> str:
     found = shutil.which("bwrap")
     if found is None:
@@ -110,6 +149,11 @@ def interpreter() -> tuple[str, tuple[Mount, ...]]:
 
 def _options(box: Box) -> list[str]:
     args = ["--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent"]
+    # Its own session, so that a program which signals its process group (kill(0), kill(-1)) ends
+    # itself and not bubblewrap: its exit code is then an ordinary result, and the coder is told
+    # that its program is wrong rather than the operator that this machine is. It also keeps a
+    # program from pushing characters into a shared terminal (TIOCSTI).
+    args += ["--new-session"]
     args += ["--uid", "1000", "--gid", "1000", "--hostname", "box", "--cap-drop", "ALL"]
     args += ["--ro-bind", "/usr", "/usr"]
     for top in _SYSTEM:
@@ -119,7 +163,11 @@ def _options(box: Box) -> list[str]:
             args += ["--ro-bind", top, top]
     for path in _ETC:
         args += ["--ro-bind-try", path, path]
-    args += ["--proc", "/proc", "--dev", "/dev", "--dir", HOME]
+    # Nothing there is for writing. If root started cheeseless, a box could else change settings of
+    # the whole machine in /proc/sys: one of them names a program that the kernel runs as root.
+    args += ["--proc", "/proc", "--remount-ro", "/proc", "--dev", "/dev", "--dir", HOME]
+    if os.path.exists("/proc/keys"):  # names the keys of the operator's session
+        args += ["--ro-bind", "/dev/null", "/proc/keys"]
     args += ["--size", _TMP_BYTES, "--tmpfs", "/tmp"]  # noqa: S108 - the box's own tmpfs
     for mount in box.mounts:
         source = str(mount.source)
@@ -133,12 +181,33 @@ def _options(box: Box) -> list[str]:
     return [*args, "--chdir", box.cwd]
 
 
-def _memory(text: str) -> int:
+def _memory(data: bytes) -> int:
     """A file that is only a descriptor, so there is nothing to clean up."""
     fd = os.memfd_create("cheeseless")
-    os.write(fd, os.fsencode(text))
+    os.write(fd, data)
     os.lseek(fd, 0, os.SEEK_SET)
     return fd
+
+
+def _reset_devices() -> None:
+    """Undo what an earlier box did to the devices that all of them share with this machine.
+
+    Their times are open to everybody, and root's boxes own them, so a box could leave a message
+    there for the next one. bubblewrap can only make them read-only together with unusable.
+    """
+    for path in _DEVICES:
+        with suppress(OSError):  # what we may not change, no box of ours could
+            os.utime(path)
+            os.chmod(path, 0o666)  # noqa: S103 - as on every Linux
+
+
+def _filter() -> bytes:
+    machine = platform.machine()
+    try:
+        return seccomp.program(machine)
+    except KeyError:
+        known = ", ".join(seccomp.MACHINES)
+        raise SandboxError(f"boxes are not ready for {machine} processors, only {known}") from None
 
 
 class Process:
@@ -157,18 +226,23 @@ class Process:
     ) -> None:
         self._command = command[0]
         self._report: dict[bytes, bytes] | None = None
-        bwrap = find_bwrap()
+        bwrap, calls = find_bwrap(), _filter()
+        # What crashes in a box may have keys or hidden inputs in its memory, and /work is where a
+        # core dump would go: into the project.
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
         self._status, status = os.pipe()
         handed = [status]
         try:
-            args = ["--json-status-fd", str(status)]
+            handed.append(_memory(calls))
+            args = ["--json-status-fd", str(status), "--seccomp", str(handed[-1])]
             for path, text in _FILES.items():
-                handed.append(_memory(text))
+                handed.append(_memory(text.encode()))
                 args += ["--file", str(handed[-1]), path]
             args += _options(box)
             if any("\0" in arg for arg in args):  # it would smuggle in options of its own
                 raise ValueError("a path or an environment variable contains a NUL byte")
-            handed.append(_memory("".join(f"{arg}\0" for arg in args)))
+            handed.append(_memory(os.fsencode("".join(f"{arg}\0" for arg in args))))
+            _reset_devices()
             # The box's environment travels with the options. In bubblewrap's own environment
             # an LD_PRELOAD from the contract would run code outside the box, and in its
             # arguments every user of this machine could read an agent's key.
@@ -206,8 +280,9 @@ class Process:
         """End the box. Returns when its last process is gone and can no longer write anywhere.
 
         The whole process group is killed, because a box that is still being set up does not
-        notice the death of its parent. It is over when the first process of its PID namespace
-        is: the kernel lets that one go last.
+        notice the death of its parent. With ``--new-session`` the box runs in a session of its
+        own, out of that group, so the first process of its PID namespace is also signalled by
+        itself: when the kernel lets that one go, it takes the rest of the namespace with it.
         """
         if self._report is not None:
             return
@@ -218,6 +293,8 @@ class Process:
             self._report = dict(re.findall(rb'"(child-pid|exit-code)": (\d+)', status.read()))
         with suppress(KeyError, OSError):  # there is no first process, or it is gone already
             first = os.pidfd_open(int(self._report[b"child-pid"]))
+            with suppress(OSError):  # it may have ended between the report and here
+                signal.pidfd_send_signal(first, signal.SIGKILL)
             poll = select.poll()
             poll.register(first, select.POLLIN)
             poll.poll(_LAST_BREATH_MS)
@@ -237,8 +314,10 @@ class Process:
         if failed:
             reason = reason.replace("No such file or directory", "command not found")
             raise NotStarted(f"{self._command}: {reason}")
+        # Only its own words: a program that was running may have repeated a hidden input.
+        own = "\n".join(line for line in message.splitlines() if line.startswith("bwrap: "))
         code = self.popen.returncode
-        raise SandboxError(message or f"bubblewrap ended with status {code} and no explanation")
+        raise SandboxError(own or f"bubblewrap ended with status {code} and no explanation")
 
 
 @cache
@@ -272,8 +351,8 @@ def _materialised(box: Box) -> Iterator[Box]:
         mounts = []
         for mount in box.mounts:
             if mount.mode == "scratch":
-                place = tempfile.TemporaryDirectory(prefix=".copy-", dir=mount.source.parent)
-                copy = Path(cleanup.enter_context(place)) / "files"
+                place = cleanup.enter_context(scratch(mount.source.parent, ".copy-"))
+                copy = place / "files"
                 argv = ["cp", "-a", "--reflink=auto", str(mount.source), str(copy)]
                 done = subprocess.run(argv, capture_output=True)
                 if done.returncode != 0:

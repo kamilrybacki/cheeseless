@@ -62,10 +62,14 @@ prove nothing, and go back to the test writer.
 
 **Trial.** The reference writes its own program from the same description. The tests run on it twice,
 because some mistakes show only now and then. When the two disagree, the test writer sees exactly what
-happened and has to say who is wrong.
+happened and has to say who is wrong. Then they run once more on answers that were made wrong on purpose, to
+see whether they notice.
 
-**Approval.** You see how many tests each point has, what they were tried on, and every change that was
-made to your description. You can read the tests as well. `cheeseless approve` locks them.
+**Approval.** You see how many tests each point has and what they were tried on, the hints that a failing
+test may give to the coder, and every change that was made to your description. If the tests of a point do
+not look at what the program prints, it says so. You can read the tests as well. An ID such as `3f9a12c4`
+stands for exactly these tests, and `cheeseless approve 3f9a12c4` locks them. If something changes before
+you do, the old ID no longer works and you see the new state.
 
 **Program.** The coder works, and after each attempt the tests run. It hears which points fail, sometimes
 with a hint. If it keeps failing the same one, the test writer has to look at its own tests again before
@@ -83,7 +87,8 @@ test writer asks you.
 You can write to each of them with `cheeseless tell ROLE "..."`, for example `cheeseless tell
 test-writer "Please test very long lines, too."` Before a message goes to the coder or the reference, it
 is compared with the hidden tests, and refused if it copies something from them. That check misses
-things, for example one word out of a longer line. So explain the rule, and make up your own example.
+things, for example an ordinary word without quotes, or a value in other words. So explain the rule, and
+make up your own example.
 
 What everybody should know belongs in the contract. You can edit its files whenever you like. Every agent
 gets to see what changed before its next turn, and tests you had approved need your approval again.

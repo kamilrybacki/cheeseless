@@ -43,7 +43,7 @@ def test_exit_codes_tell_a_script_what_to_do(
     ready_to_lock(world)
     assert cli.main(["status"]) == 3  # the operator is needed
     assert cli.main(["log"]) == 0
-    assert cli.main(["approve", "--by", "Kamil"]) == 0
+    assert cli.main(["approve", world.state.version, "--by", "Kamil"]) == 0
     assert "approved by Kamil" in capsys.readouterr().out
     assert cli.main(["status"]) == 0
     for wrong in (["steq"], ["tell", "nobody", "hi"], []):

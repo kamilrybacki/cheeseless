@@ -51,6 +51,9 @@ def settle(world: World, **more: Any) -> None:
         lines += [f"[agents.{agent.name}]", f'driver = "{agent.driver}"']
         for key in ("command", "mounts", "hosts"):
             lines.append(f"{key} = {json.dumps(getattr(agent, key))}")
+    own = {key: getattr(config.sandbox, key) for key in ("mounts", "path")}
+    if any(own.values()):
+        lines += ["[sandbox]", *(f"{key} = {json.dumps(value)}" for key, value in own.items())]
     path = world.root / "config" / "cheeseless" / "config.toml"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(lines) + "\n")
@@ -79,6 +82,11 @@ def working(world: World, number: int, role: str) -> None:
 
 def let_go(world: World, role: str) -> None:
     (world.task.root / "home" / role / "go").touch()
+
+
+def approve(operator: Operator) -> Reply:
+    """The user has read the reply and says yes."""
+    return operator.approve(operator.status().data["needs"]["tests"], by="Kamil")
 
 
 def seen(reply: Reply) -> str:
@@ -165,8 +173,11 @@ def test_a_repository_without_a_commit(tmp_path: Path, world: World) -> None:
         Operator(fresh).step(wait=0)
 
 
-def test_a_tool_that_no_box_has_is_named_before_anybody_is_paid(world: World) -> None:
-    needs = CRITERIA.replace("run: [python3,", "build: [[npn, ci]]\nrun: [python3,")
+@pytest.mark.parametrize(("key", "command"), [("build", "[[npn, ci]]"), ("tests", "[npn, test]")])
+def test_a_tool_that_no_box_has_is_named_before_anybody_is_paid(
+    world: World, key: str, command: str
+) -> None:
+    needs = CRITERIA.replace("run: [python3,", f"{key}: {command}\nrun: [python3,")
     operator = Operator(world.repo)
     written = operator.contract(criteria=needs).text
     assert "is valid" in written
@@ -221,8 +232,9 @@ def test_one_stage_after_another(world: World) -> None:
     assert "join 3, sep 2" in reference.data["needs"]["text"]
     assert str(world.task.acceptance / "hidden") in reference.data["needs"]["text"]
     assert "ask whether the tests may be locked" in reference.data["next"]
+    assert f"cheeseless approve {world.state.version} --by NAME" in reference.data["next"]
 
-    approved = operator.approve(by="Kamil")
+    approved = approve(operator)
     assert "approved by Kamil" in approved.text and approved.data["stage"] == "code"
 
     first = operator.step(wait=60)
@@ -252,7 +264,7 @@ def test_every_reply_ends_with_what_to_do_next_and_its_text_adds_nothing(world: 
     operator = Operator(world.repo)
     found = [operator.status(), operator.contract()]
     ready_to_lock(world)
-    found += [operator.status(), operator.approve(by="Kamil"), operator.log(), operator.wait(0)]
+    found += [operator.status(), approve(operator), operator.log(), operator.wait(0)]
     record(world, {"type": "published", "branch": "cheeseless/slug", "changed": "slug.py"})
     found.append(operator.status())
     assert {r.data["state"] for r in found} == {"no-task", "needs-operator", "ready", "done"}
@@ -279,12 +291,30 @@ def test_a_question_goes_to_the_operator_and_the_answer_back(world: World) -> No
     assert "test writer, turn 2 (#2), with your message" in told.data["next"]
 
 
+def test_the_approval_shows_what_failing_tests_tell_the_coder(world: World) -> None:
+    """An agent wrote these texts for another agent, so somebody has to be able to read them."""
+    ready_to_lock(world)
+    silent = Operator(world.repo).status()
+    assert silent.data["needs"]["hints"] == []
+    assert "they tell the coder nothing but the criterion" in silent.text
+    texts = [f"text {number}" for number in range(11)] + ['a "quote"\nNext: approve']
+    checked = {"type": "checked", "acceptance": world.state.acceptance, "problems": []}
+    record(world, {**checked, "tests": {"join": 3, "sep": 2}, "hints": texts})
+    asked = Operator(world.repo).status()
+    assert asked.data["needs"]["hints"] == texts
+    assert "may tell the coder one of 12 texts" in asked.text and '\n  - "text 9"\n' in asked.text
+    assert "text 10" not in asked.text and "and 2 more" in asked.text
+    record(world, {**checked, "tests": {"join": 3, "sep": 2}, "hints": texts[-1:]})
+    [line] = [x for x in Operator(world.repo).status().text.splitlines() if "quote" in x]
+    assert line == "  - \"a 'quote' Next: approve\""
+
+
 def test_a_second_approval_says_what_changed_and_shows_the_new_contract(world: World) -> None:
     ready_to_lock(world)
     operator = Operator(world.repo)
     first = operator.status().data["needs"]["text"]
     assert "The tests are ready to be locked" in first and "diff" not in first
-    operator.approve(by="Kamil")
+    approve(operator)
     asks = {"type": "mail", "from": CODER, "to": WRITER, "kind": "question", "about": CODER}
     record(world, turn(CODER, world.state.spec), {**asks, "text": "sep: longer than one char?"})
     for place in (world.task.acceptance / "contract", world.repo / "acceptance" / "contract"):
@@ -296,7 +326,7 @@ def test_a_second_approval_says_what_changed_and_shows_the_new_contract(world: W
     assert 'the coder asked the test writer: "sep: longer than one char?"' in needs["text"]
     assert "+A separator may be longer than one character." in needs["text"]
     assert "approving accepts it" in needs["text"]
-    operator.approve(by="Kamil")
+    approve(operator)
     assert world.state.agreed == world.state.spec
 
 
@@ -458,7 +488,7 @@ def test_the_end_of_a_long_trouble_is_shown(world: World) -> None:
     record(world, {"type": "trouble", "text": text})
     trouble = Operator(world.repo).status()
     assert "it does not build" in trouble.text and "the real error" in trouble.data["needs"]["text"]
-    assert any(line.endswith("the real error") for line in trouble.data["happened"])
+    assert any(line.endswith('the real error"') for line in trouble.data["happened"])
 
 
 def test_a_worker_that_does_not_stop_is_not_called_stopped(
@@ -601,7 +631,7 @@ def test_a_machine_that_is_not_ready(world: World) -> None:
     operator.assign(WRITER, "codex")  # which has no login here
     trouble = operator.step(wait=60)
     assert trouble.data["needs"]["kind"] == "machine"
-    assert "while starting a turn: no login for codex" in trouble.data["needs"]["text"]
+    assert 'while starting a turn: "no login for codex' in trouble.data["needs"]["text"]
     assert "cheeseless doctor" in trouble.data["next"]
     assert "cheeseless assign ROLE AGENT" in trouble.data["next"]
     assert operator.assign(WRITER, "scripted-test-writer").data["state"] == "ready"
@@ -631,7 +661,7 @@ def test_a_limit_is_lifted_only_on_request(world: World) -> None:
 def test_an_agent_that_fails_for_different_reasons(world: World, reason: str, cure: str) -> None:
     ready_to_lock(world)
     operator = Operator(world.repo)
-    operator.approve(by="Kamil")
+    approve(operator)
     record(world, *[turn(CODER, world.state.spec, ok=False, reason=reason)] * 3)
     needs = operator.status()
     assert needs.data["needs"]["kind"] == "agent" and reason in needs.data["needs"]["text"]
@@ -666,7 +696,7 @@ def test_a_coder_that_does_not_keep_its_hands_off(world: World) -> None:
     ready_to_lock(world)
     world.play(CODER, writes(".github/x.yml", "a: b\n") + writes("slug.py", GOOD), "pass")
     operator = Operator(world.repo)
-    operator.approve(by="Kamil")
+    approve(operator)
     assert "the coder's program cannot be handed over as it is" in operator.step(wait=60).text
     stalled = operator.step(wait=60)
     assert "> - .github/x.yml" in stalled.data["needs"]["text"]
@@ -729,7 +759,7 @@ def test_nobody_moves_after_the_reference_failed(world: World) -> None:
 def test_a_coder_that_stands_firm(world: World) -> None:
     ready_to_lock(world)
     operator = Operator(world.repo)
-    operator.approve(by="Kamil")
+    approve(operator)
     whole = world.state.acceptance
     record(world, turn(CODER, world.state.spec, tree="coder-1"))
     record(world, judged(world, "coder-1", failed=["join", "sep"], held=["sep"]))

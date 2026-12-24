@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import replace
+from itertools import product
 from typing import Any
 
 import pytest
@@ -139,6 +140,44 @@ def test_tests_that_do_not_finish_are_not_a_disagreement_about_the_spec(
     assert "All tests together have 2 minutes" in world.prompts(WRITER)[1]
     told = [e for e in world.task.journal.events() if e["type"] == "crosschecked"]
     assert [e["late"] for e in told] == [2, 0]
+
+
+@pytest.mark.parametrize(
+    ("role", "cut"),
+    [*product((REFERENCE, CODER), ("late", "short")), (REFERENCE, "hangs")],
+)
+def test_tests_that_are_missing_from_a_run_never_pass(
+    world: World, monkeypatch: pytest.MonkeyPatch, role: str, cut: str
+) -> None:
+    """Of tests that are a command, nobody knows which ones there are before the command has ended.
+    So a run that is cut off, or shorter than the first one, looks fine as far as it goes. And so
+    does one in which all tests are done, but something hangs."""
+    works, late = loops.suite.run_suite, cut != "short"
+
+    def fewer(contract: Any, tests: Any, code: Any, *args: Any, **kwargs: Any) -> Report:
+        report = works(contract, tests, code, *args, **kwargs)
+        if not (code / "cut.txt").exists():
+            return report
+        left = {"late": (), "short": report.tests[1:], "hangs": report.tests}[cut]
+        return replace(report, tests=left, timed_out=late)
+
+    monkeypatch.setattr(loops.suite, "run_suite", fewer)
+    world.happy()
+    first = writes("slug.py", GOOD) + writes("cut.txt", "")
+    world.scenes.joinpath(role, "1.py").write_text(first)
+    if role == CODER and late:
+        world.play(CODER, "shell('rm /work/cut.txt')\n")
+        world.finish()
+        assert "0 of 2 criteria pass" in world.prompts(CODER)[1]
+        assert "The tests ran out of time" in world.prompts(CODER)[1]
+        return
+    step = world.run()
+    assert (step.kind, step.needs) == ("wait", "stalled")
+    letters = [e for e in world.task.journal.events() if e["type"] == "mail"]
+    [text] = [letter["text"] for letter in letters if letter["to"] == WRITER]
+    short = f"The tests that ran on the {role}'s program are not the ones that were checked"
+    assert ("did not finish in that" if late else short) in text
+    assert not any(letter["kind"] == "verdict" for letter in letters)
 
 
 def test_what_a_role_wrote_before_its_turn_failed_still_arrives(world: World) -> None:

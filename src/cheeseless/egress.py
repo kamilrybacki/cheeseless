@@ -2,7 +2,8 @@
 
 It never looks inside a connection. Nothing needs inspecting: the hidden tests exist only in
 the host's state directory until the task is published, so a box holds nothing to leak and
-the network holds nothing to fetch. The list keeps agents off everything else.
+the network holds nothing to fetch. The list keeps agents off everything else. It counts twice:
+for the request, and for the name in the TLS greeting that comes next, see ``hello.py``.
 
 A program in the box connects to its own loopback, and ``inside/online.py`` hands the connection
 over to this module through a socket that the box inherits. There is no file to leave behind.
@@ -10,30 +11,38 @@ over to this module through a socket that the box inherits. There is no file to 
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import socket
 import threading
+from base64 import b64encode
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
-from urllib.parse import SplitResult, urlsplit
+from urllib.parse import SplitResult, unquote, urlsplit
 
+from cheeseless import hello
 from cheeseless.sandbox import INSIDE, Box, Mount, interpreter
 
 PORT = 3128
+_HTTPS = 443
 _CONNECT_TIMEOUT = 30
+_PATIENCE = 30  # seconds for a client to say the next word, until its TLS greeting is complete
 _HEAD_LIMIT = 16384
+_LINKS_LIMIT = 512  # connections at once, counted on both sides
+_REFUSED_LIMIT = 50  # a box decides how many there are, and what is in them
+_ACCESS_DENIED = bytes((21, 3, 3, 0, 2, 2, 49))  # a TLS alert, which clients put into plain words
 
 
 class Egress:
-    """A running proxy. ``refused`` collects the hosts something asked for and did not get."""
+    """A running proxy. ``refused`` collects what something asked for and did not get."""
 
     def __init__(self, hosts: Iterable[str], door: socket.socket) -> None:
         self.refused: set[str] = set()
-        self._hosts = frozenset(host.lower() for host in hosts)
+        self._places = {_place(host) for host in hosts}
         self._door = door  # the end that boxes inherit
-        self._links: set[socket.socket] = set()
+        self._links: set[socket.socket] = set()  # what is open now, on both sides
 
     def attach(self, box: Box) -> Box:
         """``box`` with the way out, and the usual variables pointing at it."""
@@ -58,30 +67,30 @@ class Egress:
         """Serve every connection that the boxes hand over, until ``visitors`` is shut down."""
         while True:
             data, fds, _flags, _address = socket.recv_fds(visitors, 1, 1)
+            for client in filter(None, map(_connection, fds)):
+                if len(self._links) < _LINKS_LIMIT:
+                    self._links.add(client)
+                    threading.Thread(target=self._serve, args=(client,), daemon=True).start()
+                else:
+                    client.close()
             if not data:
                 return
-            for fd in fds:
-                threading.Thread(target=self._serve, args=(fd,), daemon=True).start()
 
-    def _serve(self, fd: int) -> None:
-        try:
-            client = socket.socket(fileno=fd)
-        except OSError:  # a box can hand over anything
-            os.close(fd)
-            return
+    def _serve(self, client: socket.socket) -> None:
         with client, suppress(OSError, ValueError):  # what breaks here is the agent's business
+            client.settimeout(_PATIENCE)
             method, target, *_ = (*_head(client).decode("latin-1").split(" ", 2), "", "")
             address = _address_of(target)
-            host = address.hostname
-            if not host:
-                return
-            if host not in self._hosts:
-                self.refused.add(host)
-                _answer(client, "403 Forbidden", f"{host} is not on this task's allowlist")
-            elif method != "CONNECT":
+            host, port = address.hostname, address.port or _HTTPS
+            if host and (host, port) not in self._places:
+                place = host if port == _HTTPS else f"{host}:{port}"
+                self._refuse(place)
+                _answer(client, "403 Forbidden", f"{place} is not on this task's allowlist")
+            elif host and method != "CONNECT":
                 _answer(client, "403 Forbidden", "only HTTPS (CONNECT) is available")
-            else:
-                self._connect(client, host, address.port or 443)
+            elif host:
+                self._connect(client, host, port)
+        self._links.discard(client)
 
     def _connect(self, client: socket.socket, host: str, port: int) -> None:
         try:
@@ -89,21 +98,70 @@ class Egress:
         except OSError as exc:
             _answer(client, "502 Bad Gateway", f"cannot reach {host}: {exc}")
             return
-        with upstream:
-            self._links.add(upstream)
-            upstream.settimeout(None)
+        self._links.add(upstream)
+        with upstream, suppress(OSError):
             client.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
-            back = threading.Thread(target=_pump, args=(upstream, client), daemon=True)
-            back.start()
-            _pump(client, upstream)
-            back.join()
+            if greeting := self._greeting(client, host):
+                for link in (client, upstream):
+                    link.settimeout(None)
+                upstream.sendall(greeting)
+                back = threading.Thread(target=_pump, args=(upstream, client), daemon=True)
+                back.start()
+                _pump(client, upstream)
+                back.join()
         self._links.discard(upstream)
 
+    def _greeting(self, client: socket.socket, host: str) -> bytes:
+        """The start of a TLS connection to ``host`` and to nobody else, or nothing."""
+        try:
+            greeting = hello.read(client.recv)
+            name = hello.server_name(greeting)
+            if name == host or (name is None and _is_address(host)):  # TLS never names those
+                return greeting
+            why = f"{name} by way of {host}" if name else f"{host} without a server name"
+        except (hello.NotAllowed, TimeoutError) as exc:
+            how = "without TLS" if isinstance(exc, TimeoutError) else str(exc)
+            why = f"{host} {how}" if how else ""
+        if why:
+            self._refuse(why)
+        client.sendall(_ACCESS_DENIED)
+        return b""
+
+    def _refuse(self, what: str) -> None:
+        if len(self.refused) < _REFUSED_LIMIT:
+            self.refused.add("".join(c if c.isprintable() else " " for c in what[:200]))
+
     def _hang_up(self) -> None:
-        """End what is still connected: a silent server would keep its threads here for good."""
+        """End what is still connected. A server may be silent, and a box may have handed over both
+        ends of a connection: either would keep its threads here for good."""
         for link in list(self._links):
             with suppress(OSError):
                 link.shutdown(socket.SHUT_RDWR)
+
+
+def _connection(fd: int) -> socket.socket | None:
+    """The TCP connection behind ``fd``. A box can hand over anything."""
+    try:
+        client = socket.socket(fileno=fd)
+    except OSError:
+        os.close(fd)
+        return None
+    if (client.family, client.type) == (socket.AF_INET, socket.SOCK_STREAM):
+        return client
+    client.close()
+    return None
+
+
+def _place(setting: str) -> tuple[str, int]:
+    """A name, or a name and a port. Without one it is the port of HTTPS."""
+    address = _address_of(setting)
+    return address.hostname or "", address.port or _HTTPS
+
+
+def _is_address(host: str) -> bool:
+    with suppress(ValueError):
+        return bool(ipaddress.ip_address(host))
+    return False
 
 
 def _address_of(text: str) -> SplitResult:
@@ -117,10 +175,15 @@ def _upstream(host: str, port: int) -> socket.socket:
     if not parent.hostname:
         return socket.create_connection((host, port), _CONNECT_TIMEOUT)
     link = socket.create_connection((parent.hostname, parent.port or 80), _CONNECT_TIMEOUT)
-    link.sendall(f"CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n".encode())
-    if b" 200 " not in _head(link).split(b"\r\n", 1)[0]:
+    head = f"CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n"
+    if parent.username:
+        login = f"{unquote(parent.username)}:{unquote(parent.password or '')}"
+        head += f"Proxy-Authorization: Basic {b64encode(login.encode()).decode()}\r\n"
+    link.sendall(f"{head}\r\n".encode())
+    status = _head(link).split(b"\r\n", 1)[0].decode("latin-1")
+    if " 200 " not in f"{status} ":
         link.close()
-        raise OSError("the upstream proxy refused the connection")
+        raise OSError(f"the proxy of this machine refused it: {status[:100]}")
     return link
 
 

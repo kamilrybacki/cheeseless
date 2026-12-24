@@ -7,7 +7,6 @@ passes, 1 something fails, 2 this machine could not find out.
 from __future__ import annotations
 
 import sys
-import tempfile
 from pathlib import Path
 
 from cheeseless import suite
@@ -17,15 +16,15 @@ from cheeseless.drivers import clean
 from cheeseless.project import Project, Task
 from cheeseless.prompts import in_full
 from cheeseless.results import by_criterion
-from cheeseless.sandbox import SandboxError
+from cheeseless.sandbox import SandboxError, scratch
 from cheeseless.trees import ACCEPTANCE, GitError
 
 
 def main(start: Path, commit: str) -> int:
     try:
         project = Project.find(start)
-        with tempfile.TemporaryDirectory(prefix="cheeseless-ci-") as tmp:
-            return _judge(Task(project, Path(tmp)), load(project.repo), commit)
+        with scratch(prefix="cheeseless-ci-") as tmp:
+            return _judge(Task(project, tmp), load(project.repo), commit)
     except (SandboxError, ConfigError, GitError, OSError) as exc:
         hint = "`cheeseless doctor` checks this machine"
         print(f"cheeseless: nothing was judged: {exc} ({hint})", file=sys.stderr)
@@ -63,7 +62,7 @@ def _judge(task: Task, config: Config, commit: str) -> int:
         good = good and fine
         print(f"{'pass' if fine else 'FAIL'}  {criterion}: {passed} of {len(results)} tests pass")
     if failing := report.failing():
-        print(f"\n{clean(in_full(failing))}")
+        print(f"\n{clean(in_full(failing, report.calls))}")
     for error in report.errors:
         print(f"\nThe tests could not be run as they are: {clean(error)}")
     if report.timed_out:

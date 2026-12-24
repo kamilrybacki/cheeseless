@@ -16,7 +16,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from cheeseless import __version__, ci, doctor, mcp, turn
+from cheeseless import __version__, ci, doctor, mcp, skills, turn
 from cheeseless.config import BUILTIN, user_file
 from cheeseless.contract import CRITERIA_FILE, SPEC_FILE
 from cheeseless.operator import Operator, OperatorError, Reply, advance
@@ -66,6 +66,18 @@ def _parser() -> argparse.ArgumentParser:
     add("doctor", lambda _args: doctor.main(Path.cwd()), "check this machine and the settings")
     add("guide", _guide, "how to drive cheeseless, for the agent that does it")
 
+    shelf = add("skills", _skills, "instructions for the agent you talk to: list or install them")
+    shelf.add_argument("action", nargs="?", choices=("list", "install", "remove"), default="list")
+    shelf.add_argument(
+        "--for",
+        dest="where",
+        action="append",
+        default=[],
+        metavar="WHO",
+        help="claude, codex or a directory (default: both agents, if they are here)",
+    )
+    shelf.add_argument("--force", action="store_true", help="also touch what somebody changed")
+
     contract = add("contract", _contract, "check the contract, or write it and check it", data)
     contract.add_argument("--spec", metavar="FILE", help="replace spec.md with FILE (- is stdin)")
     contract.add_argument("--criteria", metavar="FILE", help="replace criteria.yaml with FILE")
@@ -88,6 +100,9 @@ def _parser() -> argparse.ArgumentParser:
     tell.add_argument("--force", action="store_true", help="send it even if it quotes hidden tests")
 
     approve = add("approve", _approve, "lock the tests, so that the coder can start", data)
+    approve.add_argument(
+        "tests", nargs="?", default="", metavar="ID", help="of the tests that were shown"
+    )
     approve.add_argument("--by", default="", metavar="NAME", help="who approved them")
 
     assign = add("assign", _assign, "let another agent play a role", data)
@@ -171,7 +186,7 @@ def _tell(args: argparse.Namespace) -> int:
 
 
 def _approve(args: argparse.Namespace) -> int:
-    return _done(args, _here().approve(by=args.by or getpass.getuser()))
+    return _show(args, _here().approve(args.tests, by=args.by or getpass.getuser()))
 
 
 def _assign(args: argparse.Namespace) -> int:
@@ -189,6 +204,10 @@ def _log(args: argparse.Namespace) -> int:
 def _advance(args: argparse.Namespace) -> int:
     advance(Path.cwd(), args.task, args.lock, everything=args.all, approved=args.yes)
     return 0
+
+
+def _skills(args: argparse.Namespace) -> int:
+    return skills.main(args.action, args.where, force=args.force)
 
 
 def _guide(_args: argparse.Namespace) -> int:
@@ -221,7 +240,7 @@ def _decide(operator: Operator, needs: Mapping[str, str]) -> bool:
     print(f"\n{needs['text']}\n")
     if needs["kind"] == "approval":
         if input("Lock these tests? [y/N] ").strip().lower() in ("y", "yes"):
-            operator.approve(by=getpass.getuser())
+            operator.approve(needs["tests"], by=getpass.getuser())
             return True
         print("The test writer can change them. Say what has to change, or press Enter to leave.")
     if text := input("To the test writer: ").strip():
@@ -249,7 +268,8 @@ criteria:                 # one for each thing that can fail on its own
 
 _NEXT = """
 Next:
-  cheeseless doctor     checks this machine, these settings and the agents' logins
+  cheeseless doctor           checks this machine, these settings and the agents' logins
+  cheeseless skills install   tells the agents on this machine when and how to use cheeseless
 
 The agents use the login that `claude` or `codex` has on this machine. If one of them works in
 your terminal, there is nothing else to set up.
@@ -267,11 +287,15 @@ def _init(_args: argparse.Namespace) -> int:
     settings = user_file()
     _create(settings, {settings: _settings()})
     try:
-        folder = _here().project.contract_dir
+        project = _here().project
+        folder = project.contract_dir
     except OperatorError:
         print("skipped  the contract to fill in: this directory is not in a git repository")
     else:
-        _create(folder, {folder / SPEC_FILE: _SPEC, folder / CRITERIA_FILE: _CRITERIA})
+        if why := project.misplaced():
+            print(f"skipped  the contract to fill in: {why}")
+        else:
+            _create(folder, {folder / SPEC_FILE: _SPEC, folder / CRITERIA_FILE: _CRITERIA})
     print(_NEXT)
     return 0
 

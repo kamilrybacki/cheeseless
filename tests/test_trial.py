@@ -12,6 +12,7 @@ import cheeseless
 from cheeseless import suite
 from cheeseless.config import SandboxConfig
 from cheeseless.contract import parse
+from cheeseless.results import malformed
 from cheeseless.sandbox import WORK, Box, Done, Mount, run
 
 CRITERIA = """
@@ -168,6 +169,29 @@ def test_a_program_that_does_not_end_or_does_not_exist(desk: Desk) -> None:
     assert desk.attempt("-- no-such-program")[0] == 0
 
 
+def test_every_failing_test_shows_what_the_coder_would_hear(desk: Desk) -> None:
+    tests = """
+import pytest
+
+@pytest.mark.criterion("greets", hint="a name")
+@pytest.mark.tell("It greets nobody.", when=lambda r: r.stdout.split()[1])
+@pytest.mark.tell("It takes too long.", when=lambda r: r.stopped and "begun" in r.stdout)
+def test_told(candidate): candidate.run(timeout=0.5)
+
+@pytest.mark.criterion("greets")
+def test_silent(candidate): assert candidate.run().stdout == "good morning\\n"
+"""
+    desk.write("acceptance/hidden/test_greet.py", tests)
+    code, said = desk.attempt("-- sh -c 'echo begun; sleep 2'")
+    told, silent = said.split("_ test_silent _")
+    assert code == 1 and told.count("the coder hears") == silent.count("the coder hears") == 1
+    assert (
+        "\nIt takes too long.\n'It greets nobody.' was passed over: its when= raised IndexError"
+        in told
+    )
+    assert "\nonly that greets fails\n" in silent
+
+
 def test_files_that_are_broken_say_so(desk: Desk) -> None:
     desk.write("acceptance/hidden/test_broken.py", "def test_x( pass")
     typo = "import pytest\n@pytest.mark.criterio('greets')\ndef test_x(): pass"
@@ -192,7 +216,8 @@ def test_it_brings_its_own_python_and_nothing_that_is_not_needed(desk: Desk) -> 
     sources = [mount.source for mount in suite.trial(desk.root / "try-tests")]
     assert not any(package.is_relative_to(source) for source in sources)
     ours = {str(s.relative_to(package)) for s in sources if s.is_relative_to(package)}
-    assert ours == {"contract.py", "results.py", "inside/tests.py", "inside/trial.py"}
+    inside = {f"inside/{name}.py" for name in ("tests", "trial", "command", "candidate")}
+    assert ours == {"contract.py", "results.py", *inside}
 
 
 def test_what_the_host_would_send_back_is_said_right_away(desk: Desk) -> None:
@@ -201,3 +226,60 @@ def test_what_the_host_would_send_back_is_said_right_away(desk: Desk) -> None:
     desk.write("acceptance/hidden/test_greet.py", "@pytest.mark.criterion".join(one[:2]))
     said = desk.attempt()[1]
     assert "send these tests back" in said and "greets has 1 hidden test(s), it needs 2" in said
+
+
+SHELL = """
+n=0
+check() {
+    n=$((n + 1))
+    if [ "$(candidate you < /dev/null 2>&1)" = "$2" ]; then echo "ok $n - $1"
+    else echo "not ok $n - $1"; fi
+}
+echo 1..3; touch hidden/left-behind
+check '[greets] everybody by name' 'hello you '
+check '[greets] with a word of the day' 'good morning'
+check '[greets]' 'good evening'
+"""
+
+
+def test_tests_in_another_language(desk: Desk) -> None:
+    desk.write("acceptance/contract/criteria.yaml", f"{CRITERIA}tests: [sh, hidden/run.sh]\n")
+    desk.write("acceptance/hidden/run.sh", SHELL)
+    code, said = desk.attempt()
+    assert code == 1 and "`python3 greet.py`" in said and "not ok 2 - [greets] with a word" in said
+    assert "The host reads this as 3 test(s), of which 2 fail." in said
+    heard = said.split("The host reads this")[1]
+    assert "[greets] with a word of the day\n    the coder hears: with a word of the day\n" in heard
+    assert "\n[greets]\n    the coder hears: only that greets fails\n" in heard
+    assert "by name" not in heard and "send these tests back" not in heard
+    assert not (desk.root / "acceptance" / "hidden" / "left-behind").exists()
+    code, said = desk.attempt("-- echo good morning")
+    assert code == 1 and "of which 3 fail" in said  # the program gets arguments, and prints them
+
+
+def test_a_trial_and_the_real_run_of_a_command_agree(desk: Desk) -> None:
+    """A report that does not add up is sent back, and here is the place to hear it first."""
+    contract = f"{CRITERIA}tests: [sh, hidden/run.sh]\n"
+    desk.write("acceptance/contract/criteria.yaml", contract)
+    for script, why in (
+        ("echo 1..2; echo 'ok 1 - [greets] a'", "1..2 was planned"),
+        ("echo 1..1; echo 'ok 1 - [greets] a'", "has 1 hidden test(s), it needs 2"),
+        ("echo 1..1; echo 'ok 1 - a'", "one criterion in brackets in its name, such as [greets]"),
+        ("echo 1..1; echo 'ok 1 - [greet] a'", "names 'greet'; the criteria are: greets"),
+        ("echo 1..1; echo 'ok 1 - [greets] a # SKIP'", "is skipped or expected to fail"),
+        ("exit 3", "ended with exit code 3"),
+    ):
+        desk.write("acceptance/hidden/run.sh", script)
+        code, said = desk.attempt()
+        assert "send these tests back" in said and why in said, said
+        report = suite.run_suite(
+            parse(contract, "It greets."),
+            desk.root / "acceptance",
+            desk.root / "work",
+            SandboxConfig(),
+            timeout=60,
+            call_timeout=20,
+        )
+        [*_, problem] = said.strip().split("\n- ")
+        assert problem.split("\n")[0] in "\n".join(malformed(parse(contract, "x"), report))
+        assert code == bool(report.errors)

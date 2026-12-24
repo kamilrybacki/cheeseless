@@ -7,20 +7,25 @@ exits the way a shell does.
 
 from __future__ import annotations
 
+import ctypes
 import socket
 import subprocess
 import sys
 import threading
 import time
 
+_PR_SET_DUMPABLE = 4
+
 
 def serve(listener: socket.socket, host: socket.socket) -> None:
+    client: socket.socket | None = None
     while True:
         try:
-            client, _address = listener.accept()
-            with client:
-                socket.send_fds(host, [b"+"], [client.fileno()])
-        except OSError:  # too many at once; the others wait in the backlog
+            client = client or listener.accept()[0]
+            socket.send_fds(host, [b"+"], [client.fileno()])
+            client.close()
+            client = None
+        except OSError:  # too many at once, here or in another box: this one and the others wait
             time.sleep(0.1)
 
 
@@ -28,6 +33,9 @@ def main(argv: list[str]) -> int:
     fd, port, command = int(argv[0]), int(argv[1]), argv[3:]
     listener = socket.create_server(("127.0.0.1", port), backlog=64)
     host = socket.socket(fileno=fd)
+    # COMMAND runs as the same user and could take FD out of this process. But FD was made outside:
+    # it shows the network interfaces of the host, and two boxes could meet through it.
+    ctypes.CDLL(None).prctl(_PR_SET_DUMPABLE, 0, 0, 0, 0)
     threading.Thread(target=serve, args=(listener, host), daemon=True).start()
     try:
         code = subprocess.call(command)

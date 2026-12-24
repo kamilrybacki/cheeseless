@@ -5,6 +5,7 @@ An agent is checked by the runner that also runs its turns, so what passes here 
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -13,13 +14,13 @@ from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from cheeseless import engines, turn
+from cheeseless import engines, skills, turn
 from cheeseless.config import AgentConfig, Config, ConfigError, load, user_file
 from cheeseless.contract import ContractError
-from cheeseless.drivers import driver, locate
+from cheeseless.drivers import clean, driver, locate
 from cheeseless.egress import PORT
 from cheeseless.engines import EngineError
-from cheeseless.project import Project, state_home
+from cheeseless.project import Project, holds, private, state_home
 from cheeseless.sandbox import (
     WORK,
     Box,
@@ -49,7 +50,7 @@ _REACH = f"""
 import socket, sys
 for host in sys.argv[1:]:
     with socket.create_connection(("127.0.0.1", {PORT})) as link:
-        link.sendall(f"CONNECT {{host}}:443 HTTP/1.1\\r\\n\\r\\n".encode())
+        link.sendall(f"CONNECT {{host}} HTTP/1.1\\r\\n\\r\\n".encode())
         if b" 200 " not in link.makefile("rb").readline():
             print(host)
 """
@@ -67,7 +68,7 @@ def main(start: Path) -> int:
     failed = False
     for check in examine(start):
         failed = failed or check.level == "FAIL"
-        print(f"{check.level:<5} {check.name}: {check.text}", flush=True)
+        print(f"{check.level:<5} {check.name}: {clean(check.text)}", flush=True)
         if check.fix:
             print("\n".join(f"      {line}" for line in check.fix.splitlines()), flush=True)
     print("\nSomething has to be fixed first." if failed else "\nReady.")
@@ -82,6 +83,9 @@ def examine(start: Path) -> Iterator[Check]:
     except GitError:
         project = None
         yield Check("warn", "repository", f"{start} is not in one, so only this machine is checked")
+    except SandboxError as exc:
+        yield Check("FAIL", "places", str(exc))
+        return
     yield _state(project)
     try:
         config = load(project.repo if project else start)
@@ -95,6 +99,7 @@ def examine(start: Path) -> Iterator[Check]:
         yield from _agent(role, agent, config)
     if project and project.contract_dir.is_dir():
         yield _contract(project, config)
+    yield from _skills()
 
 
 def _boxes() -> Iterator[Check]:
@@ -112,6 +117,9 @@ def _boxes() -> Iterator[Check]:
     if not has_overlay():
         text = "no overlays, so each run of a program copies the project first: correct, but slower"
         yield Check("warn", "boxes", text, "bubblewrap 0.11 or newer has them")
+    if os.geteuid() == 0:
+        text = "you are root, so whoever gets out of a box would be root as well"
+        yield Check("warn", "boxes", text, "use cheeseless as an ordinary user")
 
 
 def _git() -> Check:
@@ -132,13 +140,15 @@ def _output(*argv: str) -> str:
 def _state(project: Project | None) -> Check:
     """Hidden tests live here, so it must not be where agents or commits can pick them up."""
     home = state_home()
-    if project and home.resolve().is_relative_to(project.repo.resolve()):
+    if project and holds(project.repo, home):
         fix = "point XDG_STATE_HOME somewhere else"
         return Check("FAIL", "state", f"{home} is inside the repository", fix)
     try:
-        home.mkdir(parents=True, exist_ok=True, mode=0o700)
+        private(home)
         with tempfile.TemporaryFile(dir=home):
             free = shutil.disk_usage(home).free
+    except SandboxError as exc:
+        return Check("FAIL", "state", str(exc))
     except OSError as exc:
         return Check("FAIL", "state", f"cannot write to it: {exc}", "or set XDG_STATE_HOME")
     if free < _FREE_BYTES:
@@ -174,7 +184,7 @@ def _agent(role: str, agent: AgentConfig, config: Config) -> Iterator[Check]:
         yield Check("FAIL", agent.name, str(exc))
         return
     if not end.ok:
-        text = f"`{' '.join(command)}` fails in its box: {end.reason}"
+        text = f"`{' '.join(command)}` fails in its box: {end.why}"
         yield Check("FAIL", agent.name, text, "`mounts` for this agent can add files it needs")
         return
     version = f"{end.text.splitlines()[0]}, " if end.text else ""
@@ -214,7 +224,17 @@ def _probe(
 def _contract(project: Project, config: Config) -> Check:
     try:
         contract = project.contract()
-        tools(contract, config.sandbox, [*contract.build, contract.run])
+        tools(contract, config.sandbox, contract.commands)
     except (ContractError, ConfigError, SandboxError) as exc:
         return Check("FAIL", "contract", str(exc))
     return Check("ok", "contract", f"task {contract.task}, {len(contract.ids)} criteria")
+
+
+def _skills() -> Iterator[Check]:
+    """Only old ones are worth a word: without any, an agent has the guide."""
+    try:
+        for agent in skills.outdated():
+            text = f"those of {agent} are from another version of cheeseless"
+            yield Check("warn", "skills", text, "update them with `cheeseless skills install`")
+    except OSError as exc:
+        yield Check("warn", "skills", f"cannot tell whether they are up to date: {exc}")

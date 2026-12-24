@@ -15,7 +15,9 @@ nav:
   - Start: index.md
   - What is test gaming?: gaming.md
   - How it works: how-it-works.md
+  - What keeps them apart: isolation.md
   - Using cheeseless: using.md
+  - Skills for your agent: skills.md
   - Look things up:
       - Reference: reference.md
       - Engines: engines.md

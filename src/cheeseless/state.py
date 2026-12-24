@@ -79,12 +79,18 @@ class State:
     acceptance: str = ""
     public: str = ""  # the last spec that is known to give nothing hidden away
     agreed: str = ""  # the last spec the operator wrote or approved
+    approved: str = ""  # the last spec that the user has seen: at the start or an approval
     shown: str = ""  # the last spec that is known to have been in the operator's checkout
     checked: str = ""  # the acceptance digest whose tests were checked ...
     problems: int = 0  # ... and how many problems that found
-    told: set[str] = field(default_factory=set)  # hidden values in the spec, each named once
+    hints: frozenset[str] = frozenset()  # what those tests may tell a coder: nothing else counts
+    names: dict[str, str] = field(default_factory=dict)  # those tests, each with its criterion
+    told: set[str] = field(default_factory=set)  # hidden values that are public, each named once
     crossed: tuple[str, str] = ("", "")  # (acceptance, reference tree) last compared ...
     disagreements: int = 0  # ... and how many tests the reference failed
+    loose: set[str] = field(
+        default_factory=set
+    )  # criteria whose tests ignore the output, told once
     locked: str = ""
     seed: str = ""
     judged: tuple[str, str] = ("", "")  # (acceptance, coder tree) of the last verdict
@@ -136,6 +142,23 @@ class State:
         return self.session.get(role, "")
 
     @property
+    def version(self) -> str:
+        """A short name for the contract and the tests as they are. An approval has to give it."""
+        return self.acceptance[:8]
+
+    def heard(self, role: str) -> str:
+        """All that the operator has told ``role``, whether it has read it yet or not."""
+        letters = (*self.read.get(role, []), *self.mail(role))
+        return "\n".join(mail.text for mail in letters if mail.sender == OPERATOR)
+
+    @property
+    def presentable(self) -> bool:
+        """May the operator see what the test writer made of the contract? Not before the host has
+        checked it, and not while the test writer thinks about values of its tests in there."""
+        asked = any(mail.kind == "giveaway" for mail in self.mail(WRITER))
+        return self.checked == self.acceptance and not self.problems and not asked
+
+    @property
     def current(self) -> tuple[str, str]:
         return (self.acceptance, self.tree.get(CODER, ""))
 
@@ -154,7 +177,11 @@ class State:
         self.spec, self.acceptance = e["spec"], e["acceptance"]
         self.published = ""
         if e["by"] == OPERATOR:
-            self.public = self.agreed = self.shown = self.spec
+            self.agreed = self.shown = self.spec
+            # Only at the start. What the operator adds later may quote the tests, and what the test
+            # writer changed is no old news to the user because the operator edited it as well.
+            self.public = self.public or self.spec
+            self.approved = self.approved or self.spec
         # A verdict of other tests says nothing about this code any more. If the coder has not
         # read it, it has to be given again should those tests come back.
         if unread := [m for m in self.mail(CODER) if m.kind == "verdict"]:
@@ -173,8 +200,16 @@ class State:
         self.inbox.setdefault(mail.to, []).append(mail)
         if mail.about and (mail.kind == "question" or mail.about not in self.asking):
             self.asking[mail.about] = mail.kind
-        if mail.sender == OPERATOR:  # whatever the operator says to a role answers its questions
-            self._retire(OPERATOR, [m for m in self.mail(OPERATOR) if m.sender == mail.to])
+        if mail.sender == OPERATOR:
+            # Whatever the operator says to a role answers the questions it had asked by then.
+            then = e.get("after", self.letters)
+            asked = [m for m in self.mail(OPERATOR) if m.sender == mail.to and m.number <= then]
+            self._retire(OPERATOR, asked)
+        if e.get("forced"):  # a coder now knows something of the tests: they are looked at again
+            self.checked = ""
+
+    def _on_returned(self, e: Event) -> None:
+        self.inbox[e["role"]] = [m for m in self.mail(e["role"]) if m.number != e["number"]]
 
     def _on_answered(self, e: Event) -> None:
         self.asking.pop(e["role"], None)
@@ -221,18 +256,24 @@ class State:
 
     def _on_checked(self, e: Event) -> None:
         self.checked, self.problems = e["acceptance"], len(e["problems"])
-        self.told.update(e.get("told", ()))
-        if not e["problems"]:
+        self.hints = frozenset(e.get("hints", ()))
+        self.names = dict(e.get("names", {}))
+        # All that is there now. What was named before and is still there is meant to be there; what
+        # was taken out and comes back is named again.
+        found = set(e.get("told", ()))
+        fresh, self.told = found - self.told, found
+        if not e["problems"] and not fresh:
             self.public = self.spec
 
     def _on_crosschecked(self, e: Event) -> None:
         self.crossed = (e["acceptance"], e["tree"])
         self.disagreements = len(e["failed"])
         self.untested[REFERENCE] = e.get("reason", "")
+        self.loose.update(e.get("blind", ()))  # criteria the scrambled run found, each kept once
 
     def _on_locked(self, e: Event) -> None:
         self.locked, self.seed = e["acceptance"], e["seed"]
-        self.agreed = self.spec
+        self.agreed = self.approved = self.spec
         self.streak = {}
 
     def _on_judged(self, e: Event) -> None:

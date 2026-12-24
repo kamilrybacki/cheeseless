@@ -12,6 +12,7 @@ import fcntl
 import json
 import math
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -26,11 +27,23 @@ from cheeseless import engines
 from cheeseless import turn as turns
 from cheeseless.config import Config, ConfigError, load, user_file
 from cheeseless.contract import CRITERIA_FILE, SPEC_FILE, Contract, ContractError
+from cheeseless.drivers import clean, short
 from cheeseless.engines import Engine, EngineError
 from cheeseless.journal import JournalError, exclusive
 from cheeseless.loop import Loop
-from cheeseless.project import Project, Task, summary
-from cheeseless.replies import FOLDER, NAMES, Reply, Story, View, bullets, no_task, reply
+from cheeseless.project import Project, Task, holds, private, state_home, summary
+from cheeseless.replies import (
+    FOLDER,
+    NAMES,
+    Reply,
+    Story,
+    View,
+    bullets,
+    called,
+    no_task,
+    reply,
+    said,
+)
 from cheeseless.sandbox import SandboxError
 from cheeseless.state import AGENTS, REFERENCE, WRITER, State, next_step
 from cheeseless.suite import tools
@@ -65,7 +78,7 @@ def _plainly[**P, R](command: Callable[P, R]) -> Callable[P, R]:
         try:
             return command(*args, **kwargs)
         except _KNOWN as exc:
-            raise OperatorError(str(exc)) from exc
+            raise OperatorError(clean(str(exc))) from exc
 
     return call
 
@@ -82,6 +95,8 @@ class Operator:
                 "with at least one commit: go to the project, or create one with `git init`.\n"
                 f"{exc}"
             ) from exc
+        except SandboxError as exc:
+            raise OperatorError(str(exc)) from exc
 
     @cached_property
     def config(self) -> Config:
@@ -101,23 +116,23 @@ class Operator:
     @_plainly
     def wait(self, seconds: float) -> Reply:
         """Watch the work for at most ``seconds``; back at once when nothing is running."""
-        return self._watch(self._task(), seconds)
+        return self._watch(self._task(latest=True), seconds)
 
     @_plainly
     def log(self, *, last: int = 20, turn: int = 0, hidden: bool = False) -> Reply:
         """The last events, or one turn in full. ``hidden`` includes the test writer's side."""
-        view = self._view(self._task())
+        view = self._view(self._task(latest=True))
         told = list(Story(hidden=hidden).tell(view.lines))
         data = view.data(len(view.lines))
         if turn:
             data |= self._turn(view, turn, last, hidden)
             told = [t for t in told if t.event["type"] == "turn"][turn - 1 : turn]
-        data["happened"] = [t.text for t in told[-last:]]
+        data["happened"] = [*(t.text for t in told[-last:]), *self._guess()]
         return reply(data)
 
     def follow(self) -> Iterator[str]:
         """What happens, line by line as it happens, until the worker stops."""
-        task = self._task()
+        task = self._task(latest=True)
         heard, shown = self._heard(task), ("", "")
         while True:
             view = self._view(task)
@@ -141,14 +156,20 @@ class Operator:
     @_plainly
     def contract(self, spec: str = "", criteria: str = "") -> Reply:
         """Check the contract in the checkout, with the files replaced whose text is given."""
+        if why := self.project.misplaced():
+            raise OperatorError(why)
         folder = self.project.contract_dir
         for name, text in ((SPEC_FILE, spec), (CRITERIA_FILE, criteria)):
             if text.strip():
                 folder.mkdir(parents=True, exist_ok=True)
-                (folder / name).write_text(text.rstrip("\n") + "\n", "utf-8", "replace")
+                place = folder / name
+                place.unlink(missing_ok=True)  # it may be a link, or have a second name elsewhere
+                with place.open("x", encoding="utf-8", errors="replace") as file:
+                    file.write(text.rstrip("\n") + "\n")
         found = self._contract()
+        start = short(shlex.join(found.run)).replace("`", "'")  # it may have come with a clone
         notes = [
-            f"{FOLDER} is valid: task {found.task}, started with `{' '.join(found.run)}`, "
+            f"{FOLDER} is valid: task {found.task}, started with `{start}`, "
             f"{len(found.ids)} criteria: {', '.join(found.ids)}"
         ]
         try:
@@ -173,6 +194,7 @@ class Operator:
         notes: list[str] = []
         task = self.project.task()
         if task is None:
+            self._which()
             task = self._open()
             notes += self._left_out(task)
         if approved and not task.state().with_reference:
@@ -198,17 +220,20 @@ class Operator:
         self._check_role(role, state)
         if not text.strip():
             raise OperatorError("The message is empty, so nothing was sent.")
-        if role != WRITER and not force:
-            if values := task.gives_away(text, state.acceptance, state.baseline):
-                raise OperatorError(
-                    f"Nothing was sent: the message holds {len(values)} name(s) or value(s) that "
-                    f"occur only in the hidden tests, and the {NAMES[role]} must not learn them. "
-                    "Explain the rule from the spec, or make up an example of your own. If it is "
-                    f'a coincidence, run `cheeseless tell {role} "..." --force`.'
-                )
+        known = role == WRITER  # who knows the tests anyway
+        values = [] if known else task.gives_away(text, state.acceptance, state.baseline)
+        if values and not force:
+            raise OperatorError(
+                f"Nothing was sent: the message holds {len(values)} name(s) or value(s) that "
+                f"occur only in the hidden tests, and the {NAMES[role]} must not learn them. "
+                "Explain the rule from the spec, or make up an example of your own. If it is "
+                f'a coincidence, run `cheeseless tell {role} "..." --force`: the test writer is '
+                "asked then whether its tests need other values."
+            )
         task.notes.mkdir(exist_ok=True)
         draft = task.notes / f"{time.time_ns()}.part"
-        draft.write_text(json.dumps({"to": role, "text": text}))
+        note = {"to": role, "text": text, "after": state.letters, "forced": bool(values)}
+        draft.write_text(json.dumps(note))
         draft.rename(draft.with_suffix(".json"))
         notes = [f"the {NAMES[role]} reads it at the start of its next turn"]
         try:
@@ -219,18 +244,29 @@ class Operator:
         return self._answer(task, notes)
 
     @_plainly
-    def approve(self, *, by: str) -> Reply:
-        """Lock the tests, so that the coder can start."""
+    def approve(self, tests: str = "", *, by: str) -> Reply:
+        """Lock the tests that the user has seen, so that the coder can start.
+
+        ``tests`` is the id that a reply gave them. Without it, or when others wait by now, nothing
+        is locked and the reply shows what there is to approve.
+        """
         task = self._task(ongoing=True)
+        if not by.strip():
+            raise OperatorError("Nothing was approved: say who did it, with the user's name.")
         with _hold(task):
             loop = self._loop(task)
             loop.absorb()
             ready = next_step(loop.state, self.config.limits).kind == "lock"
-            if ready:
+            if meant := ready and tests == loop.state.version:
                 loop.approve(by)
         if not ready:
             raise self._instead("There is nothing to approve now.")
-        return self._answer(task)
+        if meant:
+            return self._answer(task)
+        why = "an approval has to give the id of the tests that the user has seen"
+        if tests:
+            why = "that id belongs to other tests than the ones that wait now"
+        return self._answer(task, [f"nothing was approved: {why}. Show the user what follows"])
 
     @_plainly
     def assign(self, role: str, agent: str) -> Reply:
@@ -272,13 +308,26 @@ class Operator:
 
     # -- behind the commands ---------------------------------------------------------------
 
-    def _task(self, *, ongoing: bool = False) -> Task:
-        task = self.project.task()
+    def _task(self, *, ongoing: bool = False, latest: bool = False) -> Task:
+        """The task that a command is about. ``latest`` is for commands that only look."""
+        task = self.project.task(latest=latest)
         if task is None:
+            self._which()
             raise self._instead("There is no task yet.")
         if ongoing and task.state().published:
             raise self._instead(f"Task {task.name} is done.")
         return task
+
+    def _which(self) -> None:
+        """Raise if there are tasks and the checkout does not say which one is meant."""
+        known = self.project.task(latest=True)
+        if known and not self.project.named():
+            raise OperatorError(
+                f"Nothing was done: {FOLDER}/{CRITERIA_FILE} names no task now, so it is not "
+                f"clear which one you mean. The latest is {known.name}, and `cheeseless status` "
+                "shows it. Put the contract of your task back, or go back to its branch, and run "
+                "this again."
+            )
 
     def _instead(self, why: str) -> OperatorError:
         return OperatorError(f"{why}\n\nNext: {self._status().data['next']}")
@@ -302,11 +351,18 @@ class Operator:
             ) from exc
 
     def _tools(self, contract: Contract) -> None:
-        tools(contract, self.config.sandbox, [*contract.build, contract.run])
+        tools(contract, self.config.sandbox, contract.commands)
 
     def _open(self) -> Task:
         task = Task(self.project, self.project.root / self._contract().task)
-        task.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if holds(self.project.repo, state_home()):
+            raise OperatorError(
+                f"Nothing was started: {state_home()}, where hidden tests are kept, is inside this "
+                "repository, and one `git add` would hand them to the next coder. Point "
+                "XDG_STATE_HOME somewhere else."
+            )
+        for place in (state_home(), self.project.root, task.root):
+            private(place)
         with _hold(task):  # somebody else may be opening it as well
             return self.project.task() or self.project.open(reference=self.config.reference)
 
@@ -314,14 +370,16 @@ class Operator:
         """What the project has and no agent will see: a task starts from the files of a commit."""
         notes = []
         if modules := task.trees.nested(task.projection(task.state().baseline)):
-            notes.append(f"submodules are empty directories for every agent: {summary(modules)}")
+            names = summary([*map(called, modules)])
+            notes.append(f"submodules are empty directories for every agent: {names}")
         try:
             paths = task.trees.dirty()
         except GitError as exc:
             return [*notes, f"cheeseless cannot tell whether something is not committed: {exc}"]
         if paths:
             notes.append(
-                f"not committed, so no agent will see it: {summary(paths)}. If it matters, run "
+                f"not committed, so no agent will see it: {summary([*map(called, paths)])}. If it "
+                "matters, run "
                 f"`cheeseless stop`, commit it, and start over with another `task` name in {FOLDER}"
             )
         return notes
@@ -396,7 +454,7 @@ class Operator:
             raise OperatorError(f"There is no role {role!r} in this task. Use {', '.join(roles)}.")
 
     def _status(self, notes: Sequence[str] = ()) -> Reply:
-        task = self.project.task()
+        task = self.project.task(latest=True)
         if task is not None:
             view = self._view(task)
             return reply(view.data(view.decided() - 1, [*notes, *self._aside(task, view.state)]))
@@ -410,7 +468,12 @@ class Operator:
 
     def _aside(self, task: Task, state: State) -> list[str]:
         """What is no event of this task, but may be news to the operator."""
-        return [*self._edited(task, state), *self._elsewhere(task.name)]
+        return [*self._guess(), *self._edited(task, state), *self._elsewhere(task.name)]
+
+    def _guess(self) -> list[str]:
+        """Say so when a reply is about a task that nobody named."""
+        why = f"{FOLDER} names no task now, so this is about the latest one"
+        return [] if self.project.named() else [why]
 
     def _edited(self, task: Task, state: State) -> list[str]:
         """What becomes of a contract in the checkout that is not the one the task has."""
@@ -459,7 +522,9 @@ class Operator:
         lines = log.read_text(errors="replace").strip().splitlines()
         if not lines:
             return "something ended it from outside, such as a restart or a lack of memory"
-        return f"{lines[-1]} (this is a fault in cheeseless; all of it: {log})"
+        if task.repeats(lines[-1], task.state()):
+            return f"a fault in cheeseless that has to do with hidden tests; for the user: {log}"
+        return f"{said(lines[-1], 400)} (this is a fault in cheeseless; all of it: {log})"
 
     def _watch(self, task: Task, seconds: float, notes: Sequence[str] = ()) -> Reply:
         deadline = time.monotonic() + seconds
@@ -541,6 +606,5 @@ def advance(start: Path, name: str, lock: int, *, everything: bool, approved: bo
     loop = Loop(task, operator.config, operator.engine, auto_approve=approved)
     step = loop.run(one=not everything)
     if step.kind in ("wait", "done"):
-        text = f"done, see branch {step.reason}" if step.kind == "done" else step.reason
-        operator.engine.attention(task.name, text)
+        operator.engine.attention(task.name, operator._view(task).notice())
     (task.root / _LOG).unlink()

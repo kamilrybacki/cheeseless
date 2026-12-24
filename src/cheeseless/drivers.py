@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from cheeseless.config import AgentConfig, ConfigError
+from cheeseless.config import AgentConfig, ConfigError, kept_logins
 from cheeseless.sandbox import BASE_PATH, WORK, Mount
 
 _TEXT_LIMIT = 100_000
@@ -61,8 +61,13 @@ class Driver:
         """The login that this CLI has on this machine, if there is one."""
         return None
 
-    def argv(self, agent: AgentConfig, session: str) -> list[str]:
-        """The command line of one turn. The prompt goes to stdin."""
+    def argv(self, agent: AgentConfig, session: str, *, alone: bool = False) -> list[str]:
+        """The command line of one turn. The prompt goes to stdin.
+
+        ``alone``: take no orders from the project. The test writer works like that, because a coder
+        of an earlier task may have left instructions there, or commands that would run right next
+        to the hidden tests.
+        """
         return [*agent.command, *agent.args]
 
     def env(self, given: Mapping[str, str]) -> dict[str, str]:
@@ -108,10 +113,10 @@ class _Events(Driver):
         raise NotImplementedError
 
 
-def _saved(place: str, file: str) -> dict[str, Any]:
-    """What a CLI has written down in ``file`` below the directory where it keeps its things."""
+def _saved(cli: str) -> dict[str, Any]:
+    """What ``cli`` has written down when somebody logged in."""
     try:
-        return _get(json.loads(Path(place).expanduser().joinpath(file).read_text()), dict)
+        return _get(json.loads(kept_logins()[cli].expanduser().read_text()), dict)
     except (OSError, ValueError):
         return {}
 
@@ -127,16 +132,16 @@ class _Claude(_Events):
         "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
     }
 
-    def argv(self, agent: AgentConfig, session: str) -> list[str]:
+    def argv(self, agent: AgentConfig, session: str, *, alone: bool = False) -> list[str]:
         argv = [*agent.command, "-p", "--output-format", "stream-json", "--verbose"]
         argv += ["--permission-mode", "bypassPermissions", "--strict-mcp-config"]
         argv += ["--disallowedTools", self._denied]
+        argv += ["--setting-sources", "user"] if alone else []  # no hooks, skills or CLAUDE.md
         argv += ["--model", agent.model] if agent.model else []
         return [*argv, *(["--resume", session] if session else []), *agent.args]
 
     def borrow(self) -> Login | None:
-        place = os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude"
-        saved = _get(_saved(place, ".credentials.json"), dict, "claudeAiOauth")
+        saved = _get(_saved("claude"), dict, "claudeAiOauth")
         token, until = _get(saved, str, "accessToken"), saved.get("expiresAt")
         if not token:
             return None
@@ -193,7 +198,7 @@ class _Codex(_Events):
     )
 
     def borrow(self) -> Login | None:
-        saved = _saved(os.environ.get("CODEX_HOME") or "~/.codex", "auth.json")
+        saved = _saved("codex")
         token = _get(saved, str, "tokens", "access_token")
         if not (token or _get(saved, str, "OPENAI_API_KEY")):
             return None
@@ -201,9 +206,10 @@ class _Codex(_Events):
             saved["tokens"]["refresh_token"] = ""
         return Login(files={".codex/auth.json": json.dumps(saved)}, until=_expiry(token))
 
-    def argv(self, agent: AgentConfig, session: str) -> list[str]:
+    def argv(self, agent: AgentConfig, session: str, *, alone: bool = False) -> list[str]:
         argv = [*agent.command, "exec", "--json", "--skip-git-repo-check"]
         argv += ["--dangerously-bypass-approvals-and-sandbox", *self._quiet]
+        argv += ["-c", "project_doc_max_bytes=0"] if alone else []  # no AGENTS.md
         argv += ["--model", agent.model] if agent.model else []
         return [*argv, *agent.args, *(["resume", session] if session else [])]
 
