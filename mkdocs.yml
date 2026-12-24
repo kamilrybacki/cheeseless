@@ -1,0 +1,48 @@
+# The documentation as a web site: `uv run --group docs mkdocs serve`. It is made from the files that
+# are here anyway. docs/_site/hooks.py turns the README into the front page.
+site_name: cheeseless
+site_description: Acceptance tests a coding agent cannot see, edit or game.
+site_url: https://kamilrybacki.github.io/cheeseless/
+repo_url: https://github.com/kamilrybacki/cheeseless
+repo_name: kamilrybacki/cheeseless
+edit_uri: ""
+
+hooks: [docs/_site/hooks.py]
+exclude_docs: |
+  _site/
+  adr/template.md
+not_in_nav: |
+  adr/00*.md
+
+nav:
+  - Start: index.md
+  - Using cheeseless: using.md
+  - Reference: reference.md
+  - Engines: engines.md
+  - CI: ci.md
+  - Guide for the operator: guide.md
+  - Architecture: architecture.md
+  - Decisions: adr/README.md
+
+theme:
+  name: material
+  font: false # no fonts from other servers
+  logo: assets/mark.svg
+  favicon: assets/mark.svg
+  palette: { scheme: slate, primary: custom, accent: custom } # the logo is black, and so is this
+  features: [navigation.footer, navigation.top, content.code.copy, toc.follow, search.highlight]
+
+extra_css: [assets/site.css]
+
+plugins: [search]
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc: { permalink: true }
+  - pymdownx.highlight
+  - pymdownx.superfences
+
+validation:
+  links: { not_found: warn, anchors: warn, absolute_links: warn, unrecognized_links: warn }

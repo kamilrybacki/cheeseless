@@ -1,0 +1,33 @@
+<div class="cl-hero" markdown="0">
+  <div class="cl-hero__say">
+    <h1>Acceptance tests a coding agent cannot see, edit or game</h1>
+    <p>The agent works from your spec. The tests stay on your machine, out of its reach, until the work is done.</p>
+    <p class="cl-hero__go"><a class="cl-go" href="#start">Set it up</a> <a href="using/">See a whole feature</a></p>
+  </div>
+  <img class="cl-hero__badge" src="assets/cheeseless-logo.png" alt="cheeseless: agent countermeasures" width="640" height="533">
+</div>
+
+<div class="cl-views" markdown="0">
+  <input type="radio" name="cl-view" id="cl-writer" checked>
+  <input type="radio" name="cl-view" id="cl-coder">
+  <div class="cl-views__who">
+    <label for="cl-writer">What the test writer sees</label>
+    <label for="cl-coder">What the coder sees</label>
+  </div>
+  <div class="cl-file">
+    <p class="cl-file__name">acceptance/hidden/test_worklog.py</p>
+    <pre><code><span>@pytest.mark.criterion("bad-line", hint="a line with a missing field")</span>
+<span>def test_missing_duration(candidate):</span>
+    <span>result = candidate.run(["report"], stdin="2026-12-01 blog\n")</span>
+    <span>assert result.returncode == 1</span>
+    <span>assert result.stderr.startswith("worklog: line 1: ")</span></code></pre>
+    <p class="cl-file__note cl-for-writer">It exists on your machine only, outside the repository, until the branch is made.</p>
+    <p class="cl-file__note cl-for-coder">The file is not in the coder’s box. When its program fails, it is told this:</p>
+    <pre class="cl-for-coder"><code>1 of 2 criteria pass.
+
+FAIL  bad-line: Each broken line is reported with its number,
+      the rest are counted, exit code 1.
+      hint: a line with a missing field
+ok    totals</code></pre>
+  </div>
+</div>

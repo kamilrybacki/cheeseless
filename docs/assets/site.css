@@ -1,0 +1,136 @@
+/* Made from the logo: black, a yellow cut from plate, a red ring, and blue lines like a screen. */
+@font-face {
+  font-family: "Quantico";
+  src: url("fonts/quantico-700.woff2") format("woff2");
+  font-weight: 700;
+  font-display: swap;
+}
+
+:root {
+  --cl-black: #000;
+  --cl-yellow: #f0dc32;
+  --cl-cheese: #f5c62c;
+  --cl-red: #cc0a3e;
+  --cl-blue: #001478;
+  --cl-paper: #e9e7da;
+  --cl-lines: repeating-linear-gradient(#000a3c 0 3px, #00041c 3px 6px);
+  --cl-cut: polygon(12px 0, 100% 0, 100% calc(100% - 12px), calc(100% - 12px) 100%, 0 100%, 0 12px);
+}
+
+[data-md-color-scheme="slate"] {
+  --md-default-bg-color: var(--cl-black);
+  --md-default-fg-color: var(--cl-paper);
+  --md-default-fg-color--light: #b9b7a8;
+  --md-default-fg-color--lighter: #6d6c62;
+  --md-default-fg-color--lightest: #2b2b33;
+  --md-primary-fg-color: var(--cl-black);
+  --md-primary-bg-color: var(--cl-yellow);
+  --md-primary-bg-color--light: #cfc067;
+  --md-accent-fg-color: #ff6d92;
+  --md-typeset-color: var(--cl-paper);
+  --md-typeset-a-color: var(--cl-cheese);
+  --md-code-bg-color: #00072e;
+  --md-code-fg-color: #dfe3ff;
+  --md-code-hl-string-color: var(--cl-cheese);
+  --md-code-hl-keyword-color: #ff86a5;
+  --md-code-hl-function-color: #9db2ff;
+  --md-code-hl-number-color: #ffb37a;
+  --md-code-hl-comment-color: #9a9db8;
+  --md-code-hl-constant-color: #ffb37a;
+  --md-footer-bg-color: var(--cl-black);
+  --md-footer-bg-color--dark: var(--cl-black);
+  --md-typeset-table-color: #1c2766;
+  --md-typeset-table-color--light: #00072e;
+}
+
+/* The red ring is the one heavy line on a page. */
+.md-header { border-bottom: 5px solid var(--cl-red); box-shadow: none; }
+.md-header--shadow { box-shadow: none; }
+.md-header__title { font-family: "Quantico", sans-serif; }
+.md-footer { border-top: 1px solid #1c2766; }
+
+.md-typeset h1,
+.md-typeset h2,
+.md-typeset h3,
+.md-typeset th,
+.md-nav__title { font-family: "Quantico", system-ui, sans-serif; font-weight: 700; }
+.md-typeset h1 { color: var(--cl-yellow); font-size: 2.1rem; letter-spacing: -0.01em; }
+.md-typeset h2 { color: var(--cl-yellow); font-size: 1.35rem; letter-spacing: 0; margin-top: 2.4em; }
+.md-typeset h3 { color: var(--cl-paper); letter-spacing: 0; }
+
+.md-typeset a { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.18em; }
+.md-typeset .headerlink, .md-typeset .cl-go { text-decoration: none; }
+.md-nav__link--active { color: var(--cl-yellow) !important; font-weight: 700; }
+:focus-visible { outline: 3px solid var(--cl-yellow); outline-offset: 2px; }
+
+.md-typeset pre > code { background: var(--cl-lines); font-size: 0.72rem; line-height: 1.6; }
+.md-typeset pre { clip-path: var(--cl-cut); }
+.md-typeset table:not([class]) { border-color: #1c2766; font-size: 0.7rem; }
+.md-typeset table:not([class]) td:first-child { min-width: 12rem; }
+.md-typeset table:not([class]) th { background: var(--cl-blue); color: var(--cl-yellow); }
+
+/* -- front page ------------------------------------------------------------------------------ */
+
+.cl-hero {
+  align-items: center;
+  display: grid;
+  gap: 1.5rem;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  margin-bottom: 2rem;
+}
+.md-typeset .cl-hero h1 { font-size: clamp(1.6rem, 1.1rem + 2vw, 2.35rem); line-height: 1.12; margin: 0 0 0.9rem; text-wrap: balance; }
+.md-typeset .cl-hero p { font-size: 0.9rem; }
+.cl-hero__badge { height: auto; width: 100%; }
+.md-typeset .cl-go {
+  background: var(--cl-yellow);
+  clip-path: polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px);
+  color: #000;
+  display: inline-block;
+  font-family: "Quantico", sans-serif;
+  font-weight: 700;
+  margin-right: 1rem;
+  padding: 0.45rem 1.1rem;
+}
+.md-typeset .cl-go:hover, .md-typeset .cl-go:focus-visible { background: #fff; color: #000; }
+
+/* The same file, seen by two agents. */
+.cl-views { margin: 0 0 2.5rem; position: relative; }
+.cl-views > input { opacity: 0; position: absolute; }
+.cl-views__who { display: flex; flex-wrap: wrap; gap: 0.3rem; }
+.cl-views__who label {
+  border: 2px solid #1c2766;
+  border-bottom: 0;
+  color: var(--cl-paper);
+  cursor: pointer;
+  font-family: "Quantico", sans-serif;
+  font-size: 0.78rem;
+  padding: 0.5rem 1rem;
+}
+#cl-writer:checked ~ .cl-views__who label[for="cl-writer"],
+#cl-coder:checked ~ .cl-views__who label[for="cl-coder"] { background: var(--cl-red); border-color: var(--cl-red); color: #fff; }
+#cl-writer:focus-visible ~ .cl-views__who label[for="cl-writer"],
+#cl-coder:focus-visible ~ .cl-views__who label[for="cl-coder"] { outline: 3px solid var(--cl-yellow); outline-offset: 2px; }
+.cl-file { background: var(--cl-lines); border: 2px solid var(--cl-red); padding: 0.8rem 1.1rem; }
+.md-typeset .cl-file pre { clip-path: none; margin: 0.6rem 0; }
+.md-typeset .cl-file pre > code { background: none; padding: 0; }
+.md-typeset .cl-file__name { color: var(--cl-cheese); font-family: var(--md-code-font-family, monospace); font-size: 0.7rem; margin: 0; }
+.md-typeset .cl-file__note { font-size: 0.78rem; margin: 0.8rem 0 0; }
+.cl-file span { background: linear-gradient(#000, #000) no-repeat 0 / 0 100%; }
+.md-typeset .cl-for-coder,
+.cl-file .md-clipboard, .cl-file .md-code__nav { display: none; }
+.md-typeset #cl-coder:checked ~ .cl-file .cl-for-coder { display: block; }
+.md-typeset #cl-coder:checked ~ .cl-file .cl-for-writer { display: none; }
+#cl-coder:checked ~ .cl-file span { background-size: 100% 100%; color: transparent; user-select: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .cl-file span { transition: background-size 0.35s ease-in, color 0s 0.3s; }
+  .cl-file span:nth-child(2n) { transition-delay: 0.08s, 0.34s; }
+}
+
+@media (max-width: 44.9em) {
+  .cl-hero { grid-template-columns: minmax(0, 1fr); }
+  .cl-hero__badge { margin: 0 auto; max-width: 15rem; order: -1; }
+  .cl-views__who label { flex: 1; padding: 0.5rem; text-align: center; }
+  /* A table may scroll. Squeezed into a phone, it cannot be read. */
+  .md-typeset table:not([class]) td { min-width: 9rem; }
+  .md-typeset table:not([class]) td:first-child { min-width: 4rem; }
+}
