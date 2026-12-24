@@ -90,7 +90,10 @@ import pytest
 
 
 @pytest.mark.criterion("bad-line")
-@pytest.mark.tell("It crashes on a broken line.", when=lambda r: "Traceback" in r.stderr)
+@pytest.mark.tell(
+    "It crashes on a broken line.",
+    when=lambda r: "Traceback" in r.stderr,
+)
 @pytest.mark.tell("A line with a missing field is broken, too.")
 def test_missing_duration(candidate):
     result = candidate.run(["report"], stdin="2026-12-01 blog\n")
@@ -146,8 +149,10 @@ const assert = require("node:assert");
 const { spawnSync } = require("node:child_process");
 
 test("[bad-line] A line with a missing field is broken, too.", () => {
-  const input = "2026-12-01 blog\n";
-  const result = spawnSync("candidate", ["report"], { input, encoding: "utf8" });
+  const result = spawnSync("candidate", ["report"], {
+    input: "2026-12-01 blog\n",
+    encoding: "utf8",
+  });
   assert.equal(result.status, 1);
   assert.match(result.stderr, /^worklog: line 1: /);
 });
@@ -182,17 +187,22 @@ because it writes the tests of a group behind the group.
 Yours are in `~/.config/cheeseless/config.toml`. All of them are optional.
 
 ```toml
-engine = "herdr"                    # process (default), herdr, tmux, command, manual
-reference = true                    # false: no reference, and you look at the tests yourself
-protected = ["deploy/"]             # files and directories the coder may not change, see below
+# process (default), herdr, tmux, command, manual
+engine = "herdr"
+# false: no reference, and you look at the tests yourself
+reference = true
+# files and directories the coder may not change, see below
+protected = ["deploy/"]
 
-[roles]                             # default: claude, or codex if only that is installed
+# default: claude, or codex if only that is installed
+[roles]
 test-writer = "claude"
 reference = "codex"
 coder = "claude-fast"
 
 [agents.claude-fast]
-driver = "claude"                   # claude, codex, or command: any CLI that reads a prompt on stdin
+# claude, codex, or command: any CLI that reads a prompt on stdin
+driver = "claude"
 model = "..."
 ```
 
@@ -217,22 +227,30 @@ is every `.gitattributes`: with that file git would change others after they wer
 to a protected place counts as well.
 
 ```toml
-[sandbox]                           # what every box gets besides /usr
+# what every box gets besides /usr
+[sandbox]
 mounts = ["~/.local/share/uv"]
 path = ["~/.local/share/uv/tools/bin"]
-env = { CI = "1" }                  # everybody in a box can read these, so no keys
-build_hosts = ["pypi.org", "files.pythonhosted.org"]   # for the contract's build commands only
+# everybody in a box can read these, so no keys
+env = { CI = "1" }
+# for the contract's build commands only
+build_hosts = ["pypi.org", "files.pythonhosted.org"]
 
 [limits]
-writer_turns = 12                   # turns that failed or that you stopped do not count
+# turns that failed or that you stopped do not count
+writer_turns = 12
 reference_turns = 6
 coder_turns = 12
-retries = 3                         # failed turns in a row before cheeseless asks you
-review_after = 2                    # failed rounds before the test writer looks at its own tests
+# failed turns in a row before cheeseless asks you
+retries = 3
+# failed rounds before the test writer looks at its own tests
+review_after = 2
 turn_minutes = 45
-suite_minutes = 20                  # all tests together, once
+# all tests together, once
+suite_minutes = 20
 build_minutes = 10
-call_seconds = 60                   # one start of the program
+# one start of the program
+call_seconds = 60
 ```
 
 A repository can carry a `cheeseless.toml` with `reference`, `protected` and `[limits]`. It can lower
@@ -274,8 +292,10 @@ once how to start it, where it keeps its login and which addresses it needs. Thi
 [agents.pi]
 driver = "command"
 command = ["pi", "-p", "-c", "--offline", "--model", "anthropic/..."]
-files = ["~/.pi/agent/auth.json"]       # its login on this computer
-hosts = ["api.anthropic.com"]           # all it can reach from its box: the model's address
+# its login on this computer
+files = ["~/.pi/agent/auth.json"]
+# all it can reach from its box: the model's address
+hosts = ["api.anthropic.com"]
 
 [roles]
 coder = "pi"
@@ -290,11 +310,11 @@ in the box and log you out.
 
 ## Files
 
-```
-~/.config/cheeseless/config.toml     your settings
-~/.config/cheeseless/claude-token    a token for claude, if you want one of its own for cheeseless
-~/.local/state/cheeseless/           one directory per repository, one per task inside
-```
+| Place | What is there |
+| --- | --- |
+| `~/.config/cheeseless/config.toml` | your settings |
+| `~/.config/cheeseless/claude-token` | a token for claude, if you want one of its own for cheeseless |
+| `~/.local/state/cheeseless/` | one directory per repository, one per task inside |
 
 A task's directory holds the hidden tests, every version of the code, the agents' home directories
 and the log. cheeseless refuses a setting that would mount it into a coder's box. Once the branch

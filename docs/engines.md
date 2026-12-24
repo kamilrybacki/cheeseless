@@ -50,12 +50,11 @@ Herdr has to be running; cheeseless does not start it.
   task is done, close its tab yourself: cheeseless never closes anything.
 
 When cheeseless needs a decision or is done, it sends a Herdr notification. Herdr does not show any until
-you allow it:
+you allow it in `~/.config/herdr/config.toml`, with `"herdr"`, `"terminal"` or `"system"`:
 
 ```toml
-# ~/.config/herdr/config.toml
 [ui.toast]
-delivery = "herdr" # or "terminal", or "system"
+delivery = "herdr"
 ```
 
 ## tmux
@@ -75,7 +74,11 @@ it says so in the status line for ten seconds. This needs tmux 3.2 or newer.
 ```toml
 [engine]
 name = "command"
-command = ["kitten", "@", "launch", "--type=tab", "--tab-title", "{title}", "--keep-focus", "--hold", "{command...}"]
+command = [
+  "kitten", "@", "launch", "--type=tab",
+  "--tab-title", "{title}",
+  "--keep-focus", "--hold", "{command...}",
+]
 attention = ["notify-send", "--", "cheeseless {task}", "{text}"]
 ```
 
@@ -102,9 +105,18 @@ For other terminals, replace the `command` line:
 
 ```toml
 # WezTerm
-command = ["wezterm", "cli", "spawn", "--cwd", "{directory}", "--", "{command...}"]
+command = [
+  "wezterm", "cli", "spawn",
+  "--cwd", "{directory}",
+  "--", "{command...}",
+]
+
 # Zellij
-command = ["zellij", "run", "--name", "{title}", "--no-focus", "--", "{command...}"]
+command = [
+  "zellij", "run", "--name", "{title}",
+  "--no-focus", "--", "{command...}",
+]
+
 # xterm; most terminals have an option like its -e
 command = ["xterm", "-T", "{title}", "-e", "{command...}"]
 ```
@@ -124,7 +136,7 @@ as long as it takes. Use it when your operator has its own way to delegate. An a
 Herdr skill, for example, can open a pane itself and start the turn there:
 
 ```bash
-herdr pane run w1:p4 "/usr/bin/python3 -P -m cheeseless turn /home/you/.local/state/cheeseless/.../turns/0007-coder"
+herdr pane run w1:p4 "/usr/bin/python3 -P -m cheeseless turn /..."
 ```
 
 Run the line exactly as cheeseless gives it, once, on the same machine and as the same user.
@@ -145,8 +157,9 @@ class Kitty(Engine):
         self.type = options.get("type", "tab")
 
     def launch(self, job, places):
-        look = [f"--type={self.type}", "--title", job.title, "--keep-focus", "--hold"]
-        done = ask("kitten", "@", "launch", *look, *job.command)
+        look = [f"--type={self.type}", "--title", job.title]
+        stay = ["--keep-focus", "--hold"]
+        done = ask("kitten", "@", "launch", *look, *stay, *job.command)
         if done.returncode:
             raise EngineError(f"kitty: {done.stderr.strip()}")
         return f"kitty {done.stdout.strip()}"

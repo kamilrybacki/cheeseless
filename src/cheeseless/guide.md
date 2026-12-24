@@ -24,27 +24,27 @@ library or a server needs a small command that uses it.
 **criteria.yaml** says how the program is started and what is judged:
 
 ```yaml
-task: csv-stats            # a new name for each feature; the result is branch cheeseless/csv-stats
-build: [[npm, ci], [npm, run, build]]    # run once before the first start; leave it out if not needed
-run: [node, dist/main.js]  # starts the program at the top of the project; tests add arguments
-tests: [node, --test, --test-reporter=tap]    # only if the user wants the hidden tests in another
-                           # language than Python, whatever the program's: prints TAP or JUnit XML
-env: {TZ: UTC}             # variables for the build and the program
-criteria:                  # 3 to 10, one for each thing that can fail on its own
+task: csv-stats  # new for each feature; the branch is cheeseless/csv-stats
+build: [[npm, ci], [npm, run, build]]  # optional: once, before the start
+run: [node, dist/main.js]  # at the top of the project; tests add arguments
+tests: [node, --test, --test-reporter=tap]  # optional, see below
+env: {TZ: UTC}  # optional: variables for the build and the program
+criteria:  # 3 to 10, one for each thing that can fail on its own
   - id: totals
     description: Prints one line per column with its name, count and sum.
   - id: bad-row
-    description: A row with too few fields is reported on stderr with its line number; exit code 2.
+    description: A short row is reported on stderr with its number, exit code 2.
   - id: help
     description: --help prints the usage and exits with 0.
-    regression: true       # the project does this already and must keep doing it
+    regression: true  # the project does this already and must keep doing it
 ```
 
-The coder hears little more than "bad-row fails", so keep criteria small and name them well. About a
-third of the tests are held back: they count, but a coder that fails only those gets no hint.
-`cheeseless contract` checks both files. It also names tools that are missing in the boxes: the user
-adds them to `[sandbox]` in `~/.config/cheeseless/config.toml`, with the hosts a build needs
-(`build_hosts = ["registry.npmjs.org"]` for `npm ci`). A task starts from the last commit.
+Leave `tests` out unless the user wants hidden tests that are not in Python, whatever the program is
+in: that command prints TAP or JUnit XML. The coder hears little more than "bad-row fails", so keep
+criteria small and name them well. About a third of the tests are held back: they count, but a coder
+that fails only those gets no hint. `cheeseless contract` checks both files, and names tools that the
+boxes lack: the user adds them to `[sandbox]` in `~/.config/cheeseless/config.toml`, with the hosts a
+build needs (`build_hosts = ["registry.npmjs.org"]` for `npm ci`). A task starts from the last commit.
 
 ## 2. Start one stage after another
 
