@@ -112,7 +112,7 @@ def test_settings_of_a_repository_are_a_plain_small_file(arena: Arena) -> None:
     """A link would be followed on the host: to a device that never ends, or to a private file."""
     shared, private = arena.repo / "cheeseless.toml", arena.root / "private.toml"
     private.write_text("registry-token-7731 = 1\n")
-    for target in ("/dev/zero", str(private), "nowhere"):
+    for target in (str(private), "nowhere", "/dev/zero"):  # the last one would eat all memory
         shared.symlink_to(target)
         said = arena.cheeseless("step", "--wait", "0")
         assert said.code == 1 and "is no plain file, so it is not read" in said.err

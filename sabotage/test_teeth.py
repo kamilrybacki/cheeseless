@@ -17,6 +17,7 @@ import sabotage
 from sabotage import Case
 
 ROOT = Path(__file__).parents[1]
+_MOST_MEMORY = 4 * 2**30  # bytes, for one process
 CASES: list[Case] = [
     case
     for module in pkgutil.iter_modules(sabotage.__path__)
@@ -39,7 +40,13 @@ def test_somebody_notices(case: Case, tmp_path: Path) -> None:
     env = {**os.environ, "PYTHONPATH": f"{tmp_path / 'src'}", "PYTHONDONTWRITEBYTECODE": "1"}
     pytest_ = [sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "-n0"]
     done = subprocess.run(
-        [*pytest_, case.test], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=600
+        # Without its protection something may eat all the memory there is.
+        ["prlimit", f"--data={_MOST_MEMORY}", *pytest_, case.test],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=600,
     )
     printed = f"{done.stdout}\n{done.stderr}"
     if done.returncode == 0 and re.match(r"\d+ skipped", done.stdout.splitlines()[-1]):

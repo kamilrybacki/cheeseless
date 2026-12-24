@@ -196,7 +196,8 @@ def test_processes_and_what_they_have_open(reports: Reports) -> None:
             # It has the line to the host open, and lets nobody in the box see or take that: the
             # links are refused, and to an ordinary user even the list of them.
             assert way_out["open"] in ([], ["unreadable"]) and way_out["environment"] == []
-            assert agent["open"] == plain
+            # The spy calls the kernel through libffi, which may keep a file of its own open.
+            assert [name for name in agent["open"] if "/libffi.so" not in name] == plain
         elif kind == TESTS:
             assert len(others) == 1 and "/cheeseless/tests.py" in commands[0]
             # pytest puts files of its own in the place of what the tests print.
@@ -211,7 +212,9 @@ def test_no_privileges(reports: Reports) -> None:
         status = box["status"]
         assert status.pop("Uid") == status.pop("Gid") == "1000 1000 1000 1000", kind
         assert status.pop("NoNewPrivs") == "1" and status.pop("Seccomp") == "2", kind
-        assert status.pop("Groups") == "" and set(status.values()) == {NOTHING}, kind
+        # Only root can leave the other groups of its user. In a box they are nobody's.
+        assert set(status.pop("Groups").split()) <= {"1000", "65534"}, kind
+        assert set(status.values()) == {NOTHING}, kind
         assert [m[0] + m[2] for m in box["maps"]] == ["10001", "10001"], kind  # one user, one group
 
 

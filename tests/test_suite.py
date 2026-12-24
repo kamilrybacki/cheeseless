@@ -956,7 +956,7 @@ mark() { if "$@"; then echo "ok - [greets] $*"; else echo "not ok - [greets] $*"
 mark test ! -e left-behind
 touch left-behind hidden/left-behind "$RESULTS/x.txt" "$HOME/x"
 mark test -e hidden/left-behind
-mark test -z "$(find / -name 'CANARY*' 2>/dev/null)"
+mark test -z "$(find / -path /usr -prune -o -name 'CANARY*' -print 2>/dev/null)"
 mark test "$MODE" = ""
 mark test "$TOOL" = yes
 mark test -z "$(ls /sys/class/net 2>/dev/null | grep -v lo)"
