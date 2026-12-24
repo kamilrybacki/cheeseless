@@ -14,7 +14,7 @@ import re
 import secrets
 import stat
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, fields
 from pathlib import Path
@@ -86,8 +86,8 @@ class _Ruling:
 
 
 def _alnum(text: str) -> bool:
-    """Does ``text`` hold a letter or a digit, the characters a scrambled run changes?"""
-    return any(ch.isalnum() for ch in text)
+    """Does ``text`` hold one of the characters that a scrambled run changes?"""
+    return any(ch.isascii() and ch.isalnum() for ch in text)
 
 
 def _marked(contract: Contract) -> set[str]:
@@ -166,7 +166,9 @@ class Loop:
         if state.running:
             return
         theirs = task.checkout_spec()
-        if theirs not in (state.spec, state.shown):
+        # The operator can write down by itself what the test writer has asked for.
+        waiting = theirs == state.spec and state.presentable
+        if theirs != state.shown and not waiting:
             try:
                 if task.project.contract().task != state.task:
                     return
@@ -176,6 +178,9 @@ class Loop:
             withheld = self.task.repeats(replaced, self.state)
             task.take_contract()
             event = {**task.acceptance_event(OPERATOR), "replaced": replaced, "withheld": withheld}
+            # What is in no test by now was not taken from one. Tests may well use it later on.
+            text, old = task.public_text(event["spec"]), state.public
+            event["own"] = not task.gives_away(text, state.acceptance, state.baseline, public=old)
             self._record("edit", [event])
         elif state.shown != state.spec and state.presentable:
             if theirs != state.spec:
@@ -430,9 +435,9 @@ class Loop:
         reader = REFERENCE if stuck else CODER
         readers = state.asking or ({reader: "answer"} if answer and reader in state.seen else {})
         if answer and readers:
-            # The spec as it was last checked: what this turn adds to it may have to go again, and
-            # then the answer would still say it.
-            old = state.public
+            # What this turn adds to the spec may have to go again, and the answer would still say
+            # it. What was in there before has been pointed out, and is meant to be there.
+            old = spec if spec == state.spec else state.public
             if values := self.task.gives_away(answer, acceptance, state.baseline, public=old):
                 text = prompts.not_delivered(values, answer)
                 return [_mail(HOST, WRITER, "not delivered", text, about=next(iter(readers)))]
@@ -514,23 +519,23 @@ class Loop:
             return [f"{p} is too big: keep test data under {most}" for p in huge]
         if known := trees.holding(state.acceptance, self._lent()):
             return [f"{p} has a key or login of an agent in it, and will be public" for p in known]
-        if strays := self._strays():
-            rule = "only spec.md and criteria.yaml are yours there; tests go in acceptance/hidden/"
-            return [f"acceptance/contract/{path} would be public: {rule}" for path in strays]
-        if rigged := rigging(self.task.hidden_files(state.acceptance)):
-            how = "a test asserts against the program; it does not change what pytest reports"
-            return [
-                f"{path} would decide the verdict by itself ({how}): {why}"
-                for path, why in (problem.split(": ", 1) for problem in rigged)
-            ]
-        if orders := [p for p in trees.changed(trees.empty, state.acceptance) if rewrites(p)]:
-            why = "git would change the tests by it whenever somebody checks them out: remove it"
-            return [f"{ACCEPTANCE}/{path}: {why}" for path in orders]
+        rule = "only spec.md and criteria.yaml are yours there; tests go in acceptance/hidden/"
+        found = [f"acceptance/contract/{p} would be public: {rule}" for p in self._strays()]
+        how = "a test asserts against the program; it does not change what pytest reports"
+        found += [
+            f"{path} would decide the verdict by itself ({how}): {why}"
+            for path, why in (
+                problem.split(": ", 1)
+                for problem in rigging(self.task.hidden_files(state.acceptance))
+            )
+        ]
+        why = "git would change the tests by it whenever somebody checks them out: remove it"
+        orders = [p for p in trees.changed(trees.empty, state.acceptance) if rewrites(p)]
+        found += [f"{ACCEPTANCE}/{path}: {why}" for path in orders]
         try:
-            contract = self.task.contract(state.acceptance)
+            return found + self._taken_over(self.task.contract(state.acceptance))
         except ContractError as exc:
-            return exc.problems
-        return self._taken_over(contract)
+            return found + exc.problems
 
     def _taken_over(self, contract: Contract) -> list[str]:
         """What the test writer changed in criteria.yaml besides the criteria.
@@ -541,8 +546,7 @@ class Loop:
         agreed = self.task.contract_of(self.state.agreed)
         names = [f.name for f in fields(Contract) if f.name not in ("spec", "criteria")]
         return [
-            f"criteria.yaml: `{name}` is the operator's, so put it back as it was. If it has to "
-            f"change, say why in {prompts.OUTBOX}/{prompts.QUESTION}: the operator decides"
+            prompts.taken_over(name, getattr(agreed, name))
             for name in names
             if getattr(contract, name) != getattr(agreed, name)
         ]
@@ -571,12 +575,17 @@ class Loop:
             self.task.trees.keep(
                 f"inputs/{state.acceptance}", given(start).encode(errors="replace")
             )
-            for hint, test in start.hints.items():
-                if value := self._told_by(hint, start):
-                    found.append(prompts.telling(test, value, by_name=bool(contract.tests)))
+            runs = [start]
             if not found:
                 nothing = self._try(contract, tests, code, _DOES_NOTHING)
                 found = self._unlike(start, nothing) or too_weak(contract, start, nothing)
+                # It ends well and prints nothing, so its failures show what the tests want to see.
+                runs.append(nothing)
+            told = self._told_by(start.hints, runs)
+            found += [
+                prompts.telling(start.hints[hint], value, by_name=bool(contract.tests))
+                for hint, value in told.items()
+            ]
         counts = {c: sum(t.criterion == c for t in start.tests) for c in contract.ids}
         # Sorted, or their order would tell the operator how the hidden files are named.
         hints = [] if found else sorted(start.hints)
@@ -586,21 +595,32 @@ class Loop:
     def _given_away(self, text: str) -> list[str]:
         return self.task.gives_away(text, self.state.acceptance, self.state.baseline)
 
-    def _told_by(self, hint: str, start: Report) -> str:
-        """A hidden value that ``hint`` gives away, or "".
+    def _told_by(self, hints: Iterable[str], runs: Sequence[Report]) -> dict[str, str]:
+        """The ``hints`` that give a hidden value away, each with that value.
 
         What a test gives to the program or wants from it is one; pytest shows the latter in quotes
         when a test fails. A hint that as a whole is in a hidden file, and is neither, is there
         because a helper of the tests adds it.
         """
-        hint = " ".join(hint.split())
-        alone = f"`{hint}`"  # it says nothing else, so a single word counts, too
-        messages = "\n".join(test.message for test in start.tests)
+        messages = "\n".join(test.message for run in runs for test in run.tests)
         wanted = re.findall(r"""(?=['"](.+?)['"])""", messages)
-        used = "\n".join([given(start), *wanted]).encode(errors="replace")
-        values = barrier.quoted(alone, {"": used}, self.task.public_text(self.state.spec))
-        values = values or [value for value in self._given_away(alone) if value != hint]
-        return values[0] if values else ""
+        used = {"": "\n".join([*map(given, runs), *wanted]).encode(errors="replace")}
+        public = self.task.public_text(self.state.spec)
+
+        flat = {hint: " ".join(hint.split()) for hint in hints}
+
+        def look(*texts: str) -> tuple[list[str], list[str]]:
+            alone = "\n".join(f"`{text}`" for text in texts)  # so a single word counts, too
+            return barrier.quoted(alone, used, public), self._given_away(alone)
+
+        if not any(look(*flat.values())):  # one look at all of them is enough, nearly always
+            return {}
+        found = {}
+        for hint, text in flat.items():
+            in_use, in_files = look(text)
+            if bad := in_use or [value for value in in_files if value != text]:
+                found[hint] = bad[0]
+        return found
 
     @staticmethod
     def _unlike(start: Report, nothing: Report) -> list[str]:
@@ -637,7 +657,7 @@ class Loop:
         fact = {"type": "crosschecked", "acceptance": state.acceptance, "tree": tree}
         nested = self._nested(tree)
         fault = self._refused(prompts.nested(nested)) if nested else None
-        blind, others = dict[str, bool](), list[str]()
+        loose, others = list[str](), list[str]()
         if not fault:
             with self._bench(tree) as (tests, code):
                 fault = self._unbuilt(contract, code)
@@ -651,7 +671,7 @@ class Loop:
                         # letter and digit of its output changed: a criterion that still passes
                         # has tests that do not look at what the program prints.
                         third = self._try(contract, tests, code, scramble=True)
-                        blind = self._loose(contract, third)
+                        loose = self._loose(contract, third)
                         others = other_tests(state.names, third)
         if fault:
             if fault.reason == "start":  # for the test writer, if the reference sees no fault
@@ -671,34 +691,29 @@ class Loop:
             errors.append("no test failed, but the run did not come to an end")
         names = [*shaky, *(t.id for t in failing), *errors, *others]
         criteria = sorted({t.criterion for t in second.tests if t.id in names and t.criterion})
-        # Each one is pointed out once.
-        fresh = [c for c, printed in blind.items() if printed and c not in state.loose]
-        about = {"criteria": criteria, "late": late, "blind": list(blind)}
-        event = {**fact, "failed": names, **about}
-        events: list[Event] = [event]
+        about = {"criteria": criteria, "late": late, "loose": loose}
+        events: list[Event] = [{**fact, "failed": names, **about}]
         if names:
             text = prompts.disagreement(failing, shaky, errors, late, second.calls, others)
             events.append(_mail(HOST, WRITER, "crosscheck", text, about=REFERENCE))
-        elif fresh:
-            events.append(_mail(HOST, WRITER, "blind", prompts.blind(contract, fresh)))
         self._record("crosscheck", events)
 
-    def _loose(self, contract: Contract, blind: Report) -> dict[str, bool]:
-        """Criteria the scrambled run did not fail, although the program printed letters or digits:
-        their tests pass whatever the program says, so they do not check what it prints.
+    @staticmethod
+    def _loose(contract: Contract, scrambled: Report) -> list[str]:
+        """Criteria the scrambled run did not fail, although the program printed letters or digits.
 
-        True if some of that was on stdout. The wording of an error message is often free, so that
-        alone is worth a line at the approval, but no turn of the test writer.
+        Their tests pass whatever it says. For an exit code, or where the wording is free, that is
+        right, so the user hears of it at the approval, and nobody has to do anything. An error
+        message is often free, so stderr does not count, and neither do calls of unknown tests.
         """
-        if blind.timed_out or blind.errors:
-            return {}  # nothing can be concluded from a run that did not finish
-        loose = {}
-        for cid, tests in by_criterion(contract, blind).items():
-            calls = [*(c for t in tests for c in t.calls), *blind.calls]
-            out, err = (any(_alnum(getattr(c, name)) for c in calls) for name in ("out", "err"))
-            if tests and all(t.passed for t in tests) and (out or err):
-                loose[cid] = out
-        return loose
+        if scrambled.timed_out or scrambled.errors:
+            return []  # nothing can be concluded from a run that did not finish
+        return [
+            cid
+            for cid, tests in by_criterion(contract, scrambled).items()
+            if all(test.passed for test in tests)
+            and any(_alnum(call.out) for test in tests for call in test.calls)
+        ]
 
     def _twice(self, contract: Contract, tests: Path, code: Path) -> tuple[Report, Report]:
         """Two runs that should be the same. One that uses up all the time says enough."""
@@ -798,7 +813,9 @@ class Loop:
                 return _Ruling(prompts.other_tests(others, "the coder's"), reason="tests")
             if fault := self._dead(contract, report, project):
                 return fault
-        found = judge(contract, only_checked(report, self.state.hints), self.state.seed)
+        if self.state.names:  # else an older version checked them, and compared the hints itself
+            report = only_checked(report, self.state.hints)
+        found = judge(contract, report, self.state.seed)
         text = prompts.verdict(contract, found, timed_out=report.timed_out)
         return _Ruling(text, found, report.failing(), report.calls, late=self._late(report))
 

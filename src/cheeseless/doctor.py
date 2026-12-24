@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 from collections.abc import Iterator
@@ -35,7 +36,7 @@ from cheeseless.state import REFERENCE
 from cheeseless.suite import tools
 from cheeseless.trees import GitError
 
-_GIT = (2, 30)
+_GIT = (2, 31)
 _FREE_BYTES = 2 * 10**9
 _RESTRICTED = Path("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
 _FIX = (
@@ -151,10 +152,19 @@ def _state(project: Project | None) -> Check:
         return Check("FAIL", "state", str(exc))
     except OSError as exc:
         return Check("FAIL", "state", f"cannot write to it: {exc}", "or set XDG_STATE_HOME")
+    if above := [place for place in home.parents if _open_to_all(place)]:
+        text = f"everybody on this machine may replace what is in {above[0]}, hidden tests included"
+        fix = "take that right away, or point XDG_STATE_HOME to a directory of your own"
+        return Check("warn", "state", text, fix)
     if free < _FREE_BYTES:
         text = f"{home} has {free / 10**6:.0f} MB left. Agents and runs work on copies of a project"
         return Check("warn", "state", text, "make room, or point XDG_STATE_HOME somewhere else")
     return Check("ok", "state", str(project.root if project else home))
+
+
+def _open_to_all(place: Path) -> bool:
+    """May everybody remove files of others there? In /tmp and its like they may not."""
+    return place.stat().st_mode & (stat.S_IWOTH | stat.S_ISVTX) == stat.S_IWOTH
 
 
 def _engine(config: Config) -> Check:

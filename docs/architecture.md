@@ -42,7 +42,7 @@ Each role has one inbox. A role with mail gets a turn, and its prompt is that ma
 
 | From | To | When |
 | --- | --- | --- |
-| host | test writer | the check found problems; the reference fails a test (with the full output); tests do not look at the output; a criterion keeps failing; the tests break off on a program |
+| host | test writer | the check found problems; the reference fails a test (with the full output); a criterion keeps failing; the tests break off on a program |
 | host | coder | the verdict: which criteria fail, and the hints of their tests |
 | host | coder, reference | its program does not build, or ended every test like a start without input: how it ends. If its author sees no fault, the test writer looks at the tests |
 | coder, reference | test writer | `/outbox/question.md`: the spec is unclear or contradicts itself |
@@ -66,8 +66,9 @@ What is left is text, and all of it passes one function, `Task.gives_away`. An a
 message from the operator that copies something from the hidden tests goes back to its author to be
 reworded. An answer is compared when it is written and again when it is delivered, with the tests as they
 are then. The function knows names, lines, fields, dates and amounts from the files, and the inputs that
-tests put together while they run. It finds copies, not paraphrases, and an ordinary word only if the text
-marks it as a value, for example with quotes.
+tests put together while they run. A hint is compared with the answers that the tests want to see as well. It
+finds copies, not paraphrases, and an ordinary word only if the text marks it as a value, for example with
+quotes.
 
 A change to the spec is different: a fixed text the program has to print belongs both in the spec and in
 its test. There the test writer is asked once for each value, and the operator sees the change at the

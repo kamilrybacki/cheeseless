@@ -159,3 +159,118 @@ def test_the_test_writer_hears_when_its_tests_are_to_be_run_in_another_way(world
     assert "You are the test writer" in first and "candidate.run(" in first
     assert "You are the test writer" not in changed and "+# more" in changed
     assert "You are the test writer" in other and "`candidate ARGS...` is a command" in other
+
+
+FIXED = "Nothing to do here, friend"
+RULE = f"\nIf the line is a single `-`, it prints `{FIXED}`.\n"
+WITH_RULE = (
+    TESTS
+    + f"""
+
+@pytest.mark.criterion("join")
+def test_only_a_dash(candidate):
+    assert candidate.run(stdin="-\\n").stdout == "{FIXED}\\n"
+"""
+)
+KNOWS_RULE = f"""
+import sys
+
+line = sys.stdin.readline()
+sep = sys.argv[2] if sys.argv[1:] else "-"
+print("{FIXED}" if line.strip() == "-" else sep.join(line.lower().split()) or "n/a")
+"""
+
+
+def test_a_rule_that_is_in_the_spec_can_be_quoted(world: World) -> None:
+    """The host asked about it once, and the test writer left it there: it is meant to be there."""
+    world.play(
+        WRITER,
+        writes(HIDDEN, WITH_RULE) + writes("acceptance/contract/spec.md", SPEC + RULE),
+        "pass",
+        f"answer('As the spec says: it prints `{FIXED}`, and nothing else.')",
+    )
+    world.play(REFERENCE, writes("slug.py", KNOWS_RULE) + "ask('What is printed for a dash?')")
+    world.play(CODER, writes("slug.py", KNOWS_RULE))
+    world.finish()
+    assert "and nothing else" in world.prompts(REFERENCE)[1]
+    assert world.state.turns == {WRITER: 3, REFERENCE: 2, CODER: 1}
+
+
+def test_a_rule_that_the_operator_adds_is_no_secret(world: World) -> None:
+    """No test had it when it was written, so nobody has to think about where it came from."""
+    world.play(WRITER, writes(HIDDEN, TESTS), writes(HIDDEN, WITH_RULE))
+    world.play(REFERENCE, writes("slug.py", GOOD), writes("slug.py", KNOWS_RULE))
+    world.play(CODER, writes("slug.py", KNOWS_RULE))
+    assert world.run(auto_approve=False).needs == "approval"
+    world.contract(SPEC + RULE)
+    world.finish()
+    assert world.state.turns[WRITER] == 2
+
+
+def test_the_operator_does_what_the_test_writer_has_asked_for(world: World) -> None:
+    """Its file is the same then as the one that the test writer may not have written."""
+    other = CRITERIA.replace("run: [python3, slug.py]", "run: [python3, -B, slug.py]")
+    asks = writes("acceptance/contract/criteria.yaml", other) + "ask('May `run` have a -B?')"
+    world.play(WRITER, writes(HIDDEN, TESTS) + asks, "pass")
+    world.play(REFERENCE, writes("slug.py", GOOD))
+    world.play(CODER, writes("slug.py", GOOD))
+    assert world.run().needs == "answer"
+    leave_a_note(world, WRITER, "Yes, like that.")
+    world.contract(SPEC, other)
+    world.finish()
+    assert world.state.turns[WRITER] == 2 and world.state.problems == 0
+
+
+def test_a_yes_in_words_does_not_change_how_the_program_is_started(world: World) -> None:
+    """The test writer hears what it was before, and asks."""
+    other = CRITERIA.replace("run: [python3, slug.py]", "run: [python3, -B, slug.py]")
+    world.play(WRITER, writes(HIDDEN, TESTS) + writes("acceptance/contract/criteria.yaml", other))
+    world.play(WRITER, "ask('May `run` have a -B?')", "pass")
+    world.play(REFERENCE, writes("slug.py", GOOD))
+    world.play(CODER, writes("slug.py", GOOD))
+    assert world.run().needs == "answer"
+    letter = world.prompts(WRITER)[1]
+    assert 'only the operator can change `run`, so make it `["python3", "slug.py"]` again' in letter
+    leave_a_note(world, WRITER, "Yes, and I have changed it.")
+    world.contract(SPEC, other)
+    world.finish()
+
+
+def test_all_mistakes_come_in_one_letter(world: World) -> None:
+    """Each letter costs a turn."""
+    hook = "def pytest_configure(config): ...\n"
+    other = CRITERIA.replace("run: [python3, slug.py]", "run: [python3, -B, slug.py]")
+    wrong = {
+        "acceptance/hidden/conftest.py": hook,
+        "acceptance/hidden/.gitattributes": "* text\n",
+        "acceptance/contract/notes.md": "x\n",
+        "acceptance/contract/criteria.yaml": other,
+    }
+    world.play(WRITER, writes(HIDDEN, TESTS) + "".join(map(writes, wrong, wrong.values())))
+    away = " ".join([*wrong][:3])
+    right = writes("acceptance/contract/criteria.yaml", CRITERIA) + f"shell('rm {away}')\n"
+    world.play(WRITER, right)
+    world.play(REFERENCE, writes("slug.py", GOOD))
+    world.play(CODER, writes("slug.py", GOOD))
+    world.finish()
+    [letter] = world.prompts(WRITER)[1:]
+    for name in ("hidden/conftest.py", ".gitattributes", "contract/notes.md", "`run`"):
+        assert name in letter
+
+
+def test_a_task_that_an_older_version_checked_keeps_its_hints(world: World) -> None:
+    """That version compared the hints as well, but it did not write down which ones there were."""
+    world.happy()
+    shouts = "import sys\nprint(sys.stdin.readline().strip() + '!')\n"
+    world.scenes.joinpath(CODER, "1.py").write_text(writes("slug.py", shouts))
+    world.play(CODER, writes("slug.py", GOOD))
+    assert world.run(auto_approve=False).needs == "approval"
+    path = world.task.root / "journal.jsonl"
+    lines = [json.loads(line) for line in path.read_text().splitlines()]
+    for event in (event for line in lines for event in line["events"]):
+        if event["type"] == "checked":
+            del event["hints"], event["names"]
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines))
+    world.finish()
+    # Three tests of `join` fail. One is held back, and two have a hint.
+    assert "      hint: " in world.prompts(CODER)[1]

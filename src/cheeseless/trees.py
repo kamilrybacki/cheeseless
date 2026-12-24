@@ -20,9 +20,9 @@ import shutil
 import stat
 import subprocess
 import tempfile
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import suppress
-from functools import cached_property
+from functools import cached_property, lru_cache
 from pathlib import Path
 
 ACCEPTANCE = "acceptance"
@@ -77,6 +77,19 @@ def _clean_env() -> dict[str, str]:
     return {**kept, **nowhere, "GIT_CONFIG_NOSYSTEM": "1", "GIT_ATTR_NOSYSTEM": "1", "LC_ALL": "C"}
 
 
+def _switched_off(filters: Collection[str]) -> dict[str, str]:
+    """Variables for git that make it run none of ``filters``."""
+    if not filters:
+        return {}
+    off = [(f"{name}.{key}", "") for name in sorted(filters) for key in ("clean", "process")]
+    off += [(f"{name}.required", "false") for name in sorted(filters)]
+    first = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+    more = {"GIT_CONFIG_COUNT": str(first + len(off))}
+    for number, (key, value) in enumerate(off, first):
+        more |= {f"GIT_CONFIG_KEY_{number}": key, f"GIT_CONFIG_VALUE_{number}": value}
+    return more
+
+
 def _text(path: bytes) -> str:
     """A path for people and prompts: bytes that are not UTF-8 are spelled out."""
     return path.decode(errors="backslashreplace")
@@ -118,6 +131,10 @@ class Trees:
     def __init__(self, repo: Path, root: Path) -> None:
         self.repo = repo
         self.root = root / "store.git"
+        # A tree never changes, and one step asks for the same ones many times.
+        self.files = lru_cache(maxsize=8)(self._files)
+        self.subtree = lru_cache(maxsize=64)(self._subtree)
+        self.without = lru_cache(maxsize=64)(self._without)
         if not self.root.exists():
             self._create(root / "store.new")
 
@@ -220,33 +237,33 @@ class Trees:
         A task starts from the commit, so none of this is part of it.
         """
         args = ("status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=normal")
-        more = {"GIT_OPTIONAL_LOCKS": "0", **self._without_filters()}  # or it rewrites the index
+        filters = self._own_filters()
+        more = {"GIT_OPTIONAL_LOCKS": "0", **_switched_off(filters)}  # or it rewrites the index
         # It does not look into submodules, which have settings of their own. Agents get an empty
         # directory in the place of each.
         raw = self._theirs(*args, "--ignore-submodules=dirty", more=more)
-        paths = [_text(record[3:]) for record in raw.split(b"\0") if record]
+        found = [record[3:] for record in raw.split(b"\0") if record]
+        if filters and found:  # a file whose filter is off looks changed, whether it is or not
+            asked = b"".join(path + b"\0" for path in found)
+            words = self._theirs("check-attr", "-z", "--stdin", "filter", data=asked).split(b"\0")
+            by = dict(zip(words[::3], words[2::3], strict=False))
+            found = [p for p in found if f"filter.{os.fsdecode(by.get(p, b''))}" not in filters]
+        paths = map(_text, found)
         return [path for path in paths if not path.startswith(f"{ACCEPTANCE}/")]
 
-    def _without_filters(self) -> dict[str, str]:
-        """Variables that switch off the filters which the repository itself brings: git runs their
-        commands to find out whether a file that somebody touched has changed. Those in the
-        operator's own settings, such as git-lfs, stay."""
+    def _own_filters(self) -> set[str]:
+        """The filters which the repository itself brings: git runs their commands to find out
+        whether a file that somebody touched has changed. Those that are only in the operator's own
+        settings, such as git-lfs, are none of them."""
         asked = ("config", "-z", "--show-scope", "--name-only", "--get-regexp", r"^filter\.")
         try:
             words = os.fsdecode(self._theirs(*asked)).split("\0")
         except GitError:  # there are none
-            return {}
+            return set()
         found = zip(words[::2], words[1::2], strict=False)
-        names = {key.rpartition(".")[0] for scope, key in found if scope in ("local", "worktree")}
-        off = [(f"{name}.{key}", "") for name in sorted(names) for key in ("clean", "process")]
-        off += [(f"{name}.required", "false") for name in sorted(names)]
-        first = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
-        more = {"GIT_CONFIG_COUNT": str(first + len(off))}
-        for number, (key, value) in enumerate(off, first):
-            more |= {f"GIT_CONFIG_KEY_{number}": key, f"GIT_CONFIG_VALUE_{number}": value}
-        return more
+        return {key.rpartition(".")[0] for scope, key in found if scope in ("local", "worktree")}
 
-    def subtree(self, tree: str, path: str) -> str:
+    def _subtree(self, tree: str, path: str) -> str:
         """The tree at ``path`` inside ``tree``; the empty tree when there is none."""
         asked = f"{tree}^{{tree}}\n{tree}:{path}\n".encode()
         whole, part = self._git("cat-file", "--batch-check", data=asked).decode().splitlines()
@@ -264,7 +281,7 @@ class Trees:
             entries.append((mode, oid, path))
         return entries
 
-    def files(self, tree: str) -> dict[str, bytes]:
+    def _files(self, tree: str) -> Mapping[str, bytes]:
         """Path to content for every regular file in ``tree`` that is not :meth:`huge`."""
         without = {*self.huge(tree), *self.odd_entries(tree)}
         return self._contents([e for e in self._entries(tree) if _text(e[2]) not in without])
@@ -409,7 +426,7 @@ class Trees:
             self._git("checkout-index", "-a", "-f", index=index, tree=dest)
         return dest
 
-    def without(self, tree: str, path: str) -> str:
+    def _without(self, tree: str, path: str) -> str:
         """``tree`` minus everything under the top-level directory ``path``."""
         listing = self._git("ls-tree", "-z", tree).split(b"\0")
         kept = [r for r in listing if r and r.split(b"\t", 1)[1] != path.encode()]

@@ -158,7 +158,7 @@ def test_prints_{w.test}(candidate, line):
 def test_who_may_write_to_whom(story: Story) -> None:
     """The whole list. Before you add a new kind of letter: could it carry a hidden value?"""
     letters = {(e["from"], e["to"], e["kind"]) for e in story.arena.events("mail")}
-    about_tests = ("problems", "giveaway", "not delivered", "crosscheck", "blind", "review")
+    about_tests = ("problems", "giveaway", "not delivered", "crosscheck", "review")
     assert letters == {
         *((HOST, WRITER, kind) for kind in about_tests),
         *((HOST, REFERENCE, kind) for kind in ("files", "build", "start", "answer")),

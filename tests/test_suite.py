@@ -904,7 +904,7 @@ def check(name, fine):
     n += 1
     print(f"{'' if fine else 'not '}ok {n} - [greets] {name}", flush=True)
 n = 0
-print("1..8")
+print("1..9")
 odd = [b"a b", b"", b"--sep", b"\\xff", "\u017c\\n'".encode(), b"$HOME"]
 done = call(*odd, input=b"\\0\\xff\\n")
 check("odd arguments and input", (done.returncode, done.stdout, done.stderr) == (
@@ -920,7 +920,10 @@ begun = time.monotonic()
 check("no input", call("0").stdout == b"[b'0']|" and time.monotonic() - begun < 0.9)
 quiet, forgotten = os.pipe()
 os.write(forgotten, b"half")
-check("input that nobody ends", call("0", stdin=quiet).stdout == b"[b'0']|half")
+late = call("0", stdin=quiet)
+check("input that nobody ends", late.stdout == b"[b'0']|half" and b"nobody ended" in late.stderr)
+slow = subprocess.check_output("{ echo a; sleep 1.5; echo b; } | candidate 0", shell=True)
+check("input that comes slowly", slow == b"[b'0']|a\\nb\\n")
 closed = "candidate 5 <&- >&- 2>&-"
 check("nothing is open", subprocess.call(["sh", "-c", closed]) == 5)
 check("somebody reads only the beginning", subprocess.check_output(
@@ -928,7 +931,7 @@ check("somebody reads only the beginning", subprocess.check_output(
 """
     report = bench.tell(script, ECHOES, "python3", "hidden/run")
     assert report.errors == () and set(outcomes(report).values()) == {"passed"}, report
-    assert len(report.tests) == 8
+    assert len(report.tests) == 9
 
 
 def test_the_example_that_the_test_writer_gets_works(bench: Bench) -> None:
@@ -1040,6 +1043,18 @@ def test_a_command_that_never_ends_has_no_result(bench: Bench) -> None:
     began = time.monotonic()
     report = bench.tell("echo 1..1; echo 'ok 1 - [greets] a'; sleep 60", timeout=2)
     assert report.timed_out and report.tests == () and time.monotonic() - began < 9
+
+
+def test_a_test_has_the_same_name_in_every_run(bench: Bench) -> None:
+    """Some tools name a suite after a file, and the files are somewhere else each time."""
+    script = """
+cat > $RESULTS/x.xml <<END
+<testsuites><testsuite name="$PWD/hidden/phpunit.xml"><testsuite name="Slug">
+<testcase name="test_a [greets] &lt;x&gt;"/></testsuite></testsuite></testsuites>
+END
+"""
+    names = [test.id for _ in range(2) for test in bench.tell(script).tests]
+    assert names == ["hidden/phpunit.xml > Slug > test_a [greets] <x>"] * 2
 
 
 def test_no_test_of_a_command_is_public(bench: Bench) -> None:

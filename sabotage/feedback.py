@@ -16,11 +16,19 @@ CASES = [
     Case(
         what="every text is checked, also one that no program has led to",
         file="loop.py",
-        old="for hint, test in start.hints.items():",
-        new="for hint, test in {t.hint: t.id for t in start.tests}.items():",
+        old="told = self._told_by(start.hints, runs)",
+        new="told = self._told_by([test.hint for test in start.tests], runs)",
         test="tests/e2e/test_attacks.py::"
         "test_a_public_text_that_gives_values_away_is_returned[tell]",
         says="IndexError",
+    ),
+    Case(
+        what="what a test wants to see is no text, whatever the project as it is does",
+        file="loop.py",
+        old="                runs.append(nothing)\n",
+        new="",
+        test="tests/isolation/test_feedback.py::test_the_right_answer_is_no_text_for_the_coder",
+        says="0 == 3",
     ),
     Case(
         what="the order of the texts at the approval says nothing about hidden files",

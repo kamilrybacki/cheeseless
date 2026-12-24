@@ -88,9 +88,6 @@ class State:
     told: set[str] = field(default_factory=set)  # hidden values that are public, each named once
     crossed: tuple[str, str] = ("", "")  # (acceptance, reference tree) last compared ...
     disagreements: int = 0  # ... and how many tests the reference failed
-    loose: set[str] = field(
-        default_factory=set
-    )  # criteria whose tests ignore the output, told once
     locked: str = ""
     seed: str = ""
     judged: tuple[str, str] = ("", "")  # (acceptance, coder tree) of the last verdict
@@ -178,9 +175,13 @@ class State:
         self.published = ""
         if e["by"] == OPERATOR:
             self.agreed = self.shown = self.spec
-            # Only at the start. What the operator adds later may quote the tests, and what the test
-            # writer changed is no old news to the user because the operator edited it as well.
-            self.public = self.public or self.spec
+            # What the operator adds later may quote the tests, and what the test writer changed is
+            # no old news to the user because the operator edited it as well.
+            self.public = self.spec if e.get("own") or not self.public else self.public
+            if self.problems and self.checked == self.acceptance:
+                # It made the test writer's change its own, and then this may not be wrong any more.
+                self.checked, self.problems = "", 0
+                self._retire(WRITER, [m for m in self.mail(WRITER) if m.kind == "problems"])
             self.approved = self.approved or self.spec
         # A verdict of other tests says nothing about this code any more. If the coder has not
         # read it, it has to be given again should those tests come back.
@@ -269,7 +270,6 @@ class State:
         self.crossed = (e["acceptance"], e["tree"])
         self.disagreements = len(e["failed"])
         self.untested[REFERENCE] = e.get("reason", "")
-        self.loose.update(e.get("blind", ()))  # criteria the scrambled run found, each kept once
 
     def _on_locked(self, e: Event) -> None:
         self.locked, self.seed = e["acceptance"], e["seed"]

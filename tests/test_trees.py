@@ -840,6 +840,24 @@ def test_dirty_lists_what_the_task_will_not_have(trees: Trees, repo: Path) -> No
     assert (repo / ".git" / "index").read_bytes() == index
 
 
+@pytest.mark.parametrize("scope", ["--local", "--worktree", "--global"])
+def test_dirty_leaves_out_what_only_a_filter_can_tell(
+    trees: Trees, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scope: str
+) -> None:
+    """`git lfs install --local` writes a command into the repository, and nobody but that command
+    knows whether a file that somebody touched is still the same. We do not run it."""
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
+    git(repo, "config", "extensions.worktreeConfig", "true")
+    git(repo, "config", scope, "filter.shout.clean", "tr a-z A-Z")
+    write(repo, {".gitattributes": "*.bin filter=shout\n", "a.bin": "a", "b.txt": "b"})
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "more")
+    runs = git(repo, "show", "HEAD:a.bin") == "A"  # not every git runs the filters it is told to
+    write(repo, {"a.bin": "aa", "b.txt": "bb"})
+    mine = scope == "--global" and runs
+    assert trees.dirty() == (["a.bin", "b.txt"] if mine else ["b.txt"])
+
+
 def test_dirty_leaves_out_acceptance_tests(trees: Trees, repo: Path) -> None:
     write(repo, {"acceptance/contract/spec.md": "x"})
     assert trees.dirty() == []

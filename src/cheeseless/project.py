@@ -11,6 +11,7 @@ import os
 import stat
 from collections.abc import Sequence
 from dataclasses import dataclass
+from errno import errorcode
 from functools import cached_property
 from pathlib import Path
 
@@ -23,6 +24,8 @@ from cheeseless.state import OPERATOR, Event, State, fold
 from cheeseless.trees import ACCEPTANCE, CONTRACT, GitError, Trees, find_repository
 
 _EDITORS = ("*.sw[op]", "*~", ".#*")  # what editors leave next to an open file
+# Errors of every machine and of most services. That a test has the same words means nothing.
+_SAID_ANYWAY = "\n".join([*map(os.strerror, errorcode), "command not found"]).casefold()
 
 
 def state_home() -> Path:
@@ -89,12 +92,6 @@ class Project:
         for place in (state_home(), project.root):
             if place.exists():
                 private(place)
-        above = next(place for place in state_home().parents if place.exists())
-        if above.stat().st_mode & (stat.S_IWOTH | stat.S_ISVTX) == stat.S_IWOTH:
-            raise SandboxError(
-                f"everybody may replace what is in {above}, and the hidden tests would be there. "
-                "Point XDG_STATE_HOME to a directory of your own"
-            )
         return project
 
     @property
@@ -331,9 +328,12 @@ class Task:
             # What the test writer has in its directory can be newer than what is on record.
             versions = {state.acceptance, self.trees.snapshot(self.acceptance)}
             return any(
-                # Public is the contract as the operator has seen it, not as it was just written.
-                self.gives_away(text, version, state.baseline, public=state.shown, most=1)
+                value.casefold() not in _SAID_ANYWAY
                 for version in versions
+                # Public is the contract as the operator has seen it, not as it was just written.
+                for value in self.gives_away(
+                    text, version, state.baseline, public=state.shown, most=50
+                )
             )
         except (GitError, OSError):
             return True

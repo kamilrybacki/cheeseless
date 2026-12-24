@@ -42,9 +42,9 @@ from cheeseless.trees import ACCEPTANCE, CONTRACT
 
 FOLDER = f"{ACCEPTANCE}/{CONTRACT}"
 _HINTS_SHOWN = 10
-# In the place of a text that repeats something of the hidden tests.
+# In the place of a text that repeats something of the hidden tests, or that nobody could compare.
 _WITHHELD = (
-    "(this repeats hidden tests, so only the user should read it: `cheeseless log --hidden`)"
+    "(this may repeat hidden tests, so only the user should read it: `cheeseless log --hidden`)"
 )
 NAMES = {WRITER: "test writer", REFERENCE: "reference", CODER: "coder"}
 
@@ -162,8 +162,8 @@ class Story:
         if e["problems"]:
             found = f"the host found {len(e['problems'])} problem(s) in the tests"
             text = f"{found}{_late(e)}; the test writer gets the list"
-        if e.get("told"):
-            known = f"{len(e['told'])} value(s) in them that a coder can read"
+        if fresh := {*e.get("told", ())} - self.state.told:
+            known = f"{len(fresh)} value(s) in them that a coder can read"
             text += f". The test writer is asked about {known}"
         if e.get("log"):
             text += (
@@ -314,7 +314,6 @@ _HOST_WORK = {
 _WHY = {  # by the kind of the first letter in the role's inbox
     "problems": "to correct its tests",
     "giveaway": "to look at values of its tests that a coder can read",
-    "blind": "to look at tests that do not check what the program prints",
     "crosscheck": "to settle the tests that the reference fails",
     "review": "to look at the tests that a program fails",
     "not delivered": "to reword what it wrote",
@@ -541,8 +540,13 @@ class View:
             else "No reference is used: nobody tried them on a program that follows the spec."
         )
         checked = self._last("checked")
-        hints = list(checked.event.get("hints", ())) if checked else []
+        known = checked.event.get("hints") if checked else None
+        hints = list(known or ())
         told = "When they fail, they tell the coder nothing but the criterion."
+        if known is None:
+            told = (
+                "An older version of cheeseless checked them, so their hints are not listed here."
+            )
         if hints:
             shown = bullets(said(hint, 300) for hint in hints[:_HINTS_SHOWN])
             more = len(hints) - _HINTS_SHOWN
@@ -556,7 +560,7 @@ class View:
                 f"wrote them, and they must not give a test away:\n{shown}"
             ).replace("\n", "\n  ")
         crossed = self._last("crosschecked")
-        blind = crossed.event.get("blind", ()) if crossed else ()
+        loose = crossed.event.get("loose", ()) if crossed else ()
         points = [
             f"{sum(tests.values())} tests for {len(tests)} criteria: "
             f"{', '.join(f'{cid} {count}' for cid, count in tests.items())}.",
@@ -566,11 +570,12 @@ class View:
             f"The user can read them in {self.task.acceptance / 'hidden'}. An agent leaves them "
             "closed unless the user asks it to look: what it knows could reach the coder.",
         ]
-        if blind:
+        if loose:
             points.append(
-                f"The tests of {', '.join(blind)} pass even when the program's output is changed, "
-                "so they do not check what it prints. That is right only if those criteria are "
-                "about the exit code, or the wording is free."
+                f"The tests of {', '.join(loose)} pass even when every letter and digit that the "
+                "program prints is changed. That is fine if the wording is free there, or if they "
+                "are about something else, such as the exit code. If the spec says what is "
+                f"printed, have the test writer look again with {_TELL.format(WRITER)}."
             )
         text = f"{self._since_approval()}\n{bullets(points)}"
         if s.approved != s.spec:
@@ -612,7 +617,9 @@ class View:
             "answer",
             f"The test writer asks, in its own words:\n\n{questions}",
             "ask the user, unless the spec or what the user already said settles it. Give the "
-            f"answer with {_TELL.format(WRITER)}, then run `cheeseless step`.",
+            f"answer with {_TELL.format(WRITER)}, then run `cheeseless step`. If it is about "
+            f"`run`, `build`, `env` or `tests`, also change that in {FOLDER}/{CRITERIA_FILE}: "
+            "nobody but you can.",
         )
 
     def _agent(self) -> _Need:

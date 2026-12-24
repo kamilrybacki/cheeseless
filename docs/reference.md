@@ -154,7 +154,8 @@ test("[bad-line] A line with a missing field is broken, too.", () => {
 ```
 
 - `candidate` takes arguments and input, and prints and exits just as the program does. Variables and files do
-  not reach the program. If it had to be stopped, the exit code is 124, and then the test has to fail.
+  not reach the program. If it had to be stopped, the exit code is 124, and then the test has to fail. Input
+  that nobody ends counts as ended after 10 seconds without a word, so give it `< /dev/null` if there is none.
 - The name of a test has the criterion in brackets, and after it the text for the coder. The same rules
   apply as for `tell`. The brackets can also stand in the name of a group. Then the coder reads the group's
   text, and the names of the tests in there stay hidden.

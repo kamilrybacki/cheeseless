@@ -37,7 +37,6 @@ CASES = [
         file="loop.py",
         old="self._try(contract, tests, code, scramble=True)",
         new="self._try(contract, tests, code)",
-        test="tests/isolation/test_results.py::"
-        "test_loose_tests_are_flagged_to_the_writer_and_the_operator",
+        test="tests/isolation/test_results.py::test_loose_tests_are_pointed_out_at_the_approval",
     ),
 ]

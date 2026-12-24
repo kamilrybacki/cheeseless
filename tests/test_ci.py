@@ -80,3 +80,14 @@ def test_a_machine_that_cannot_judge_says_nothing_about_the_commit(
     assert cli.main(["ci"]) == 2
     printed = capsys.readouterr()
     assert "no permission" in printed.err and "FAIL" not in printed.out
+
+
+def test_it_judges_wherever_the_machine_keeps_its_files(
+    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A task is refused in such places, since its tests are secret. These are public."""
+    for place in ("/usr/local/state", str(world.repo / ".state")):
+        monkeypatch.setenv("XDG_STATE_HOME", place)
+        assert cli.main(["step"]) == 1
+        assert cli.main(["ci"]) == 0, capsys.readouterr().err
+    assert not list(world.repo.glob(".state")) and not Path("/usr/local/state").exists()

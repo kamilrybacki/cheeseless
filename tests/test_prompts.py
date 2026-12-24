@@ -234,4 +234,14 @@ def test_nobody_waits_for_an_answer_that_was_not_written() -> None:
     assert "corrected its tests. The spec as written is" in reply("question", tests=True)
     assert "looked at your question and changed nothing" in reply("question")
     assert "looked at the tests your program fails and changed nothing" in reply("review")
+    assert "looked at your case once more and changed nothing" in reply("not delivered")
     assert reply("review", spec=True) == reply("review", tests=True) == reply("crosscheck") == ""
+
+
+def test_who_can_change_what_in_the_contract() -> None:
+    """The test writer owns the criteria. How the program is built and started is the user's."""
+    said = prompts.taken_over("run", ("python3", "a.py"))
+    assert "only the operator can change `run`" in said
+    assert 'so make it `["python3", "a.py"]` again' in said and "/outbox/question.md" in said
+    assert '`{"A": "1"}` again' in prompts.taken_over("env", {"A": "1"})
+    assert "take it out again" in prompts.taken_over("tests", ())

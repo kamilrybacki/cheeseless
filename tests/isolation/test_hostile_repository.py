@@ -191,17 +191,14 @@ def test_nobody_else_gets_into_the_state_directory(arena: Arena) -> None:
     assert stat.S_IMODE(task.parent.stat().st_mode) == 0o700
 
 
-def test_a_state_directory_that_others_could_change_is_refused(
+def test_a_state_directory_of_somebody_else_is_refused(
     arena: Arena, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Whoever owns it reads the tests, and writes the command line that we start next."""
     shared = arena.root / "shared"
     shared.mkdir()
-    shared.chmod(0o777)
-    monkeypatch.setenv("XDG_STATE_HOME", str(shared))
-    said = arena.cheeseless("step", "--wait", "0")
-    assert said.code == 1 and f"everybody may replace what is in {shared}" in said.err
     shared.chmod(0o1777)  # like /tmp: nobody can replace what is ours ...
+    monkeypatch.setenv("XDG_STATE_HOME", str(shared))
     theirs = shared / "cheeseless"
     if os.geteuid() == 0:
         theirs.mkdir()

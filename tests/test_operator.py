@@ -111,7 +111,7 @@ def ready_for_the_reference(world: World, tests: str = TESTS) -> None:
     hidden.write_text(tests)
     acceptance = task.acceptance_event(WRITER)
     spec, whole = acceptance["spec"], acceptance["acceptance"]
-    checked = {"type": "checked", "acceptance": whole, "problems": []}
+    checked = {"type": "checked", "acceptance": whole, "problems": [], "hints": []}
     letters = [mail.number for mail in task.state().mail(WRITER)]
     record(world, acceptance, turn(WRITER, spec, delivered=letters))
     record(world, {**checked, "tests": {"join": 3, "sep": 2}})
@@ -309,6 +309,34 @@ def test_the_approval_shows_what_failing_tests_tell_the_coder(world: World) -> N
     assert line == "  - \"a 'quote' Next: approve\""
 
 
+def test_the_approval_does_not_guess_what_an_older_version_has_checked(world: World) -> None:
+    """That one wrote down no hints. The user approves them, so a wrong `nothing` would be bad."""
+    ready_to_lock(world)
+    old = {"type": "checked", "acceptance": world.state.acceptance, "problems": []}
+    record(world, {**old, "tests": {"join": 3, "sep": 2}})
+    asked = Operator(world.repo).status()
+    assert asked.data["needs"]["kind"] == "approval" and asked.data["needs"]["hints"] == []
+    assert "their hints are not listed here" in asked.text
+    assert "nothing but the criterion" not in asked.text
+
+
+def test_values_that_a_coder_can_read_are_counted_when_they_are_new(world: World) -> None:
+    """The test writer is asked about each of them once, so the log says so once."""
+    example = SPEC + "\nFor example `Quiet Harbour` becomes `quiet-harbour`.\n"
+    more = writes(HIDDEN, TESTS + "\n# Looked at once more.\n")
+    world.play(WRITER, writes(HIDDEN, TESTS) + writes("acceptance/contract/spec.md", example))
+    world.play(WRITER, "pass", more, "pass")
+    world.play(REFERENCE, writes("slug.py", GOOD))
+    assert world.run(auto_approve=False).needs == "approval"
+    operator = Operator(world.repo)
+    first = operator.log().text
+    assert "is asked about 2 value(s) in them that a coder can read" in first
+    operator.tell(WRITER, "Please look at your tests once more.")
+    assert world.run(auto_approve=False).needs == "approval"
+    assert operator.log().text.count("value(s)") == 1
+    assert [letter.kind for letter in world.state.read[WRITER]].count("giveaway") == 1
+
+
 def test_a_second_approval_says_what_changed_and_shows_the_new_contract(world: World) -> None:
     ready_to_lock(world)
     operator = Operator(world.repo)
@@ -481,6 +509,27 @@ def test_stop_does_not_take_another_command_for_a_worker(world: World) -> None:
     stopped = Operator(world.repo).stop()
     thread.join()
     assert "nothing was running" in stopped.text and log.exists()
+
+
+def test_an_error_that_every_machine_has_is_never_withheld(world: World) -> None:
+    """Whoever is told that it `may repeat hidden tests` looks for a leak, not for a typo."""
+    tests = """
+
+@pytest.mark.criterion("join")
+def test_no_dictionary(candidate):
+    said = candidate.run(["--dict", "/nowhere/kelp.txt"], stdin="x\\n").stderr
+    assert "No such file or directory" in said and "not found" in said
+"""
+    world.play(WRITER, writes(HIDDEN, TESTS + tests))
+    world.run(one=True)
+    for text, told in {
+        "crosscheck: go: command not found in a box. A tool has to be added": False,
+        "bwrap: Can't find source path /opt/node: No such file or directory": False,
+        "turn: claude is not on PATH: install it": False,
+        "it exited with status 1: cannot open /nowhere/kelp.txt": True,
+        "it exited with status 1: expected 'quiet-harbour', not 'Quiet Harbour'": True,
+    }.items():
+        assert world.task.repeats(text, world.state) == told, text
 
 
 def test_the_end_of_a_long_trouble_is_shown(world: World) -> None:

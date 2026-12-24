@@ -17,12 +17,12 @@ from cheeseless.project import Project, Task
 from cheeseless.prompts import in_full
 from cheeseless.results import by_criterion
 from cheeseless.sandbox import SandboxError, scratch
-from cheeseless.trees import ACCEPTANCE, GitError
+from cheeseless.trees import ACCEPTANCE, GitError, find_repository
 
 
 def main(start: Path, commit: str) -> int:
     try:
-        project = Project.find(start)
+        project = Project(find_repository(start))  # anywhere: these tests are public
         with scratch(prefix="cheeseless-ci-") as tmp:
             return _judge(Task(project, tmp), load(project.repo), commit)
     except (SandboxError, ConfigError, GitError, OSError) as exc:

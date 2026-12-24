@@ -7,6 +7,7 @@ reader can do about it, because nobody can answer a question while a turn is run
 
 from __future__ import annotations
 
+import json
 import shlex
 from collections.abc import Iterable, Sequence
 
@@ -62,7 +63,8 @@ for a program that does nothing. Below each test that fails is what the coder wo
 
 You may make the contract more precise without asking. The operator sees every change before
 the tests are locked. What would change what the program is for is not yours to decide: ask.
-In criteria.yaml only the criteria are yours: ask before you touch `run`, `build` or `env`.
+In criteria.yaml only the criteria are yours. If `run`, `build`, `env` or `tests` has to change,
+leave it as it is and ask: the operator changes it.
 
 # When you are done
 
@@ -128,7 +130,7 @@ this, and every other language can start a process as well:
 
 - `candidate ARGS...` is a command there. It starts the program with the contract's `run` command
   plus ARGS, hands over its own stdin, and prints and exits just as the program does. End its
-  input (`< /dev/null` if there is none), or each call waits a second for more. Variables and
+  input (`< /dev/null` if there is none), or each call waits 10 seconds for more. Variables and
   files do not reach the program. A call that takes more than {call_seconds} seconds is stopped,
   and `candidate` exits with 124: the test has to fail then. A few hundred quick calls in all are
   fine; they run one after another.
@@ -335,6 +337,15 @@ def telling(test: str, value: str, *, by_name: bool) -> str:
     )
 
 
+def taken_over(name: str, agreed: object) -> str:
+    """The test writer changed how the program is built or started. That is the operator's."""
+    back = f"make it `{json.dumps(agreed)}` again" if agreed else "take it out again"
+    return (
+        f"criteria.yaml: only the operator can change `{name}`, so {back}. If the task needs "
+        f"something else there, say what and why in {OUTBOX}/{QUESTION}"
+    )
+
+
 def giveaway(public: Sequence[str], said: Sequence[str] = ()) -> str:
     """Hidden tests use what a coder can read: in the contract (``public``), or in a message of the
     operator (``said``). That is right for a rule and wrong for an example."""
@@ -414,21 +425,6 @@ def other_tests(others: Sequence[str], whose: str) -> str:
         "There have to be the same tests in every run, with the same names and criteria, whatever "
         "the program does and prints. Make sure that no test skips itself or stops the run, and "
         "that no name or case is made of the time, of chance or of what the program does."
-    )
-
-
-def blind(contract: Contract, criteria: Sequence[str]) -> str:
-    """Criteria whose tests passed although the host changed every letter and digit the program
-    printed, so the tests are not looking at what it prints."""
-    lines = [f"{cid}: {contract.describe(cid)}" for cid in criteria]
-    return (
-        "The reference program follows the spec and passes your tests. Then the host ran them once "
-        "more with every letter and digit of the program's output changed, and these criteria "
-        "still passed:\n\n"
-        f"{_bullets(lines)}\n\n"
-        "So their tests do not look at what the program prints. If the spec says what is printed, "
-        "test it. If a criterion is only about the exit code, or the exact wording is free, leave "
-        "it as it is."
     )
 
 
@@ -591,7 +587,9 @@ def no_answer(kind: str, *, spec_changed: bool, tests_changed: bool) -> str:
         )
     if spec_changed or tests_changed or kind == "crosscheck":
         return ""  # the next run of the tests, or the difference in the spec, says it all
-    about = "your question" if kind == "question" else "the tests your program fails"
+    # What came back undelivered was about one or the other.
+    known = {"question": "your question", "not delivered": "your case once more"}
+    about = known.get(kind, "the tests your program fails")
     return (
         f"The test writer looked at {about} and changed nothing: the spec as written is the "
         "answer. Read the part it concerns once more, take it literally, and carry on."

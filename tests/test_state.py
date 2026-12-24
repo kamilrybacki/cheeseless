@@ -605,7 +605,8 @@ class Game:
     approved: str = ""
     letters: dict[int, Event] = field(default_factory=dict)
     taken: Counter[int] = field(default_factory=Counter)  # letter -> successful turns with it
-    overtaken: set[int] = field(default_factory=set)  # verdicts of tests that changed
+    overtaken: set[int] = field(default_factory=set)  # what they say may not be true any more
+    doubted: str = ""  # the tests that had problems at the last check
     knows: dict[str, set[str]] = field(default_factory=lambda: {role: set() for role in AGENTS})
     waiting: set[str] = field(default_factory=set)  # asked something, and got no letter since
     discussed: set[str] = field(default_factory=set)  # the test writer owes them a reply
@@ -658,7 +659,10 @@ class Game:
         elif kind == "answered":
             self.discussed.discard(role)
         elif kind == "acceptance":
-            self.overtaken |= {n for n, e in self.letters.items() if e["kind"] == "verdict"}
+            old = {"verdict"}  # of other tests
+            if event["by"] == OPERATOR and acceptance == self.doubted:
+                old, self.doubted = {"verdict", "problems"}, ""  # these are checked once more
+            self.overtaken |= {n for n, e in self.letters.items() if e["kind"] in old}
         elif kind == "prepared":
             assert self.live is None, "two turns at once"
             assert role != CODER or self.approved == acceptance, "a coder before the lock"
@@ -673,6 +677,8 @@ class Game:
                 self.taken.update(event["delivered"])
                 self.knows[role] |= {self.live.spec, event["spec"]}
             self.live = None
+        elif kind == "checked":
+            self.doubted = acceptance if event["problems"] else ""
         elif kind == "crosschecked":
             assert acceptance in self.sound, "tests with problems tried on the reference"
         elif kind == "locked":

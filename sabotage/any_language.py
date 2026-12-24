@@ -94,8 +94,8 @@ CASES = [
     Case(
         what="a name that stands elsewhere in the tests, too, goes back",
         file="loop.py",
-        old="if value := self._told_by(hint, start):",
-        new='if value := "":',
+        old="told = self._told_by(start.hints, runs)",
+        new="told = {}",
         test="tests/isolation/test_any_language.py::test_a_name_that_gives_something_away",
         says="not enough values to unpack",
     ),

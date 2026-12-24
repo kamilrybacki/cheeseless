@@ -17,7 +17,7 @@ CASES = [
     Case(
         what="git compares files without the filters of the repository",
         file="trees.py",
-        old='more = {"GIT_OPTIONAL_LOCKS": "0", **self._without_filters()}',
+        old='more = {"GIT_OPTIONAL_LOCKS": "0", **_switched_off(filters)}',
         new='more = {"GIT_OPTIONAL_LOCKS": "0"}',
         test=f"{FILES}::test_no_filter_of_the_repository_is_run",
         says="clean",

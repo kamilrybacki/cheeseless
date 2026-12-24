@@ -232,3 +232,14 @@ def test_init_outside_a_repository(
     monkeypatch.chdir(tmp_path)
     assert cli.main(["init"]) == 0
     assert "not in a git repository" in capsys.readouterr().out and config.user_file().exists()
+
+
+def test_init_where_no_task_can_be(
+    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """It says why, and does not call every reason `not in a git repository`."""
+    monkeypatch.setattr(os, "geteuid", lambda: 4242)
+    assert cli.main(["init"]) == 0
+    said = capsys.readouterr().out
+    assert "skipped  the contract to fill in: " in said and "belongs to another user" in said
+    assert "not in a git repository" not in said

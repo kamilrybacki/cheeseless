@@ -48,6 +48,37 @@ def test_sep_{w.test}(candidate, n):
     )
 
 
+def test_the_right_answer_is_no_text_for_the_coder(arena: Arena) -> None:
+    """The text comes out of the table of cases, and out of the wrong column. On the project as it
+    is, this test fails before it gets to compare what is printed."""
+    w = arena.secrets
+    tests = f"""
+import pytest
+
+CASES = [
+    ("join", [], "{w.first} {w.second}", "{w.first}-{w.second}"),
+    ("join", [], "{w.case} {w.variable}", "{w.case}-{w.variable}"),
+    ("sep", ["--sep", "{w.separator}"], "{w.first} {w.second}", "{w.message}"),
+    ("sep", ["--sep", "_"], "{w.message}", "{w.message}"),
+]
+
+
+@pytest.mark.parametrize("args, line, slug", [
+    pytest.param(args, line, slug, marks=pytest.mark.criterion(criterion, hint=slug))
+    for criterion, args, line, slug in CASES
+])
+def test_{w.test}(candidate, args, line, slug):
+    result = candidate.run(args, stdin=line + "\\n")
+    assert result.returncode == 0
+    assert result.stdout == slug + "\\n"
+"""
+    arena.play(WRITER, writes(f"acceptance/{FILE}", tests))
+    assert arena.run(one=True).kind == "turn"
+    [checked] = arena.events("checked")
+    assert len(checked["problems"]) == 3 and checked["hints"] == []  # two of them say the same
+    assert all("explain the rule that is broken" in problem for problem in checked["problems"])
+
+
 def held(arena: Arena) -> int:
     """The number of the --sep test that is held back in this task."""
     names = [f"{FILE}::test_sep_{arena.secrets.test}[{n}]" for n in CASES]

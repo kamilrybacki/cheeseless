@@ -424,6 +424,8 @@ def carry_out(
         last = b"\n".join(bytes(run.printed[name][-1500:]).strip() for name in ("out", "err"))
         errors[-1] += f". The command ended with exit code {status}, and the last it printed is:\n"
         errors[-1] += last.decode(errors="replace").strip() or "(nothing)"
+    # Some tools name a test after its file, and that is in another place each time.
+    tests = [replace(t, name=t.name.replace(f"{place}/acceptance/", "")) for t in tests]
     about = [(test, *proves(test.name, ids)) for test in _numbered(_with_calls(tests, run.marks))]
     return [replace(test, criteria=c, hint=hint) for test, c, hint in about], errors
 

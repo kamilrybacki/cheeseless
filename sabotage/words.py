@@ -133,8 +133,8 @@ CASES = [
     Case(
         what="a text for the coder is no input and no output of a test",
         file="loop.py",
-        old='values = barrier.quoted(alone, {"": used}, self.task.public_text(self.state.spec))',
-        new="values = []",
+        old="if bad := in_use or [value for value in in_files if value != text]:",
+        new="if bad := [value for value in in_files if value != text]:",
         test=f"{WORDS}test_a_text_for_the_coder_that_is_a_value_is_returned",
         says=LOST,
     ),

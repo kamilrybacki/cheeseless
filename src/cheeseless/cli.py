@@ -289,8 +289,8 @@ def _init(_args: argparse.Namespace) -> int:
     try:
         project = _here().project
         folder = project.contract_dir
-    except OperatorError:
-        print("skipped  the contract to fill in: this directory is not in a git repository")
+    except OperatorError as exc:
+        print(f"skipped  the contract to fill in: {exc}")
     else:
         if why := project.misplaced():
             print(f"skipped  the contract to fill in: {why}")

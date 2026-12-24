@@ -189,9 +189,8 @@ def test_the_library_example_from_the_bug_to_the_branch(world: World) -> None:
         world.play(role, writes("billing/split.py", BILLING + SPLIT))
     world.finish()
     assert len(world.prompts(WRITER)) == 1  # neither the check nor the reference found a mistake
-    # The spec leaves the message to the author, so its tests cannot look at the words.
     [crossed] = [e for e in world.task.journal.events() if e["type"] == "crosschecked"]
-    assert crossed["blind"] == ["nobody"]
+    assert crossed["loose"] == []  # an error message whose words are free is nothing to report
     changed = world.git("diff", "--name-only", "cheeseless/split-bill~1", "cheeseless/split-bill")
     assert changed == "billing/split.py"
 

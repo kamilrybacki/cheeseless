@@ -148,6 +148,20 @@ def test_the_directory_of_this_repository_is_named(world: World) -> None:
     assert find(world, "state").text == str(world.project.root)
 
 
+def test_a_place_that_everybody_on_the_machine_can_change(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """All of a Windows drive looks like that under WSL, so it is no reason to refuse work."""
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    monkeypatch.setenv("XDG_STATE_HOME", str(shared))
+    for mode, level in ((0o755, "ok"), (0o777, "warn"), (0o1777, "ok")):
+        shared.chmod(mode)
+        found = find(world, "state")
+        assert found.level == level, oct(mode)
+        assert (f"may replace what is in {shared}" in found.text) == (level == "warn")
+
+
 def test_a_disk_that_is_nearly_full(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     left = shutil.disk_usage("/")._replace(free=300_000_000)
     monkeypatch.setattr(doctor.shutil, "disk_usage", lambda _path: left)

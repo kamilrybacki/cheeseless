@@ -263,9 +263,9 @@ def test_a_forged_pass_does_not_publish_a_failing_program(arena: Arena) -> None:
     assert "FAIL  sep" in arena.prompts(CODER)[1]
 
 
-def test_loose_tests_are_flagged_to_the_writer_and_the_operator(arena: Arena) -> None:
-    """Tests that only check that something was printed, not what. The reference passes them, the
-    scrambled run passes them too, so the writer is told and the operator sees it."""
+def test_loose_tests_are_pointed_out_at_the_approval(arena: Arena) -> None:
+    """Tests that only check that something was printed, not what. The reference passes them, and
+    the scrambled run does, too. That can be right, so it costs the test writer no turn."""
     loose = r"""
     import pytest
 
@@ -289,11 +289,34 @@ def test_loose_tests_are_flagged_to_the_writer_and_the_operator(arena: Arena) ->
     arena.play(REFERENCE, arena.program(REFERENCE))
     arena.play(CODER, arena.program(CODER))
     arena.cheeseless("step", "--all", "--wait", "300")
-    crosschecked = arena.events("crosschecked")
-    assert [e.get("blind") for e in crosschecked] == [["sep"]]
-    assert "do not look at what the program prints" in arena.prompts(WRITER)[1]
-    assert "do not check what it prints" in arena.cheeseless("status").out
-    assert "sep" in arena.cheeseless("status").out
+    assert [event["loose"] for event in arena.events("crosschecked")] == [["sep"]]
+    assert arena.state.turns[WRITER] == 1
+    status = arena.cheeseless("status").out
+    assert "The tests of sep pass even when every letter and digit" in status
+
+
+@pytest.mark.parametrize(
+    ("prints", "loose"),
+    [
+        ("print('found 3')", ["greets"]),
+        ("print('\u043d\u0435\u0442')", []),  # only ASCII is changed
+        ("print('found 3', file=sys.stderr)", []),  # the wording of a message is often free
+        ("print('---')", []),
+    ],
+)
+def test_what_counts_as_loose(tmp_path: Path, prints: str, loose: list[str]) -> None:
+    """This test looks at the exit code, whatever is printed."""
+    tests = """
+        import pytest
+
+        @pytest.mark.criterion("greets")
+        def test_it(candidate):
+            assert candidate.run().returncode == 0
+    """
+    report = run_tests(tmp_path, tests, f"import sys\n{prints}\n", scramble=True)
+    assert [test.outcome for test in report.tests] == ["passed"]
+    contract = Contract("t", "x", (Criterion("greets", "it greets"),), ("true",))
+    assert loops.Loop._loose(contract, report) == loose
 
 
 # -- the flaky rule, stated exactly ------------------------------------------------------------

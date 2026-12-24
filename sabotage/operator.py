@@ -11,7 +11,7 @@ KNOWS = f"{OPERATOR}test_what_a_coder_knows_from_the_operator_is_in_no_hidden_te
 MISPLACED = f"{OPERATOR}test_a_test_in_a_wrong_place_is_not_handed_to_the_operator"
 FAULT = f"{OPERATOR}test_a_fault_that_quotes_the_tests_is_for_the_user"
 BELL = f"{OPERATOR}test_a_notification_says_who_speaks"
-STATE = f"{HOSTILE}test_a_state_directory_that_others_could_change_is_refused"
+STATE = f"{HOSTILE}test_a_state_directory_of_somebody_else_is_refused"
 MOUNTS = f"{HOSTILE}test_no_box_mounts_a_place_with_tests_of_an_earlier_task"
 SETTINGS = f"{HOSTILE}test_settings_of_a_repository_are_a_plain_small_file"
 
@@ -182,7 +182,7 @@ CASES = [
     Case(
         what="the test writer hears what the operator gave away in the contract",
         file="state.py",
-        old="self.public = self.public or self.spec",
+        old='self.public = self.spec if e.get("own") or not self.public else self.public',
         new="self.public = self.spec",
         test=KNOWS,
         says="IndexError",
@@ -287,12 +287,12 @@ CASES = [
         says="but somebody was there first",
     ),
     Case(
-        what="a state directory that everybody can replace is refused",
-        file="project.py",
-        old="if above.stat().st_mode & (stat.S_IWOTH | stat.S_ISVTX) == stat.S_IWOTH:",
-        new="if False:",
-        test=STATE,
-        says="everybody may replace",
+        what="the doctor warns of a state directory that everybody can replace",
+        file="doctor.py",
+        old="return place.stat().st_mode & (stat.S_IWOTH | stat.S_ISVTX) == stat.S_IWOTH",
+        new="return False",
+        test="tests/test_doctor.py::test_a_place_that_everybody_on_the_machine_can_change",
+        says="0o777",
     ),
     Case(
         what="a state directory inside the repository is refused",

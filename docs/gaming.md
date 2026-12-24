@@ -115,7 +115,8 @@ numbers passes.
 
 cheeseless finds the worst of them. When the tests have passed on the reference's program, they run once
 more, and this time every letter and every digit of its answers is changed on the way. Tests that are still
-happy do not look at the answers. The test writer is told, and so are you.
+happy do not look at the answers. That can be right, for example when the wording of a message is free. So
+you hear which tests they are when you are asked to approve them.
 
 The rest is up to the description. The more exactly it says what should come out, the less room there is.
 How to write that down is in [Using cheeseless](using.md#agree-on-a-contract), how the parts work together
