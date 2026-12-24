@@ -577,6 +577,7 @@ def test_a_real_cli_that_was_cut_off_goes_on_as_well(
     model.script(Run("echo begun > begun.txt; sleep 60"))
     stage.start(stage.prepare(cli, "Remember the word harbour."))
     eventually((stage.work / "begun.txt").exists, 60)
+    time.sleep(2)  # claude 2.1.358 writes its session down a moment later
     turn.stop(stage.last)
     cut = turn.result(stage.last)
     assert cut is not None and not cut.ok and cut.session, cut

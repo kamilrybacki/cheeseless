@@ -52,4 +52,4 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           npm install --global @anthropic-ai/claude-code @openai/codex
       - run: uv sync --locked
-      - run: uv run pytest tests/test_drivers.py
+      - run: uv run pytest tests/test_drivers.py tests/test_turn.py
