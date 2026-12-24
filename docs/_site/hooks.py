@@ -33,5 +33,6 @@ def on_files(files: Files, config: Any) -> Files:
 
 def on_page_markdown(markdown: str, page: Any, **_: Any) -> str:
     """ADRs begin with facts for programs. People should see the status, too."""
+    markdown = markdown.replace("](template.md)", f"]({SOURCE}docs/adr/template.md)")
     status = page.meta.get("status")
     return f"*Status: {status}*\n\n{markdown}" if status else markdown
