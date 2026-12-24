@@ -10,7 +10,7 @@ from typing import Any
 
 from cheeseless import engines
 from cheeseless import loop as loops
-from cheeseless.config import AgentConfig, Config, EngineConfig
+from cheeseless.config import BUILTIN, AgentConfig, Config, EngineConfig
 from cheeseless.project import Project, Task
 from cheeseless.state import AGENTS, CODER, REFERENCE, WRITER, Limits, State, Step
 
@@ -83,6 +83,11 @@ def writes(path: str, text: str) -> str:
 class World:
     def __init__(self, root: Path, monkeypatch: Any) -> None:
         self.root = root
+        # Nothing of the real user is visible, least of all a login that somebody pays for.
+        monkeypatch.setenv("HOME", str(root / "operator"))
+        places = ("CLAUDE_CONFIG_DIR", "CODEX_HOME")
+        for name in (*places, *BUILTIN["claude"].env, *BUILTIN["codex"].env):
+            monkeypatch.delenv(name, raising=False)
         monkeypatch.setenv("XDG_STATE_HOME", str(root / "state"))
         monkeypatch.setenv("XDG_CONFIG_HOME", str(root / "config"))
         monkeypatch.setattr(loops, "_POLL_SECONDS", 0.05)

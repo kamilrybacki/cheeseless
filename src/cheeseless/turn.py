@@ -16,9 +16,12 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import shutil
 import signal
 import stat
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -29,7 +32,7 @@ from pathlib import Path, PurePosixPath
 from typing import IO
 
 from cheeseless.config import AgentConfig, ConfigError, SandboxConfig
-from cheeseless.drivers import Driver, Progress, clean, driver, locate, short
+from cheeseless.drivers import Driver, Login, Progress, clean, driver, locate, short
 from cheeseless.egress import open_egress
 from cheeseless.project import clear, exposes_tasks
 from cheeseless.sandbox import HOME, Box, Mount, Process
@@ -43,6 +46,7 @@ _REASON_LIMIT = 2000
 OUT_OF_TIME = "it ran out of time"
 VANISHED = "its process ended without leaving a result"
 _LINGER_SECONDS = 10.0  # for a CLI to exit by itself once it said that its turn is over
+_SOON_SECONDS = 300.0  # claude and codex renew a login that ends within five minutes
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,6 +74,15 @@ class TurnResult:
     refused: tuple[str, ...] = ()  # hosts the box asked for and did not get
 
 
+@dataclass(frozen=True, slots=True)
+class Credentials:
+    """What an agent logs in with in one turn, and in a few words where it comes from."""
+
+    env: Mapping[str, str]
+    files: Mapping[str, bytes]  # by their path in HOME
+    origin: str
+
+
 def prepare(
     directory: Path,
     *,
@@ -82,13 +95,14 @@ def prepare(
     settings: SandboxConfig,
     home: Path,
     timeout: float,
+    login: Credentials | None = None,
 ) -> tuple[str, ...]:
     """Write the turn's directory, which must be new, and return the command line that runs it.
 
     What is wrong with the operator's settings is found here, before anything has started.
     """
     speaker = driver(agent.driver)
-    env, logins = _credentials(role, agent)
+    login = login or credentials(role, agent)
     cli = locate(agent.command[0], (*agent.mounts, *settings.mounts))
     own = [*cli.mounts, *(Mount(p, str(p)) for p in map(Path.expanduser, map(Path, agent.mounts)))]
     for mount in own:
@@ -100,9 +114,9 @@ def prepare(
     directory.mkdir(parents=True, mode=0o700)
     home.mkdir(parents=True, exist_ok=True, mode=0o700)
     inside = [*mounts, Mount(home, HOME, "rw"), *tools, *own]
-    for number, (name, source) in enumerate(logins.items()):
+    for number, (name, content) in enumerate(login.files.items()):
         copy = directory / f"{_LOGIN}{number}"
-        _write_private(copy, source.read_bytes())
+        _write_private(copy, content)
         inside.append(Mount(copy, os.path.normpath(f"{HOME}/{name}"), "rw"))
     _make_way(inside, home)
     argv, path = (cli.argv0, *speaker.argv(agent, session)[1:]), (*tool_path, *cli.path)
@@ -111,13 +125,13 @@ def prepare(
     (directory / _PROMPT).write_bytes(prompt.encode(errors="replace"))
     # The runner gets no environment, but it has to find bwrap and the way to the internet.
     host = {n: os.environ[n] for n in ("PATH", "HTTPS_PROXY", "https_proxy") if n in os.environ}
-    secrets = json.dumps({"host": host, "agent": speaker.env(env)})
+    secrets = json.dumps({"host": host, "agent": speaker.env(login.env)})
     _write_private(directory / _SECRETS, secrets.encode())
     return (sys.executable, "-P", "-m", "cheeseless", "turn", str(directory))
 
 
-def _credentials(role: str, agent: AgentConfig) -> tuple[dict[str, str], dict[str, Path]]:
-    """The variables and login files that this machine has. An agent needs at least one.
+def credentials(role: str, agent: AgentConfig) -> Credentials:
+    """What the operator has set comes first, and then the login the CLI has on this machine.
 
     An agent or a gateway often starts cheeseless without the operator's shell environment, so
     the value of a variable may be in a file as well.
@@ -126,15 +140,42 @@ def _credentials(role: str, agent: AgentConfig) -> tuple[dict[str, str], dict[st
     env = {name: file.read_text().strip() for name, file in stored.items() if file.is_file()}
     env |= {n: os.environ[n] for n in (*agent.env, *stored) if os.environ.get(n)}
     env = {name: value for name, value in env.items() if value}
-    logins = {name: Path(file).expanduser() for name, file in agent.files.items()}
-    logins = {name: file for name, file in logins.items() if file.is_file()}
-    if (agent.env or agent.secrets or agent.files) and not (env or logins):
-        login = driver(agent.driver).login
-        ways = [f"{login} and put the token into {file}" for file in agent.secrets.values()]
-        ways += [f"{login}, which creates {file}" for file in agent.files.values()]
-        ways += [f"set {' or '.join(agent.env)}"] if agent.env else []
-        raise ConfigError(f"no credentials for {agent.name}, the {role}: {', or '.join(ways)}")
-    return env, logins
+    files = {name: Path(file).expanduser() for name, file in agent.files.items()}
+    logins = {name: file.read_bytes() for name, file in files.items() if file.is_file()}
+    if env or logins:
+        return Credentials(env, logins, " and ".join([*env, *(f"~/{name}" for name in logins)]))
+    if borrowed := _borrowed(agent):
+        logins = {name: content.encode() for name, content in borrowed.files.items()}
+        return Credentials(borrowed.env, logins, "the login of this machine")
+    if not (agent.env or agent.secrets or agent.files):
+        return Credentials({}, {}, "no login")
+    ways = [driver(agent.driver).login] if agent.driver != "command" else []
+    ways += [f"set {' or '.join(agent.env)}"] if agent.env else []
+    ways += [f"put the value of {name} into {file}" for name, file in agent.secrets.items()]
+    ways += [f"create {file}" for file in agent.files.values()]
+    raise ConfigError(f"no login for {agent.name}, the {role}: {', or '.join(ways)}")
+
+
+def _borrowed(agent: AgentConfig) -> Login | None:
+    """The CLI's own login. If it is about to end, the CLI renews it first, as it always does."""
+    speaker = driver(agent.driver)
+    login = speaker.borrow()
+    if login and login.until < time.time() + _SOON_SECONDS:
+        _renew(os.path.expanduser(agent.command[0]), speaker.renews)
+        login = speaker.borrow()
+    if login and login.until < time.time():
+        text = f"the login of {agent.name} on this machine has ended: {speaker.login} again"
+        raise ConfigError(text)
+    return login
+
+
+def _renew(command: str, arguments: Sequence[str]) -> None:
+    """Start the CLI on the host, outside of any project, whose settings it might obey."""
+    quiet = subprocess.DEVNULL
+    with tempfile.TemporaryDirectory(prefix="cheeseless-login-") as empty:
+        argv = [shutil.which(command) or command, *arguments]
+        with suppress(OSError, subprocess.TimeoutExpired):
+            subprocess.run(argv, cwd=empty, stdin=quiet, stdout=quiet, stderr=quiet, timeout=60)
 
 
 def _make_way(mounts: Sequence[Mount], home: Path) -> None:

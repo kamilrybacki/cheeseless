@@ -59,7 +59,7 @@ needed 35 seconds, and all 112 tests passed at its first attempt.
 ## Start
 
 You need Linux, Python 3.12 or newer, git, [bubblewrap](https://github.com/containers/bubblewrap) and an
-agent for the command line: `claude` or `codex`.
+agent for the command line that you are logged in to: `claude` or `codex`.
 
 ```sh
 uv tool install git+https://github.com/kamilrybacki/cheeseless
@@ -67,13 +67,11 @@ cheeseless init      # writes your settings to ~/.config/cheeseless/config.toml
 cheeseless doctor    # checks this computer and says how to fix what is missing
 ```
 
-The agents work in closed boxes without a browser, so give them a login that works there:
+There is no key to copy. If `claude` or `codex` works in your terminal, cheeseless uses the same login. An
+agent gets a copy that is good for one turn, without the part that could renew it and log you out.
+[Other agents](docs/reference.md#another-agent) can be added.
 
-- For `claude`, run `claude setup-token` and put the token into `~/.config/cheeseless/claude-token`.
-  `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` also work, if they are set where cheeseless runs.
-- For `codex`, log in once with `codex` on this computer, or set `CODEX_API_KEY`.
-
-Then go to your project and tell your agent:
+Go to your project and tell your agent:
 
 > Run `cheeseless guide` and follow it. I want …
 

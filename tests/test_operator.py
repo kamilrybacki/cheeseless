@@ -601,7 +601,7 @@ def test_a_machine_that_is_not_ready(world: World) -> None:
     operator.assign(WRITER, "codex")  # which has no login here
     trouble = operator.step(wait=60)
     assert trouble.data["needs"]["kind"] == "machine"
-    assert "while starting a turn: no credentials for codex" in trouble.data["needs"]["text"]
+    assert "while starting a turn: no login for codex" in trouble.data["needs"]["text"]
     assert "cheeseless doctor" in trouble.data["next"]
     assert "cheeseless assign ROLE AGENT" in trouble.data["next"]
     assert operator.assign(WRITER, "scripted-test-writer").data["state"] == "ready"

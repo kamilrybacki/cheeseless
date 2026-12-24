@@ -121,7 +121,8 @@ model = "..."
 An agent can also have `command` and `args` (how to start it), `env` (names of variables to hand
 over), `secrets` (variables whose values are in files), `files` (login files, given to it as private
 copies), `hosts` (what it may reach) and `mounts` (more of your machine, read-only). An agent that
-names a `driver` starts from the built-in agent of that name, so you only write what differs.
+names a `driver` starts from the built-in agent of that name, so you only write what differs. How
+agents log in is [further down](#agents-and-their-logins).
 
 Without a setting of its own the coder is the test writer's agent, and the reference is the coder's.
 `acceptance/`, `.github/`, `.cheeseless/` and `cheeseless.toml` are always protected. A task keeps the
@@ -152,11 +153,53 @@ the number and the length of the agents' turns but not raise them, it can switch
 on, and it cannot name agents, mounts or hosts. So a repository you cloned cannot run up your bill or
 look at your files. It can change how long its tests may keep your computer busy.
 
+## Agents and their logins
+
+cheeseless starts the `claude` or `codex` that is installed on your computer, and uses the first login it
+finds:
+
+1. a variable that is set where cheeseless runs: `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` for
+   claude, `CODEX_API_KEY` for codex;
+2. a file that `secrets` names. For claude that is `~/.config/cheeseless/claude-token`, if you put a token
+   from `claude setup-token` there;
+3. the login of the CLI itself, from `~/.claude` or `~/.codex`, or from where `CLAUDE_CONFIG_DIR` or
+   `CODEX_HOME` says.
+
+Usually that is the third, and you have nothing to do. `cheeseless doctor` says which one it is.
+
+Such a login has two parts. One opens the door for some hours or days. The other one gets a new first
+part, and works only once. An agent gets the first part, for one turn. The second one never goes into a
+box: an agent that used it would log you out. If the first part is about to run out, cheeseless starts
+`claude auth status` or `codex doctor` on your computer before the turn, and the CLI renews its login by
+itself. If it runs out in the middle of a turn, the turn fails and the agent goes on in the next one.
+
+On a computer where nobody can log in with a browser, use the first or the second way.
+
+### Another agent
+
+Any other CLI can play a role if it reads its task from stdin and works without asking back. Tell cheeseless
+how to start it, where it keeps its login and which addresses it needs:
+
+```toml
+[agents.other]
+driver = "command"
+command = ["other-agent", "run", "--yes"]
+files = ["~/.other-agent/auth.json"]    # its login on this computer
+hosts = ["api.example.com"]             # all it can reach from its box
+
+[roles]
+coder = "other"
+```
+
+Each turn gets a fresh copy of the `files`, in the same place below its home directory. They are copied as
+they are, so leave the address where the CLI renews its login out of `hosts`. Otherwise it could do that
+in the box and log you out.
+
 ## Files
 
 ```
 ~/.config/cheeseless/config.toml     your settings
-~/.config/cheeseless/claude-token    a token from `claude setup-token`
+~/.config/cheeseless/claude-token    a token for claude, if you want one of its own for cheeseless
 ~/.local/state/cheeseless/           one directory per repository, one per task inside
 ```
 
