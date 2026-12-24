@@ -185,14 +185,14 @@ def test_it_brings_its_own_python_and_nothing_that_is_not_needed(desk: Desk) -> 
     desk.write("broken/python3", "#!/bin/sh\necho there is no Python here >&2; exit 1\n")
     (desk.root / "broken" / "python3").chmod(0o755)
     broken = Mount(desk.root / "broken", "/broken")
-    script = "python3; /cheeseless/try-tests -q -- echo good morning; ls -R /cheeseless; "
-    script += "find / -path /proc -prune -o -path '*/cheeseless/*' -name '*.py' -print 2>/dev/null"
+    script = "python3; /cheeseless/try-tests -q -- echo good morning"
     done = desk.shell(script, broken, path=("/broken",))
     assert done.err == b"there is no Python here\n" and b"1 failed, 1 passed" in done.out
-    package = Path(cheeseless.__file__).parent  # the checkout may be called cheeseless as well
-    paths = [Path(line) for line in done.out.decode().splitlines() if line.endswith(".py")]
-    ours = {path.name for path in paths if path.is_relative_to(package)}
-    assert ours == {"contract.py", "results.py", "tests.py", "trial.py"}
+    package = Path(cheeseless.__file__).parent
+    sources = [mount.source for mount in suite.trial(desk.root / "try-tests")]
+    assert not any(package.is_relative_to(source) for source in sources)
+    ours = {str(s.relative_to(package)) for s in sources if s.is_relative_to(package)}
+    assert ours == {"contract.py", "results.py", "inside/tests.py", "inside/trial.py"}
 
 
 def test_what_the_host_would_send_back_is_said_right_away(desk: Desk) -> None:
