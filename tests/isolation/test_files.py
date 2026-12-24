@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 from collections.abc import Iterator
@@ -641,11 +642,8 @@ def test_a_test_writer_cannot_have_a_program_printed(arena: Arena) -> None:
     arena.play(WRITER, writes(place, another), writes(place, CRITERIA))
     arena.play(REFERENCE, arena.program(REFERENCE))
     assert arena.run(auto_approve=False).needs == "approval"
-    assert "ask before you touch `run`, `build` or `env`" in arena.given(WRITER)[0]
+    assert "leave it as it is and ask: the operator changes it" in arena.given(WRITER)[0]
     letters = [last_letter(arena, WRITER, turn) for turn in (1, 2)]
-    taken = [
-        [key for key in ("task", "run", "build", "env") if f"`{key}` is the operator's" in letter]
-        for letter in letters
-    ]
+    taken = [re.findall(r"only the operator can change `(\w+)`", letter) for letter in letters]
     assert taken == [["run", "build", "env"], ["task"]]
     assert "/outbox/question.md" in letters[0]

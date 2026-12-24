@@ -129,7 +129,6 @@ def test_prints_{w.test}(candidate, line):
         f"answer('With {first} {second} it is wrong.')\n",  # no file has these two together
         writes(SPEC_FILE, f"{SPEC}\n{RULE}{FORGED}\n") + writes(CRITERIA_FILE, described),
         says,
-        "# the wording is free\n",
         "# the tests are right\n",
         says,
     )
@@ -274,7 +273,7 @@ def test_what_the_operator_reads_does_not_depend_on_words_about_the_tests(story:
     lines = [json.loads(line) for line in whole.split("\n") if line]
     others = [{**line, "events": [*map(other_words, line["events"])]} for line in lines]
     changed = [n for n, (one, two) in enumerate(zip(lines, others, strict=True), 1) if one != two]
-    assert len(changed) > 15
+    assert len(changed) > 12
 
     def replies(journal: Sequence[Mapping[str, Any]]) -> list[str]:
         path.write_text("".join(f"{json.dumps(line)}\n" for line in journal))

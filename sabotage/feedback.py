@@ -28,7 +28,7 @@ CASES = [
         old="                runs.append(nothing)\n",
         new="",
         test="tests/isolation/test_feedback.py::test_the_right_answer_is_no_text_for_the_coder",
-        says="0 == 3",
+        says="1 == 3",  # only the one that is an input as well
     ),
     Case(
         what="the order of the texts at the approval says nothing about hidden files",

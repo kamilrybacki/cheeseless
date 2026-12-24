@@ -17,6 +17,7 @@ import pytest
 
 from cheeseless import cli, config, contract, replies
 from cheeseless.operator import Operator
+from cheeseless.project import state_home
 from cheeseless.state import CODER, REFERENCE, WRITER
 from tests.e2e.world import CRITERIA, GOOD, SPEC, World, writes
 from tests.test_operator import ready_to_lock, settle
@@ -238,8 +239,10 @@ def test_init_where_no_task_can_be(
     world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """It says why, and does not call every reason `not in a git repository`."""
-    monkeypatch.setattr(os, "geteuid", lambda: 4242)
-    assert cli.main(["init"]) == 0
+    state_home().mkdir(parents=True)
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "geteuid", lambda: 4242)
+        assert cli.main(["init"]) == 0
     said = capsys.readouterr().out
     assert "skipped  the contract to fill in: " in said and "belongs to another user" in said
     assert "not in a git repository" not in said

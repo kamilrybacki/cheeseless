@@ -220,7 +220,7 @@ def test_the_operators_view_depends_only_on_how_many_tests_there_are(run_twice: 
     """What was withheld shows in no other way, for example by its length."""
     one, two = run_twice(through_the_command_line, one_that_talks, one_that_talks)
     assert one.secrets != two.secrets
-    assert len(one.shown) == 18 and "this repeats hidden tests" in str(one.shown)
+    assert len(one.shown) == 18 and "this may repeat hidden tests" in str(one.shown)
     same(replies(one), replies(two))
 
 

@@ -50,7 +50,9 @@ from tests.test_turn import Stage, shell, stage  # noqa: F401
 NEEDED = 3  # the exit code for "you have to decide something"
 SPEC_FILE = f"{FOLDER}/spec.md"
 CRITERIA_FILE = f"{FOLDER}/criteria.yaml"
-WITHHELD = "(this repeats hidden tests, so only the user should read it: `cheeseless log --hidden`)"
+WITHHELD = (
+    "(this may repeat hidden tests, so only the user should read it: `cheeseless log --hidden`)"
+)
 
 
 def go_on(arena: Arena) -> Said:
